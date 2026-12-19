@@ -1,4 +1,6 @@
 pub mod connections;
+pub mod grid;
+pub mod metadata;
 pub mod presets;
 pub mod session;
 pub mod ws;
@@ -34,6 +36,7 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/presets", get(presets::list_presets))
         .route("/session", get(session::get_session))
         .route("/session/logout", post(session::logout_session))
+        .route("/query/cancel", post(connections::cancel_query_global))
         .route("/connections/test", post(connections::test_connection))
         .route(
             "/connections",
@@ -42,6 +45,46 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/connections/{id}", delete(connections::delete_connection))
         .route("/connections/{id}/query", post(connections::execute_query))
         .route("/connections/{id}/cancel", post(connections::cancel_query))
+        .route("/connections/{id}/explain", post(connections::explain_query))
+        // Metadata introspection (lazy levels)
+        .route(
+            "/connections/{id}/databases",
+            get(metadata::list_databases),
+        )
+        .route("/connections/{id}/schemas", get(metadata::list_schemas))
+        .route(
+            "/connections/{id}/schemas/{schema}/tables",
+            get(metadata::list_tables),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/tables/{table}",
+            get(metadata::get_table_details),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/views",
+            get(metadata::list_views),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/routines",
+            get(metadata::list_routines),
+        )
+        .route(
+            "/connections/{id}/scripts/generate",
+            post(metadata::generate_script),
+        )
+        // Editable Data Grid
+        .route(
+            "/connections/{id}/schemas/{schema}/tables/{table}/rows/query",
+            post(grid::query_table_rows),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/tables/{table}/rows/preview",
+            post(grid::preview_table_mutations),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/tables/{table}/rows/apply",
+            post(grid::apply_table_mutations),
+        )
         .route("/ws", get(ws::ws_handler))
         .route_layer(middleware::from_fn_with_state(
             state,

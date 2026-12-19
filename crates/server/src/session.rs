@@ -220,6 +220,22 @@ impl SessionManager {
         session.connections.get(conn_id).map(|e| Arc::clone(&e.driver))
     }
 
+    pub async fn list_drivers(&self, session_id: &str) -> Vec<Arc<dyn DatabaseDriver>> {
+        let mut map = self.sessions.write().await;
+        let Some(session) = map.get_mut(session_id) else {
+            return Vec::new();
+        };
+        if session.last_accessed.elapsed() > self.ttl {
+            return Vec::new();
+        }
+        session.last_accessed = Instant::now();
+        session
+            .connections
+            .values()
+            .map(|e| Arc::clone(&e.driver))
+            .collect()
+    }
+
     pub async fn remove_connection(&self, session_id: &str, conn_id: &str) -> bool {
         let removed = {
             let mut map = self.sessions.write().await;

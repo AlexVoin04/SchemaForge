@@ -3,6 +3,7 @@ pub mod drivers;
 pub mod error;
 pub mod models;
 pub mod security;
+pub mod sql;
 
 use std::sync::{Arc, Once};
 
@@ -10,11 +11,19 @@ pub use driver::DatabaseDriver;
 pub use drivers::{MssqlDriver, PostgresDriver};
 pub use error::DbError;
 pub use models::{
-    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, DatabaseInfo, DbEngine, ForeignKeyInfo,
-    IndexInfo, MssqlAuthMode, QueryOptions, QueryResult, SchemaInfo, SecretString, ServerInfo,
-    SslMode, TableDefinition, TableInfo,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
+    ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec, ForeignKeyInfo,
+    IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions, QueryResult,
+    ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind, SecretString,
+    ServerInfo, SortDirection, SortSpec, SslMode, TableDataRequest, TableDataResponse,
+    TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest, TableMutationResult,
+    TriggerInfo, ViewInfo,
 };
 pub use security::{quote_identifier, quote_qualified_name, AllowedHosts};
+pub use sql::{
+    build_mutations, build_select_page_query, generate_routine_script, generate_table_script,
+    generate_view_script, offset_to_line_col, split_batches, ParsedBatch,
+};
 
 static CRYPTO_INIT: Once = Once::new();
 

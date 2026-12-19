@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -147,14 +148,14 @@ pub struct ServerInfo {
     pub latency_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnMeta {
     pub name: String,
     pub data_type: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "value", rename_all = "camelCase")]
 pub enum CellValue {
     Null,
@@ -177,6 +178,8 @@ pub enum CellValue {
 pub struct QueryOptions {
     #[serde(default)]
     pub query_id: Option<String>,
+    #[serde(default)]
+    pub database: Option<String>,
     #[serde(default = "default_max_rows")]
     pub max_rows: usize,
     #[serde(default)]
@@ -191,25 +194,54 @@ impl Default for QueryOptions {
     fn default() -> Self {
         Self {
             query_id: None,
+            database: None,
             max_rows: default_max_rows(),
             timeout_ms: Some(30_000),
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageLevel {
+    Info,
+    Warning,
+    Error,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct QueryResult {
-    pub query_id: String,
+pub struct QueryMessage {
+    pub level: MessageLevel,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub batch_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_time_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultSet {
     pub columns: Vec<ColumnMeta>,
     pub rows: Vec<Vec<CellValue>>,
     pub row_count: usize,
     pub rows_affected: Option<u64>,
     pub truncated: bool,
+    pub batch_index: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryResult {
+    pub query_id: String,
+    pub result_sets: Vec<ResultSet>,
+    pub messages: Vec<QueryMessage>,
+    pub total_rows_affected: u64,
     pub execution_time_ms: u64,
 }
 
-// --- Stage 2+ metadata model scaffolding ---
+// --- Stage 2 metadata models ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,6 +254,7 @@ pub struct DatabaseInfo {
 #[serde(rename_all = "camelCase")]
 pub struct SchemaInfo {
     pub name: String,
+    pub is_system: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -230,6 +263,8 @@ pub struct TableInfo {
     pub schema: String,
     pub name: String,
     pub table_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_rows: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,9 +275,11 @@ pub struct ColumnInfo {
     pub is_nullable: bool,
     pub default_value: Option<String>,
     pub is_primary_key: bool,
+    pub is_identity: bool,
     pub max_length: Option<i64>,
     pub numeric_precision: Option<i32>,
     pub numeric_scale: Option<i32>,
+    pub ordinal_position: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,7 +302,27 @@ pub struct IndexInfo {
     pub name: String,
     pub is_unique: bool,
     pub is_primary: bool,
+    pub index_type: Option<String>,
     pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConstraintInfo {
+    pub name: String,
+    pub constraint_type: String,
+    pub definition: Option<String>,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerInfo {
+    pub name: String,
+    pub timing: String,
+    pub events: Vec<String>,
+    pub is_enabled: bool,
+    pub definition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,4 +334,232 @@ pub struct TableDefinition {
     pub primary_key: Vec<String>,
     pub foreign_keys: Vec<ForeignKeyInfo>,
     pub indexes: Vec<IndexInfo>,
+    pub constraints: Vec<ConstraintInfo>,
+    pub triggers: Vec<TriggerInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewInfo {
+    pub schema: String,
+    pub name: String,
+    pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineInfo {
+    pub schema: String,
+    pub name: String,
+    pub routine_type: String,
+    pub return_type: Option<String>,
+    pub arguments: Option<String>,
+    pub definition: Option<String>,
+}
+
+// --- Script generation models ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ObjectKind {
+    Table,
+    View,
+    Function,
+    Procedure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScriptKind {
+    Create,
+    Select,
+    Insert,
+    Update,
+    Delete,
+    Truncate,
+    Drop,
+}
+
+// --- Execution plan (EXPLAIN) models ---
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainOptions {
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub analyze: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainNode {
+    pub node_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub startup_cost: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cost: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_rows: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_rows: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_time_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<String>,
+    pub children: Vec<ExplainNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainResult {
+    pub engine: DbEngine,
+    pub format: String,
+    pub raw_plan: String,
+    pub nodes: Vec<ExplainNode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planning_time_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_time_ms: Option<f64>,
+}
+
+// --- Editable Data Grid models ---
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortDirection {
+    Asc,
+    Desc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortSpec {
+    pub column: String,
+    pub direction: SortDirection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FilterOperator {
+    Eq,
+    Neq,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Contains,
+    StartsWith,
+    EndsWith,
+    IsNull,
+    IsNotNull,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterSpec {
+    pub column: String,
+    pub operator: FilterOperator,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableDataRequest {
+    #[serde(default)]
+    pub database: Option<String>,
+    pub schema: String,
+    pub table: String,
+    #[serde(default = "default_page")]
+    pub page: usize,
+    #[serde(default = "default_page_size")]
+    pub page_size: usize,
+    #[serde(default)]
+    pub sort: Vec<SortSpec>,
+    #[serde(default)]
+    pub filters: Vec<FilterSpec>,
+}
+
+fn default_page() -> usize {
+    1
+}
+
+fn default_page_size() -> usize {
+    100
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableDataResponse {
+    pub schema: String,
+    pub table: String,
+    pub columns: Vec<ColumnInfo>,
+    pub primary_key: Vec<String>,
+    pub rows: Vec<Vec<CellValue>>,
+    pub total_rows: u64,
+    pub page: usize,
+    pub page_size: usize,
+    pub execution_time_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowInsert {
+    pub values: BTreeMap<String, CellValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowUpdate {
+    pub primary_key: BTreeMap<String, CellValue>,
+    pub changes: BTreeMap<String, CellValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowDelete {
+    pub primary_key: BTreeMap<String, CellValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableMutationRequest {
+    #[serde(default)]
+    pub database: Option<String>,
+    pub schema: String,
+    pub table: String,
+    #[serde(default)]
+    pub inserts: Vec<RowInsert>,
+    #[serde(default)]
+    pub updates: Vec<RowUpdate>,
+    #[serde(default)]
+    pub deletes: Vec<RowDelete>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableMutationPreview {
+    pub statements: Vec<String>,
+    pub sql: String,
+    pub insert_count: usize,
+    pub update_count: usize,
+    pub delete_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableMutationResult {
+    pub applied: bool,
+    pub inserted: u64,
+    pub updated: u64,
+    pub deleted: u64,
+    pub execution_time_ms: u64,
+    pub sql: String,
 }

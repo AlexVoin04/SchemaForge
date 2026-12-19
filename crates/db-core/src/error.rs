@@ -23,6 +23,9 @@ pub enum DbError {
         code: Option<String>,
         detail: Option<String>,
         hint: Option<String>,
+        position: Option<u32>,
+        line: Option<u32>,
+        column: Option<u32>,
     },
 
     #[error("Query was cancelled")]

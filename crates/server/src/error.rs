@@ -27,6 +27,12 @@ struct ErrorDetails {
     detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -94,6 +100,9 @@ impl From<DbError> for ApiError {
                 code,
                 detail,
                 hint,
+                position,
+                line,
+                column,
             } => Self {
                 status: StatusCode::BAD_REQUEST,
                 code: "QUERY_FAILED".to_string(),
@@ -102,6 +111,9 @@ impl From<DbError> for ApiError {
                     db_code: code,
                     detail,
                     hint,
+                    position,
+                    line,
+                    column,
                 })),
             },
             DbError::ConnectionFailed(msg) => {

@@ -5,25 +5,38 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use deadpool_postgres::{Config as PoolConfig, ManagerConfig, Pool, PoolConfig as DeadpoolPoolConfig, RecyclingMethod, Runtime, Timeouts};
+use deadpool_postgres::{
+    Config as PoolConfig, ManagerConfig, Pool, PoolConfig as DeadpoolPoolConfig, RecyclingMethod,
+    Runtime, Timeouts,
+};
 use futures_util::{pin_mut, TryStreamExt};
 use rust_decimal::Decimal;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use rustls::{ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme};
+use rustls::{
+    ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore, SignatureScheme,
+};
 use tokio::sync::RwLock;
+use tokio_postgres::error::ErrorPosition;
 use tokio_postgres::types::{ToSql, Type};
 use tokio_postgres::{CancelToken, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
 use crate::driver::DatabaseDriver;
-use crate::{ensure_crypto_provider, ring_crypto_provider};
 use crate::error::DbError;
 use crate::models::{
-    CellValue, ColumnMeta, ConnectionConfig, DbEngine, QueryOptions, QueryResult, ServerInfo,
-    SslMode,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
+    ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel, QueryMessage,
+    QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo, SslMode,
+    TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
+    TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
+use crate::sql::{
+    build_mutations, build_select_page_query, offset_to_line_col, parse_pg_explain_json,
+    split_batches, MutationKind, ParsedBatch, SqlParam,
+};
+use crate::{ensure_crypto_provider, ring_crypto_provider};
 
 /// Server certificate verifier that skips CA chain validation while still
 /// verifying TLS handshake signatures using the `ring` crypto provider.
@@ -140,6 +153,60 @@ fn build_tls_mode(ssl_mode: SslMode) -> Result<PgTlsMode, DbError> {
     Ok(PgTlsMode::Rustls(MakeRustlsConnect::new(tls_config)))
 }
 
+fn create_pg_pool(
+    config: &ConnectionConfig,
+    database: &str,
+    tls: &PgTlsMode,
+) -> Result<Pool, DbError> {
+    let mut pg_cfg = PoolConfig::new();
+    pg_cfg.host = Some(config.host.clone());
+    pg_cfg.port = Some(config.port);
+    pg_cfg.dbname = Some(if database.is_empty() {
+        "postgres".to_string()
+    } else {
+        database.to_string()
+    });
+    if !config.username.is_empty() {
+        pg_cfg.user = Some(config.username.clone());
+    }
+    if let Some(pwd) = &config.password {
+        pg_cfg.password = Some(pwd.expose_secret().to_string());
+    }
+    if !config.application_name.is_empty() {
+        pg_cfg.application_name = Some(config.application_name.clone());
+    }
+
+    let timeout = Duration::from_secs(config.connect_timeout_secs.max(1));
+    pg_cfg.connect_timeout = Some(timeout);
+    pg_cfg.ssl_mode = Some(match config.ssl_mode {
+        SslMode::Disable => deadpool_postgres::SslMode::Disable,
+        SslMode::Prefer => deadpool_postgres::SslMode::Prefer,
+        SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+            deadpool_postgres::SslMode::Require
+        }
+    });
+    pg_cfg.manager = Some(ManagerConfig {
+        recycling_method: RecyclingMethod::Fast,
+    });
+    pg_cfg.pool = Some(DeadpoolPoolConfig {
+        max_size: 8,
+        timeouts: Timeouts {
+            wait: Some(timeout),
+            create: Some(timeout),
+            recycle: Some(Duration::from_secs(5)),
+        },
+        ..Default::default()
+    });
+
+    match tls {
+        PgTlsMode::Disabled => pg_cfg.create_pool(Some(Runtime::Tokio1), NoTls),
+        PgTlsMode::Rustls(connector) => {
+            pg_cfg.create_pool(Some(Runtime::Tokio1), connector.clone())
+        }
+    }
+    .map_err(|e| DbError::PoolError(e.to_string()))
+}
+
 struct CancelGuard {
     query_id: String,
     active: Arc<RwLock<HashMap<String, CancelToken>>>,
@@ -158,7 +225,9 @@ impl Drop for CancelGuard {
 }
 
 pub struct PostgresDriver {
-    pool: Pool,
+    base_config: ConnectionConfig,
+    default_database: String,
+    pools: RwLock<HashMap<String, Pool>>,
     tls: PgTlsMode,
     active_cancels: Arc<RwLock<HashMap<String, CancelToken>>>,
 }
@@ -166,60 +235,42 @@ pub struct PostgresDriver {
 impl PostgresDriver {
     pub fn new(config: ConnectionConfig) -> Result<Self, DbError> {
         let tls = build_tls_mode(config.ssl_mode)?;
-
-        let mut pg_cfg = PoolConfig::new();
-        pg_cfg.host = Some(config.host.clone());
-        pg_cfg.port = Some(config.port);
-        if !config.database.is_empty() {
-            pg_cfg.dbname = Some(config.database.clone());
+        let default_database = if config.database.is_empty() {
+            "postgres".to_string()
         } else {
-            pg_cfg.dbname = Some("postgres".to_string());
-        }
-        if !config.username.is_empty() {
-            pg_cfg.user = Some(config.username.clone());
-        }
-        if let Some(pwd) = &config.password {
-            pg_cfg.password = Some(pwd.expose_secret().to_string());
-        }
-        if !config.application_name.is_empty() {
-            pg_cfg.application_name = Some(config.application_name.clone());
-        }
-
-        let timeout = Duration::from_secs(config.connect_timeout_secs.max(1));
-        pg_cfg.connect_timeout = Some(timeout);
-        pg_cfg.ssl_mode = Some(match config.ssl_mode {
-            SslMode::Disable => deadpool_postgres::SslMode::Disable,
-            SslMode::Prefer => deadpool_postgres::SslMode::Prefer,
-            SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
-                deadpool_postgres::SslMode::Require
-            }
-        });
-        pg_cfg.manager = Some(ManagerConfig {
-            recycling_method: RecyclingMethod::Fast,
-        });
-        pg_cfg.pool = Some(DeadpoolPoolConfig {
-            max_size: 8,
-            timeouts: Timeouts {
-                wait: Some(timeout),
-                create: Some(timeout),
-                recycle: Some(Duration::from_secs(5)),
-            },
-            ..Default::default()
-        });
-
-        let pool = match &tls {
-            PgTlsMode::Disabled => pg_cfg.create_pool(Some(Runtime::Tokio1), NoTls),
-            PgTlsMode::Rustls(connector) => {
-                pg_cfg.create_pool(Some(Runtime::Tokio1), connector.clone())
-            }
-        }
-        .map_err(|e| DbError::PoolError(e.to_string()))?;
+            config.database.clone()
+        };
+        let pool = create_pg_pool(&config, &default_database, &tls)?;
+        let mut pools = HashMap::new();
+        pools.insert(default_database.clone(), pool);
 
         Ok(Self {
-            pool,
+            base_config: config,
+            default_database,
+            pools: RwLock::new(pools),
             tls,
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
         })
+    }
+
+    async fn pool_for_db(&self, database: Option<&str>) -> Result<Pool, DbError> {
+        let target_db = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.default_database);
+
+        if let Some(pool) = self.pools.read().await.get(target_db) {
+            return Ok(pool.clone());
+        }
+
+        let mut pools = self.pools.write().await;
+        if let Some(pool) = pools.get(target_db) {
+            return Ok(pool.clone());
+        }
+
+        let new_pool = create_pg_pool(&self.base_config, target_db, &self.tls)?;
+        pools.insert(target_db.to_string(), new_pool.clone());
+        Ok(new_pool)
     }
 
     async fn send_cancel(&self, token: CancelToken) -> Result<(), DbError> {
@@ -232,6 +283,10 @@ impl PostgresDriver {
 }
 
 fn map_pg_error(err: tokio_postgres::Error) -> DbError {
+    map_pg_error_in_batch(err, None)
+}
+
+fn map_pg_error_in_batch(err: tokio_postgres::Error, batch: Option<&ParsedBatch>) -> DbError {
     if let Some(db_err) = err.as_db_error() {
         let code = db_err.code().code().to_string();
         if code == "28P01" || code == "28000" {
@@ -240,11 +295,33 @@ fn map_pg_error(err: tokio_postgres::Error) -> DbError {
         if code == "57014" {
             return DbError::QueryCancelled;
         }
+
+        let raw_pos = match db_err.position() {
+            Some(ErrorPosition::Original(p)) => Some(*p),
+            Some(ErrorPosition::Internal { position, .. }) => Some(*position),
+            None => None,
+        };
+
+        let (position, line, column) = match (raw_pos, batch) {
+            (Some(p), Some(b)) => {
+                let (rel_line, col) = offset_to_line_col(&b.sql, p);
+                let abs_line = b.start_line.saturating_add(rel_line.saturating_sub(1));
+                let abs_pos = p.saturating_add(b.start_offset as u32);
+                (Some(abs_pos), Some(abs_line), Some(col))
+            }
+            (Some(p), None) => (Some(p), None, None),
+            (None, Some(b)) => (None, Some(b.start_line), None),
+            (None, None) => (None, None, None),
+        };
+
         return DbError::QueryFailed {
             message: db_err.message().to_string(),
             code: Some(code),
             detail: db_err.detail().map(str::to_string),
             hint: db_err.hint().map(str::to_string),
+            position,
+            line,
+            column,
         };
     }
 
@@ -389,6 +466,166 @@ fn fallback_pg_value(row: &Row, idx: usize) -> CellValue {
     }
 }
 
+/// Converts a `SqlParam` into a boxed `tokio_postgres::types::ToSql` value aligned with target PG column type.
+fn to_pg_param(param: &SqlParam) -> Result<Box<dyn ToSql + Sync + Send>, DbError> {
+    let dt = param.data_type.to_lowercase();
+    match &param.value {
+        CellValue::Null => Ok(Box::new(Option::<String>::None)),
+        CellValue::Bool(b) => Ok(Box::new(*b)),
+        CellValue::Int(i) => {
+            if dt == "int2" || dt == "smallint" {
+                let v = i16::try_from(*i)
+                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows smallint")))?;
+                Ok(Box::new(v))
+            } else if dt == "int4" || dt == "integer" || dt == "serial" {
+                let v = i32::try_from(*i)
+                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows integer")))?;
+                Ok(Box::new(v))
+            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
+                Ok(Box::new(*i))
+            } else if dt.starts_with("numeric") || dt.starts_with("decimal") {
+                Ok(Box::new(i.to_string()))
+            } else if dt == "float4" || dt == "real" {
+                Ok(Box::new(*i as f32))
+            } else if dt == "float8" || dt.starts_with("double") {
+                Ok(Box::new(*i as f64))
+            } else if dt.contains("char") || dt == "text" {
+                Ok(Box::new(i.to_string()))
+            } else {
+                let v = i32::try_from(*i);
+                match v {
+                    Ok(n) => Ok(Box::new(n)),
+                    Err(_) => Ok(Box::new(*i)),
+                }
+            }
+        }
+        CellValue::BigInt(s) => {
+            if dt == "int2" || dt == "smallint" {
+                let v = s.trim().parse::<i16>().map_err(|e| {
+                    DbError::InvalidConfig(format!("Invalid smallint '{s}': {e}"))
+                })?;
+                Ok(Box::new(v))
+            } else if dt == "int4" || dt == "integer" || dt == "serial" {
+                let v = s.trim().parse::<i32>().map_err(|e| {
+                    DbError::InvalidConfig(format!("Invalid integer '{s}': {e}"))
+                })?;
+                Ok(Box::new(v))
+            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
+                let v = s.trim().parse::<i64>().map_err(|e| {
+                    DbError::InvalidConfig(format!("Invalid bigint '{s}': {e}"))
+                })?;
+                Ok(Box::new(v))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Float(f) => {
+            if dt == "float4" || dt == "real" {
+                Ok(Box::new(*f as f32))
+            } else if dt.starts_with("numeric") || dt.starts_with("decimal") {
+                Ok(Box::new(f.to_string()))
+            } else {
+                Ok(Box::new(*f))
+            }
+        }
+        CellValue::Decimal(s) => Ok(Box::new(s.clone())),
+        CellValue::Json(v) => {
+            let raw = serde_json::to_string(v).unwrap_or_else(|_| "null".to_string());
+            Ok(Box::new(raw))
+        }
+        CellValue::Bytes(hex) => {
+            let clean = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X")).unwrap_or(hex);
+            let mut out = Vec::with_capacity(clean.len() / 2);
+            let bytes = clean.as_bytes();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                if let Ok(pair) = std::str::from_utf8(&bytes[i..i + 2]) {
+                    if let Ok(b) = u8::from_str_radix(pair, 16) {
+                        out.push(b);
+                    }
+                }
+                i += 2;
+            }
+            Ok(Box::new(out))
+        }
+        CellValue::Text(s)
+        | CellValue::Uuid(s)
+        | CellValue::Date(s)
+        | CellValue::Time(s)
+        | CellValue::Timestamp(s) => {
+            if dt == "int2" || dt == "smallint" {
+                if let Ok(v) = s.trim().parse::<i16>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "int4" || dt == "integer" || dt == "serial" {
+                if let Ok(v) = s.trim().parse::<i32>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
+                if let Ok(v) = s.trim().parse::<i64>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "bool" || dt == "boolean" {
+                let lower = s.trim().to_lowercase();
+                if lower == "true" || lower == "1" || lower == "t" {
+                    return Ok(Box::new(true));
+                }
+                if lower == "false" || lower == "0" || lower == "f" {
+                    return Ok(Box::new(false));
+                }
+            } else if dt == "float4" || dt == "real" {
+                if let Ok(v) = s.trim().parse::<f32>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "float8" || dt.starts_with("double") {
+                if let Ok(v) = s.trim().parse::<f64>() {
+                    return Ok(Box::new(v));
+                }
+            }
+            Ok(Box::new(s.clone()))
+        }
+    }
+}
+
+fn pg_fk_action(code: &str) -> String {
+    match code {
+        "a" => "NO ACTION",
+        "r" => "RESTRICT",
+        "c" => "CASCADE",
+        "n" => "SET NULL",
+        "d" => "SET DEFAULT",
+        other => other,
+    }
+    .to_string()
+}
+
+fn decode_pg_trigger_timing_events(tgtype: i16) -> (String, Vec<String>) {
+    // PostgreSQL pg_trigger.h bitmasks
+    let timing = if (tgtype & 2) != 0 {
+        "BEFORE"
+    } else if (tgtype & 64) != 0 {
+        "INSTEAD OF"
+    } else {
+        "AFTER"
+    }
+    .to_string();
+
+    let mut events = Vec::new();
+    if (tgtype & 4) != 0 {
+        events.push("INSERT".to_string());
+    }
+    if (tgtype & 8) != 0 {
+        events.push("DELETE".to_string());
+    }
+    if (tgtype & 16) != 0 {
+        events.push("UPDATE".to_string());
+    }
+    if (tgtype & 32) != 0 {
+        events.push("TRUNCATE".to_string());
+    }
+    (timing, events)
+}
+
 #[async_trait]
 impl DatabaseDriver for PostgresDriver {
     fn engine(&self) -> DbEngine {
@@ -397,12 +634,10 @@ impl DatabaseDriver for PostgresDriver {
 
     async fn test_connection(&self) -> Result<ServerInfo, DbError> {
         let start = Instant::now();
-        let client = self.pool.get().await.map_err(map_pool_error)?;
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
         let row = client
-            .query_one(
-                "SELECT version(), current_database(), current_user",
-                &[],
-            )
+            .query_one("SELECT version(), current_database(), current_user", &[])
             .await
             .map_err(map_pg_error)?;
 
@@ -419,16 +654,36 @@ impl DatabaseDriver for PostgresDriver {
     async fn execute_query(&self, sql: &str, options: QueryOptions) -> Result<QueryResult, DbError> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
-            return Err(DbError::InvalidConfig("SQL query must not be empty".to_string()));
+            return Err(DbError::InvalidConfig(
+                "SQL query must not be empty".to_string(),
+            ));
         }
 
+        let batches = split_batches(DbEngine::Postgres, sql);
         let query_id = options
             .query_id
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        if batches.is_empty() {
+            return Ok(QueryResult {
+                query_id,
+                result_sets: Vec::new(),
+                messages: vec![QueryMessage {
+                    level: MessageLevel::Info,
+                    text: "No executable SQL statements found".to_string(),
+                    batch_index: None,
+                    execution_time_ms: Some(0),
+                }],
+                total_rows_affected: 0,
+                execution_time_ms: 0,
+            });
+        }
+
         let max_rows = options.max_rows.clamp(1, 50_000);
         let start = Instant::now();
 
-        let client = self.pool.get().await.map_err(map_pool_error)?;
+        let pool = self.pool_for_db(options.database.as_deref()).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
         let cancel_token = client.cancel_token();
         self.active_cancels
             .write()
@@ -441,50 +696,99 @@ impl DatabaseDriver for PostgresDriver {
         };
 
         let run_future = async {
-            let empty_params: [&(dyn ToSql + Sync); 0] = [];
-            let stream = client
-                .query_raw(trimmed, empty_params)
-                .await
-                .map_err(map_pg_error)?;
+            let mut result_sets: Vec<ResultSet> = Vec::new();
+            let mut messages: Vec<QueryMessage> = Vec::new();
+            let mut total_rows_affected: u64 = 0;
 
-            pin_mut!(stream);
+            for (batch_idx, batch) in batches.iter().enumerate() {
+                let batch_start = Instant::now();
+                let prepared = client
+                    .prepare(&batch.sql)
+                    .await
+                    .map_err(|e| map_pg_error_in_batch(e, Some(batch)))?;
 
-            let mut columns: Vec<ColumnMeta> = Vec::new();
-            let mut rows: Vec<Vec<CellValue>> = Vec::new();
-            let mut truncated = false;
+                let col_metas: Vec<ColumnMeta> = prepared
+                    .columns()
+                    .iter()
+                    .map(|c| ColumnMeta {
+                        name: c.name().to_string(),
+                        data_type: c.type_().name().to_string(),
+                    })
+                    .collect();
 
-            while let Some(row) = stream.try_next().await.map_err(map_pg_error)? {
-                if columns.is_empty() {
-                    columns = row
-                        .columns()
-                        .iter()
-                        .map(|c| ColumnMeta {
-                            name: c.name().to_string(),
-                            data_type: c.type_().name().to_string(),
-                        })
-                        .collect();
+                if col_metas.is_empty() {
+                    let affected = client
+                        .execute(&prepared, &[])
+                        .await
+                        .map_err(|e| map_pg_error_in_batch(e, Some(batch)))?;
+                    let elapsed = batch_start.elapsed().as_millis() as u64;
+                    total_rows_affected = total_rows_affected.saturating_add(affected);
+                    messages.push(QueryMessage {
+                        level: MessageLevel::Info,
+                        text: format!(
+                            "Statement #{}: {} row(s) affected ({elapsed} ms)",
+                            batch_idx + 1,
+                            affected
+                        ),
+                        batch_index: Some(batch_idx),
+                        execution_time_ms: Some(elapsed),
+                    });
+                } else {
+                    let empty_params: [&(dyn ToSql + Sync); 0] = [];
+                    let stream = client
+                        .query_raw(&prepared, empty_params)
+                        .await
+                        .map_err(|e| map_pg_error_in_batch(e, Some(batch)))?;
+
+                    pin_mut!(stream);
+
+                    let mut rows: Vec<Vec<CellValue>> = Vec::new();
+                    let mut truncated = false;
+
+                    while let Some(row) = stream
+                        .try_next()
+                        .await
+                        .map_err(|e| map_pg_error_in_batch(e, Some(batch)))?
+                    {
+                        if rows.len() >= max_rows {
+                            truncated = true;
+                            break;
+                        }
+                        let mut values = Vec::with_capacity(col_metas.len());
+                        for idx in 0..col_metas.len() {
+                            values.push(decode_pg_cell(&row, idx));
+                        }
+                        rows.push(values);
+                    }
+
+                    let elapsed = batch_start.elapsed().as_millis() as u64;
+                    let row_count = rows.len();
+                    result_sets.push(ResultSet {
+                        columns: col_metas,
+                        rows,
+                        row_count,
+                        rows_affected: None,
+                        truncated,
+                        batch_index: batch_idx,
+                    });
+                    messages.push(QueryMessage {
+                        level: MessageLevel::Info,
+                        text: format!(
+                            "Statement #{}: returned {row_count} row(s){} ({elapsed} ms)",
+                            batch_idx + 1,
+                            if truncated { " (truncated)" } else { "" }
+                        ),
+                        batch_index: Some(batch_idx),
+                        execution_time_ms: Some(elapsed),
+                    });
                 }
-
-                if rows.len() >= max_rows {
-                    truncated = true;
-                    break;
-                }
-
-                let mut values = Vec::with_capacity(columns.len());
-                for idx in 0..columns.len() {
-                    values.push(decode_pg_cell(&row, idx));
-                }
-                rows.push(values);
             }
 
-            let row_count = rows.len();
             Ok::<QueryResult, DbError>(QueryResult {
                 query_id: query_id.clone(),
-                columns,
-                rows,
-                row_count,
-                rows_affected: None,
-                truncated,
+                result_sets,
+                messages,
+                total_rows_affected,
                 execution_time_ms: start.elapsed().as_millis() as u64,
             })
         };
@@ -514,11 +818,599 @@ impl DatabaseDriver for PostgresDriver {
     }
 
     async fn close(&self) -> Result<(), DbError> {
-        let tokens: Vec<CancelToken> = self.active_cancels.write().await.drain().map(|(_, v)| v).collect();
+        let tokens: Vec<CancelToken> = self
+            .active_cancels
+            .write()
+            .await
+            .drain()
+            .map(|(_, v)| v)
+            .collect();
         for token in tokens {
             let _ = self.send_cancel(token).await;
         }
-        self.pool.close();
+        let pools: Vec<Pool> = self.pools.write().await.drain().map(|(_, p)| p).collect();
+        for pool in pools {
+            pool.close();
+        }
         Ok(())
+    }
+
+    // --- Stage 2: Metadata Introspection ---
+
+    async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT datname,
+                        (datname IN ('template0', 'template1', 'postgres')) AS is_system
+                 FROM pg_database
+                 WHERE datallowconn = true
+                 ORDER BY is_system ASC, datname ASC",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| DatabaseInfo {
+                name: r.get::<_, String>(0),
+                is_system: r.get::<_, bool>(1),
+            })
+            .collect())
+    }
+
+    async fn list_schemas(&self, database: Option<&str>) -> Result<Vec<SchemaInfo>, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT nspname,
+                        (nspname IN ('pg_catalog', 'information_schema', 'pg_toast')
+                         OR nspname LIKE 'pg_toast_%'
+                         OR nspname LIKE 'pg_temp_%') AS is_system
+                 FROM pg_namespace
+                 WHERE nspname NOT LIKE 'pg_temp_%'
+                   AND nspname NOT LIKE 'pg_toast_temp_%'
+                 ORDER BY is_system ASC, CASE WHEN nspname = 'public' THEN 0 ELSE 1 END, nspname ASC",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| SchemaInfo {
+                name: r.get::<_, String>(0),
+                is_system: r.get::<_, bool>(1),
+            })
+            .collect())
+    }
+
+    async fn list_tables(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<TableInfo>, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT n.nspname,
+                        c.relname,
+                        CASE c.relkind
+                            WHEN 'r' THEN 'BASE TABLE'
+                            WHEN 'p' THEN 'PARTITIONED TABLE'
+                            WHEN 'f' THEN 'FOREIGN TABLE'
+                            ELSE 'TABLE'
+                        END AS table_type,
+                        CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint ELSE NULL END AS est_rows
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1
+                   AND c.relkind IN ('r', 'p', 'f')
+                 ORDER BY c.relname ASC",
+                &[&schema],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| TableInfo {
+                schema: r.get::<_, String>(0),
+                name: r.get::<_, String>(1),
+                table_type: r.get::<_, String>(2),
+                estimated_rows: r.get::<_, Option<i64>>(3),
+            })
+            .collect())
+    }
+
+    async fn get_table_details(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+        table: &str,
+    ) -> Result<TableDefinition, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+
+        let oid_row = client
+            .query_opt(
+                "SELECT c.oid
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1
+                   AND c.relname = $2
+                   AND c.relkind IN ('r', 'p', 'f', 'v', 'm')",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(map_pg_error)?
+            .ok_or_else(|| {
+                DbError::InvalidIdentifier(format!("Table '{schema}.{table}' not found"))
+            })?;
+
+        let rel_oid: u32 = oid_row.get(0);
+
+        // 1. Columns
+        let col_rows = client
+            .query(
+                "SELECT a.attname,
+                        pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type,
+                        NOT a.attnotnull AS is_nullable,
+                        pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
+                        EXISTS (
+                            SELECT 1 FROM pg_constraint pk
+                            WHERE pk.conrelid = a.attrelid
+                              AND pk.contype = 'p'
+                              AND a.attnum = ANY(pk.conkey)
+                        ) AS is_primary_key,
+                        (a.attidentity <> ''
+                         OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_identity,
+                        a.attnum::int AS ordinal_position
+                 FROM pg_attribute a
+                 LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+                 WHERE a.attrelid = $1
+                   AND a.attnum > 0
+                   AND NOT a.attisdropped
+                 ORDER BY a.attnum ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let columns: Vec<ColumnInfo> = col_rows
+            .into_iter()
+            .map(|r| ColumnInfo {
+                name: r.get(0),
+                data_type: r.get(1),
+                is_nullable: r.get(2),
+                default_value: r.get(3),
+                is_primary_key: r.get(4),
+                is_identity: r.get(5),
+                max_length: None,
+                numeric_precision: None,
+                numeric_scale: None,
+                ordinal_position: r.get(6),
+            })
+            .collect();
+
+        // 2. Primary key (ordered)
+        let pk_rows = client
+            .query(
+                "SELECT a.attname
+                 FROM pg_constraint con
+                 CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                 JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                 WHERE con.conrelid = $1
+                   AND con.contype = 'p'
+                 ORDER BY k.ord ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+        let primary_key: Vec<String> = pk_rows.into_iter().map(|r| r.get(0)).collect();
+
+        // 3. Foreign keys
+        let fk_rows = client
+            .query(
+                "SELECT con.conname,
+                        src_ns.nspname,
+                        src_cl.relname,
+                        src_att.attname,
+                        tgt_ns.nspname,
+                        tgt_cl.relname,
+                        tgt_att.attname,
+                        con.confdeltype::text,
+                        con.confupdtype::text
+                 FROM pg_constraint con
+                 JOIN pg_class src_cl ON src_cl.oid = con.conrelid
+                 JOIN pg_namespace src_ns ON src_ns.oid = src_cl.relnamespace
+                 JOIN pg_class tgt_cl ON tgt_cl.oid = con.confrelid
+                 JOIN pg_namespace tgt_ns ON tgt_ns.oid = tgt_cl.relnamespace
+                 CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(src_num, tgt_num, ord)
+                 JOIN pg_attribute src_att ON src_att.attrelid = con.conrelid AND src_att.attnum = cols.src_num
+                 JOIN pg_attribute tgt_att ON tgt_att.attrelid = con.confrelid AND tgt_att.attnum = cols.tgt_num
+                 WHERE con.conrelid = $1
+                   AND con.contype = 'f'
+                 ORDER BY con.conname ASC, cols.ord ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let foreign_keys: Vec<ForeignKeyInfo> = fk_rows
+            .into_iter()
+            .map(|r| {
+                let del: String = r.get(7);
+                let upd: String = r.get(8);
+                ForeignKeyInfo {
+                    name: r.get(0),
+                    source_schema: r.get(1),
+                    source_table: r.get(2),
+                    source_column: r.get(3),
+                    target_schema: r.get(4),
+                    target_table: r.get(5),
+                    target_column: r.get(6),
+                    on_delete: Some(pg_fk_action(&del)),
+                    on_update: Some(pg_fk_action(&upd)),
+                }
+            })
+            .collect();
+
+        // 4. Indexes
+        let idx_rows = client
+            .query(
+                "SELECT ic.relname,
+                        i.indisunique,
+                        i.indisprimary,
+                        am.amname,
+                        ARRAY(
+                            SELECT pg_catalog.pg_get_indexdef(i.indexrelid, k + 1, true)
+                            FROM generate_subscripts(i.indkey, 1) AS k
+                            ORDER BY k
+                        ) AS cols
+                 FROM pg_index i
+                 JOIN pg_class ic ON ic.oid = i.indexrelid
+                 JOIN pg_am am ON am.oid = ic.relam
+                 WHERE i.indrelid = $1
+                 ORDER BY i.indisprimary DESC, ic.relname ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let indexes: Vec<IndexInfo> = idx_rows
+            .into_iter()
+            .map(|r| IndexInfo {
+                name: r.get(0),
+                is_unique: r.get(1),
+                is_primary: r.get(2),
+                index_type: r.get(3),
+                columns: r.get::<_, Vec<String>>(4),
+            })
+            .collect();
+
+        // 5. Constraints
+        let con_rows = client
+            .query(
+                "SELECT con.conname,
+                        CASE con.contype
+                            WHEN 'p' THEN 'PRIMARY KEY'
+                            WHEN 'f' THEN 'FOREIGN KEY'
+                            WHEN 'u' THEN 'UNIQUE'
+                            WHEN 'c' THEN 'CHECK'
+                            ELSE con.contype::text
+                        END AS ctype,
+                        pg_catalog.pg_get_constraintdef(con.oid) AS definition,
+                        ARRAY(
+                            SELECT a.attname
+                            FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+                            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+                            ORDER BY k.ord
+                        ) AS cols
+                 FROM pg_constraint con
+                 WHERE con.conrelid = $1
+                 ORDER BY con.contype ASC, con.conname ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let constraints: Vec<ConstraintInfo> = con_rows
+            .into_iter()
+            .map(|r| ConstraintInfo {
+                name: r.get(0),
+                constraint_type: r.get(1),
+                definition: r.get(2),
+                columns: r.get::<_, Vec<String>>(3),
+            })
+            .collect();
+
+        // 6. Triggers
+        let trig_rows = client
+            .query(
+                "SELECT t.tgname,
+                        t.tgtype,
+                        (t.tgenabled <> 'D') AS is_enabled,
+                        pg_catalog.pg_get_triggerdef(t.oid) AS definition
+                 FROM pg_trigger t
+                 WHERE t.tgrelid = $1
+                   AND NOT t.tgisinternal
+                 ORDER BY t.tgname ASC",
+                &[&rel_oid],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let triggers: Vec<TriggerInfo> = trig_rows
+            .into_iter()
+            .map(|r| {
+                let tgtype: i16 = r.get(1);
+                let (timing, events) = decode_pg_trigger_timing_events(tgtype);
+                TriggerInfo {
+                    name: r.get(0),
+                    timing,
+                    events,
+                    is_enabled: r.get(2),
+                    definition: r.get(3),
+                }
+            })
+            .collect();
+
+        Ok(TableDefinition {
+            schema: schema.to_string(),
+            name: table.to_string(),
+            columns,
+            primary_key,
+            foreign_keys,
+            indexes,
+            constraints,
+            triggers,
+        })
+    }
+
+    async fn list_views(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<ViewInfo>, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT n.nspname,
+                        c.relname,
+                        pg_catalog.pg_get_viewdef(c.oid, true)
+                 FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1
+                   AND c.relkind IN ('v', 'm')
+                 ORDER BY c.relname ASC",
+                &[&schema],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| ViewInfo {
+                schema: r.get(0),
+                name: r.get(1),
+                definition: r.get(2),
+            })
+            .collect())
+    }
+
+    async fn list_routines(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<RoutineInfo>, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT n.nspname,
+                        p.proname,
+                        CASE WHEN p.prokind = 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS routine_type,
+                        CASE WHEN p.prokind = 'p' THEN NULL ELSE pg_catalog.pg_get_function_result(p.oid) END AS return_type,
+                        pg_catalog.pg_get_function_arguments(p.oid) AS arguments,
+                        CASE WHEN l.lanname NOT IN ('internal', 'c')
+                             THEN pg_catalog.pg_get_functiondef(p.oid)
+                             ELSE NULL
+                        END AS definition
+                 FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace
+                 JOIN pg_language l ON l.oid = p.prolang
+                 WHERE n.nspname = $1
+                   AND p.prokind IN ('f', 'p')
+                 ORDER BY p.proname ASC",
+                &[&schema],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| RoutineInfo {
+                schema: r.get(0),
+                name: r.get(1),
+                routine_type: r.get(2),
+                return_type: r.get(3),
+                arguments: r.get(4),
+                definition: r.get(5),
+            })
+            .collect())
+    }
+
+    // --- Stage 2: Execution Plan (EXPLAIN) ---
+
+    async fn explain_query(
+        &self,
+        sql: &str,
+        options: ExplainOptions,
+    ) -> Result<ExplainResult, DbError> {
+        let batches = split_batches(DbEngine::Postgres, sql);
+        let first = batches.first().ok_or_else(|| {
+            DbError::InvalidConfig("SQL query must not be empty for EXPLAIN".to_string())
+        })?;
+
+        let explain_sql = if options.analyze {
+            format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {}", first.sql)
+        } else {
+            format!("EXPLAIN (FORMAT JSON) {}", first.sql)
+        };
+
+        let pool = self.pool_for_db(options.database.as_deref()).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let row = client
+            .query_one(&explain_sql, &[])
+            .await
+            .map_err(|e| map_pg_error_in_batch(e, Some(first)))?;
+
+        let raw_json = if let Ok(v) = row.try_get::<_, serde_json::Value>(0) {
+            serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())
+        } else {
+            row.try_get::<_, String>(0).map_err(map_pg_error)?
+        };
+
+        parse_pg_explain_json(&raw_json)
+    }
+
+    // --- Stage 2: Editable Data Grid ---
+
+    async fn fetch_table_data(&self, req: &TableDataRequest) -> Result<TableDataResponse, DbError> {
+        let start = Instant::now();
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+
+        let (data_sql, count_sql, filter_params) =
+            build_select_page_query(DbEngine::Postgres, &def, req)?;
+
+        let boxed_params: Vec<Box<dyn ToSql + Sync + Send>> = filter_params
+            .iter()
+            .map(to_pg_param)
+            .collect::<Result<Vec<_>, _>>()?;
+        let param_refs: Vec<&(dyn ToSql + Sync)> = boxed_params
+            .iter()
+            .map(|b| &**b as &(dyn ToSql + Sync))
+            .collect();
+
+        let pool = self.pool_for_db(req.database.as_deref()).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+
+        let count_row = client
+            .query_one(&count_sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+        let total_rows = count_row.get::<_, i64>(0).max(0) as u64;
+
+        let pg_rows = client
+            .query(&data_sql, &param_refs)
+            .await
+            .map_err(map_pg_error)?;
+
+        let mut rows = Vec::with_capacity(pg_rows.len());
+        for row in &pg_rows {
+            let mut cells = Vec::with_capacity(row.len());
+            for idx in 0..row.len() {
+                cells.push(decode_pg_cell(row, idx));
+            }
+            rows.push(cells);
+        }
+
+        let page = req.page.max(1);
+        let page_size = req.page_size.clamp(1, 50_000);
+
+        Ok(TableDataResponse {
+            schema: def.schema,
+            table: def.name,
+            columns: def.columns,
+            primary_key: def.primary_key,
+            rows,
+            total_rows,
+            page,
+            page_size,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    async fn preview_table_mutations(
+        &self,
+        req: &TableMutationRequest,
+    ) -> Result<TableMutationPreview, DbError> {
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+        let batch = build_mutations(DbEngine::Postgres, &def, req)?;
+
+        Ok(TableMutationPreview {
+            statements: batch
+                .statements
+                .into_iter()
+                .map(|s| s.preview_sql)
+                .collect(),
+            sql: batch.full_preview_sql,
+            insert_count: batch.insert_count,
+            update_count: batch.update_count,
+            delete_count: batch.delete_count,
+        })
+    }
+
+    async fn apply_table_mutations(
+        &self,
+        req: &TableMutationRequest,
+    ) -> Result<TableMutationResult, DbError> {
+        let start = Instant::now();
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+        let batch = build_mutations(DbEngine::Postgres, &def, req)?;
+
+        let pool = self.pool_for_db(req.database.as_deref()).await?;
+        let mut client = pool.get().await.map_err(map_pool_error)?;
+        let tx = client.transaction().await.map_err(map_pg_error)?;
+
+        let mut inserted: u64 = 0;
+        let mut updated: u64 = 0;
+        let mut deleted: u64 = 0;
+
+        for stmt in &batch.statements {
+            let boxed_params: Vec<Box<dyn ToSql + Sync + Send>> = stmt
+                .params
+                .iter()
+                .map(to_pg_param)
+                .collect::<Result<Vec<_>, _>>()?;
+            let param_refs: Vec<&(dyn ToSql + Sync)> = boxed_params
+                .iter()
+                .map(|b| &**b as &(dyn ToSql + Sync))
+                .collect();
+
+            let affected = tx
+                .execute(&stmt.parameterized_sql, &param_refs)
+                .await
+                .map_err(map_pg_error)?;
+
+            match stmt.kind {
+                MutationKind::Insert => inserted = inserted.saturating_add(affected),
+                MutationKind::Update => updated = updated.saturating_add(affected),
+                MutationKind::Delete => deleted = deleted.saturating_add(affected),
+            }
+        }
+
+        tx.commit().await.map_err(map_pg_error)?;
+
+        Ok(TableMutationResult {
+            applied: true,
+            inserted,
+            updated,
+            deleted,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+            sql: batch.full_preview_sql,
+        })
     }
 }

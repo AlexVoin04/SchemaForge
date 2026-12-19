@@ -4,9 +4,17 @@ import type { Locale } from '../i18n';
 import type {
   ConnectionRequest,
   ConnectionSummary,
+  DatabaseInfo,
+  ExplainResult,
   PresetsResponse,
+  QueryResult,
+  RoutineInfo,
   RuntimeMode,
+  SchemaInfo,
   SessionInfo,
+  TableDefinition,
+  TableInfo,
+  ViewInfo,
   WorkspaceTab,
 } from '../types/api';
 
@@ -61,6 +69,118 @@ export function loadLastConnectionHint(): LastConnectionHint | null {
   }
 }
 
+export interface SqlErrorState {
+  message: string;
+  code?: string;
+  dbCode?: string;
+  detail?: string;
+  hint?: string;
+  line?: number;
+  column?: number;
+}
+
+export interface SqlTab {
+  id: string;
+  title: string;
+  connectionId: string;
+  database: string;
+  sql: string;
+  running: boolean;
+  activeQueryId: string | null;
+  result: QueryResult | null;
+  activeResultSetIndex: number;
+  error: SqlErrorState | null;
+  explain: ExplainResult | null;
+  explainLoading: boolean;
+  bottomTab: 'results' | 'messages' | 'plan';
+  autoRunCounter: number;
+}
+
+export interface QueryHistoryItem {
+  id: string;
+  timestamp: string;
+  connectionId: string;
+  database: string;
+  sql: string;
+  status: 'ok' | 'error' | 'cancelled';
+  durationMs: number;
+  rowCount: number;
+  errorMessage?: string;
+}
+
+export interface DataGridTarget {
+  connectionId: string;
+  database: string;
+  schema: string;
+  table: string;
+  refreshToken: number;
+}
+
+export interface ConnectionMetadataCache {
+  databases?: DatabaseInfo[];
+  schemasByDb: Record<string, SchemaInfo[]>;
+  tablesByDbSchema: Record<string, TableInfo[]>;
+  viewsByDbSchema: Record<string, ViewInfo[]>;
+  routinesByDbSchema: Record<string, RoutineInfo[]>;
+  tableDetailsByKey: Record<string, TableDefinition>;
+}
+
+function emptyMetaCache(): ConnectionMetadataCache {
+  return {
+    schemasByDb: {},
+    tablesByDbSchema: {},
+    viewsByDbSchema: {},
+    routinesByDbSchema: {},
+    tableDetailsByKey: {},
+  };
+}
+
+export function dbSchemaKey(database: string, schema: string): string {
+  return `${database}::${schema}`;
+}
+
+export function tableDetailKey(database: string, schema: string, table: string): string {
+  return `${database}::${schema}::${table}`;
+}
+
+function makeDefaultSql(conn: ConnectionSummary): string {
+  return conn.engine === 'mssql'
+    ? 'SELECT 1 AS status, DB_NAME() AS current_db, SUSER_SNAME() AS current_user;'
+    : 'SELECT 1 AS status, current_database() AS current_db, current_user AS current_user;';
+}
+
+function makeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+let tabSequence = 1;
+
+function createSqlTabObj(
+  conn: ConnectionSummary,
+  opts?: { title?: string; database?: string; sql?: string; autoRun?: boolean },
+): SqlTab {
+  const num = tabSequence++;
+  return {
+    id: makeId(),
+    title: opts?.title ?? `SQL #${num}`,
+    connectionId: conn.id,
+    database: opts?.database ?? conn.database,
+    sql: opts?.sql ?? makeDefaultSql(conn),
+    running: false,
+    activeQueryId: null,
+    result: null,
+    activeResultSetIndex: 0,
+    error: null,
+    explain: null,
+    explainLoading: false,
+    bottomTab: 'results',
+    autoRunCounter: opts?.autoRun ? 1 : 0,
+  };
+}
+
 interface AppState {
   bootstrapped: boolean;
   bootstrapError: string | null;
@@ -75,8 +195,20 @@ interface AppState {
   connections: ConnectionSummary[];
   activeConnectionId: string | null;
   activeTab: WorkspaceTab;
+  sidebarCollapsed: boolean;
   showNewConnectionModal: boolean;
   loggingOut: boolean;
+
+  // Stage 2: SQL IDE
+  sqlTabs: SqlTab[];
+  activeSqlTabId: string | null;
+  queryHistory: QueryHistoryItem[];
+
+  // Stage 2: Data Grid
+  dataGridTarget: DataGridTarget | null;
+
+  // Stage 2: Metadata cache (shared between Object Explorer & Monaco Autocomplete)
+  metadata: Record<string, ConnectionMetadataCache>;
 
   bootstrap: () => Promise<void>;
   setTheme: (theme: Theme) => void;
@@ -86,10 +218,54 @@ interface AppState {
   setDoNotSaveOnThisPc: (value: boolean) => void;
   setActiveConnectionId: (id: string | null) => void;
   setActiveTab: (tab: WorkspaceTab) => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
   setShowNewConnectionModal: (show: boolean) => void;
   connect: (req: ConnectionRequest) => Promise<void>;
   disconnect: (id: string) => Promise<void>;
   endSession: () => Promise<void>;
+
+  // SQL IDE actions
+  openSqlTab: (opts?: {
+    connectionId?: string;
+    database?: string;
+    title?: string;
+    sql?: string;
+    autoRun?: boolean;
+  }) => string | null;
+  closeSqlTab: (tabId: string) => void;
+  setActiveSqlTabId: (tabId: string) => void;
+  updateSqlTab: (tabId: string, patch: Partial<SqlTab>) => void;
+  renameSqlTab: (tabId: string, title: string) => void;
+  addQueryHistory: (item: Omit<QueryHistoryItem, 'id' | 'timestamp'>) => void;
+  clearQueryHistory: () => void;
+
+  // Data Grid actions
+  openTableInDataGrid: (target: {
+    connectionId: string;
+    database: string;
+    schema: string;
+    table: string;
+  }) => void;
+
+  // Metadata cache actions
+  setDatabasesCache: (connId: string, databases: DatabaseInfo[]) => void;
+  setSchemasCache: (connId: string, database: string, schemas: SchemaInfo[]) => void;
+  setTablesCache: (connId: string, database: string, schema: string, tables: TableInfo[]) => void;
+  setViewsCache: (connId: string, database: string, schema: string, views: ViewInfo[]) => void;
+  setRoutinesCache: (
+    connId: string,
+    database: string,
+    schema: string,
+    routines: RoutineInfo[],
+  ) => void;
+  setTableDetailCache: (
+    connId: string,
+    database: string,
+    schema: string,
+    table: string,
+    def: TableDefinition,
+  ) => void;
+  clearConnectionMetadata: (connId: string) => void;
 }
 
 const initialTheme = readInitialTheme();
@@ -113,8 +289,15 @@ export const useAppStore = create<AppState>((set, get) => ({
   connections: [],
   activeConnectionId: null,
   activeTab: 'sql',
+  sidebarCollapsed: false,
   showNewConnectionModal: false,
   loggingOut: false,
+
+  sqlTabs: [],
+  activeSqlTabId: null,
+  queryHistory: [],
+  dataGridTarget: null,
+  metadata: {},
 
   bootstrap: async () => {
     try {
@@ -126,7 +309,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         apiClient.listConnections(),
       ]);
 
-      const firstId = conns.connections.length > 0 ? conns.connections[0].id : null;
+      const firstConn = conns.connections[0] ?? null;
+      const initialTabs = firstConn ? [createSqlTabObj(firstConn)] : [];
       set({
         bootstrapped: true,
         bootstrapError: null,
@@ -135,7 +319,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         presets,
         session,
         connections: conns.connections,
-        activeConnectionId: firstId,
+        activeConnectionId: firstConn?.id ?? null,
+        sqlTabs: initialTabs,
+        activeSqlTabId: initialTabs[0]?.id ?? null,
       });
     } catch (err) {
       set({
@@ -190,6 +376,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActiveTab: (tab) => set({ activeTab: tab }),
 
+  setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+
   setShowNewConnectionModal: (show) => set({ showNewConnectionModal: show }),
 
   connect: async (req) => {
@@ -222,12 +410,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const session = await apiClient.fetchSession().catch(() => null);
-    set((state) => ({
-      connections: [...state.connections, res.connection],
-      activeConnectionId: res.connection.id,
-      showNewConnectionModal: false,
-      session,
-    }));
+    set((state) => {
+      const nextTabs =
+        state.sqlTabs.length === 0 ? [createSqlTabObj(res.connection)] : state.sqlTabs;
+      const nextActiveSql =
+        state.sqlTabs.length === 0 ? nextTabs[0].id : state.activeSqlTabId;
+      return {
+        connections: [...state.connections, res.connection],
+        activeConnectionId: res.connection.id,
+        showNewConnectionModal: false,
+        session,
+        sqlTabs: nextTabs,
+        activeSqlTabId: nextActiveSql,
+      };
+    });
   },
 
   disconnect: async (id) => {
@@ -241,10 +437,24 @@ export const useAppStore = create<AppState>((set, get) => ({
         : get().activeConnectionId;
 
     const session = await apiClient.fetchSession().catch(() => null);
-    set({
-      connections: remaining,
-      activeConnectionId: nextActive,
-      session,
+    set((state) => {
+      const remainingTabs = state.sqlTabs.filter((t) => t.connectionId !== id);
+      const nextMetadata = { ...state.metadata };
+      delete nextMetadata[id];
+      const nextGridTarget =
+        state.dataGridTarget?.connectionId === id ? null : state.dataGridTarget;
+      return {
+        connections: remaining,
+        activeConnectionId: nextActive,
+        session,
+        sqlTabs: remainingTabs,
+        activeSqlTabId:
+          state.activeSqlTabId && remainingTabs.some((t) => t.id === state.activeSqlTabId)
+            ? state.activeSqlTabId
+            : (remainingTabs[0]?.id ?? null),
+        metadata: nextMetadata,
+        dataGridTarget: nextGridTarget,
+      };
     });
   },
 
@@ -267,11 +477,189 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         connections: [],
         activeConnectionId: null,
-        session: { active: false, connectionCount: 0, ttlSeconds: get().session?.ttlSeconds ?? 3600 },
+        session: {
+          active: false,
+          connectionCount: 0,
+          ttlSeconds: get().session?.ttlSeconds ?? 3600,
+        },
         showNewConnectionModal: false,
         loggingOut: false,
         activeTab: 'sql',
+        sqlTabs: [],
+        activeSqlTabId: null,
+        queryHistory: [],
+        dataGridTarget: null,
+        metadata: {},
       });
     }
+  },
+
+  openSqlTab: (opts) => {
+    const state = get();
+    const connId = opts?.connectionId ?? state.activeConnectionId ?? state.connections[0]?.id;
+    const conn = state.connections.find((c) => c.id === connId);
+    if (!conn) return null;
+
+    const tab = createSqlTabObj(conn, opts);
+    set((s) => ({
+      sqlTabs: [...s.sqlTabs, tab],
+      activeSqlTabId: tab.id,
+      activeConnectionId: conn.id,
+      activeTab: 'sql',
+    }));
+    return tab.id;
+  },
+
+  closeSqlTab: (tabId) => {
+    set((state) => {
+      const idx = state.sqlTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return state;
+      const nextTabs = state.sqlTabs.filter((t) => t.id !== tabId);
+      let nextActive = state.activeSqlTabId;
+      if (state.activeSqlTabId === tabId) {
+        const fallback = nextTabs[idx] ?? nextTabs[idx - 1] ?? null;
+        nextActive = fallback?.id ?? null;
+      }
+      return { sqlTabs: nextTabs, activeSqlTabId: nextActive };
+    });
+  },
+
+  setActiveSqlTabId: (tabId) => set({ activeSqlTabId: tabId }),
+
+  updateSqlTab: (tabId, patch) => {
+    set((state) => ({
+      sqlTabs: state.sqlTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  renameSqlTab: (tabId, title) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    set((state) => ({
+      sqlTabs: state.sqlTabs.map((t) => (t.id === tabId ? { ...t, title: trimmed } : t)),
+    }));
+  },
+
+  addQueryHistory: (item) => {
+    const entry: QueryHistoryItem = {
+      ...item,
+      id: makeId(),
+      timestamp: new Date().toLocaleTimeString(),
+    };
+    set((state) => ({
+      queryHistory: [entry, ...state.queryHistory].slice(0, 100),
+    }));
+  },
+
+  clearQueryHistory: () => set({ queryHistory: [] }),
+
+  openTableInDataGrid: (target) => {
+    set({
+      dataGridTarget: {
+        ...target,
+        refreshToken: Date.now(),
+      },
+      activeConnectionId: target.connectionId,
+      activeTab: 'data',
+    });
+  },
+
+  setDatabasesCache: (connId, databases) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: { ...prev, databases },
+        },
+      };
+    });
+  },
+
+  setSchemasCache: (connId, database, schemas) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: {
+            ...prev,
+            schemasByDb: { ...prev.schemasByDb, [database]: schemas },
+          },
+        },
+      };
+    });
+  },
+
+  setTablesCache: (connId, database, schema, tables) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      const key = dbSchemaKey(database, schema);
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: {
+            ...prev,
+            tablesByDbSchema: { ...prev.tablesByDbSchema, [key]: tables },
+          },
+        },
+      };
+    });
+  },
+
+  setViewsCache: (connId, database, schema, views) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      const key = dbSchemaKey(database, schema);
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: {
+            ...prev,
+            viewsByDbSchema: { ...prev.viewsByDbSchema, [key]: views },
+          },
+        },
+      };
+    });
+  },
+
+  setRoutinesCache: (connId, database, schema, routines) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      const key = dbSchemaKey(database, schema);
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: {
+            ...prev,
+            routinesByDbSchema: { ...prev.routinesByDbSchema, [key]: routines },
+          },
+        },
+      };
+    });
+  },
+
+  setTableDetailCache: (connId, database, schema, table, def) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      const key = tableDetailKey(database, schema, table);
+      return {
+        metadata: {
+          ...state.metadata,
+          [connId]: {
+            ...prev,
+            tableDetailsByKey: { ...prev.tableDetailsByKey, [key]: def },
+          },
+        },
+      };
+    });
+  },
+
+  clearConnectionMetadata: (connId) => {
+    set((state) => {
+      const next = { ...state.metadata };
+      delete next[connId];
+      return { metadata: next };
+    });
   },
 }));

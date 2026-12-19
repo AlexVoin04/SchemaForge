@@ -1,14 +1,29 @@
 import type {
+  ApiErrorDetails,
   ApiErrorPayload,
   ConnectionRequest,
   ConnectionSummary,
   CreateConnectionResponse,
+  DatabaseInfo,
+  ExplainResult,
   HealthResponse,
+  ObjectKind,
   PresetsResponse,
   QueryResult,
+  RoutineInfo,
   RuntimeMode,
+  SchemaInfo,
+  ScriptKind,
   ServerInfo,
   SessionInfo,
+  TableDataQueryPayload,
+  TableDataResponse,
+  TableDefinition,
+  TableInfo,
+  TableMutationPayload,
+  TableMutationPreview,
+  TableMutationResult,
+  ViewInfo,
 } from '../types/api';
 
 interface DesktopConfig {
@@ -26,14 +41,22 @@ export class ApiError extends Error {
   status: number;
   detail?: string;
   hint?: string;
+  dbCode?: string;
+  position?: number;
+  line?: number;
+  column?: number;
 
-  constructor(status: number, code: string, message: string, detail?: string, hint?: string) {
+  constructor(status: number, code: string, message: string, details?: ApiErrorDetails) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
-    this.detail = detail;
-    this.hint = hint;
+    this.detail = details?.detail;
+    this.hint = details?.hint;
+    this.dbCode = details?.dbCode;
+    this.position = details?.position;
+    this.line = details?.line;
+    this.column = details?.column;
   }
 }
 
@@ -67,6 +90,10 @@ export async function bootstrapRuntime(): Promise<RuntimeMode> {
   desktopToken = null;
   runtimeMode = 'web';
   return 'web';
+}
+
+function dbQuery(database?: string): string {
+  return database ? `?database=${encodeURIComponent(database)}` : '';
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -105,8 +132,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
         response.status,
         payload.error.code,
         payload.error.message,
-        payload.error.details?.detail,
-        payload.error.details?.hint,
+        payload.error.details,
       );
     }
 
@@ -140,14 +166,124 @@ export const apiClient = {
     request<{ ok: boolean }>(`/api/connections/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
-  executeQuery: (id: string, sql: string, maxRows = 500) =>
+
+  // --- SQL Execution, Cancel, Explain ---
+  executeQuery: (
+    id: string,
+    payload: {
+      sql: string;
+      database?: string;
+      queryId?: string;
+      maxRows?: number;
+      timeoutMs?: number;
+    },
+  ) =>
     request<QueryResult>(`/api/connections/${encodeURIComponent(id)}/query`, {
       method: 'POST',
-      body: JSON.stringify({ sql, maxRows }),
+      body: JSON.stringify(payload),
     }),
-  cancelQuery: (id: string, queryId: string) =>
-    request<{ cancelled: boolean }>(`/api/connections/${encodeURIComponent(id)}/cancel`, {
+
+  cancelQuery: (queryId: string, connectionId?: string) =>
+    request<{ cancelled: boolean }>('/api/query/cancel', {
       method: 'POST',
-      body: JSON.stringify({ queryId }),
+      body: JSON.stringify({ queryId, connectionId }),
     }),
+
+  explainQuery: (
+    id: string,
+    payload: { sql: string; database?: string; analyze?: boolean },
+  ) =>
+    request<ExplainResult>(`/api/connections/${encodeURIComponent(id)}/explain`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // --- Metadata Introspection ---
+  listDatabases: (id: string) =>
+    request<{ databases: DatabaseInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/databases`,
+    ),
+
+  listSchemas: (id: string, database?: string) =>
+    request<{ schemas: SchemaInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/schemas${dbQuery(database)}`,
+    ),
+
+  listTables: (id: string, schema: string, database?: string) =>
+    request<{ tables: TableInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/tables${dbQuery(database)}`,
+    ),
+
+  getTableDetails: (id: string, schema: string, table: string, database?: string) =>
+    request<TableDefinition>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(table)}${dbQuery(database)}`,
+    ),
+
+  listViews: (id: string, schema: string, database?: string) =>
+    request<{ views: ViewInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/views${dbQuery(database)}`,
+    ),
+
+  listRoutines: (id: string, schema: string, database?: string) =>
+    request<{ routines: RoutineInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/routines${dbQuery(database)}`,
+    ),
+
+  generateScript: (
+    id: string,
+    payload: {
+      database?: string;
+      objectKind: ObjectKind;
+      schema: string;
+      name: string;
+      scriptKind: ScriptKind;
+    },
+  ) =>
+    request<{ sql: string }>(`/api/connections/${encodeURIComponent(id)}/scripts/generate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // --- Editable Data Grid ---
+  queryTableRows: (
+    id: string,
+    schema: string,
+    table: string,
+    payload: TableDataQueryPayload,
+  ) =>
+    request<TableDataResponse>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(table)}/rows/query`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  previewTableMutations: (
+    id: string,
+    schema: string,
+    table: string,
+    payload: TableMutationPayload,
+  ) =>
+    request<TableMutationPreview>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(table)}/rows/preview`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  applyTableMutations: (
+    id: string,
+    schema: string,
+    table: string,
+    payload: TableMutationPayload,
+  ) =>
+    request<TableMutationResult>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/tables/${encodeURIComponent(table)}/rows/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 };

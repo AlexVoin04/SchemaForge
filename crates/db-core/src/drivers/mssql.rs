@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -6,7 +7,8 @@ use async_trait::async_trait;
 use bb8::{ManageConnection, Pool};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use futures_util::TryStreamExt;
-use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem, Row};
+use rust_decimal::Decimal;
+use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, QueryItem, Row, ToSql};
 use tokio::net::TcpStream;
 use tokio::sync::RwLock;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
@@ -17,8 +19,16 @@ use crate::driver::DatabaseDriver;
 use crate::ensure_crypto_provider;
 use crate::error::DbError;
 use crate::models::{
-    CellValue, ColumnMeta, ConnectionConfig, DbEngine, MssqlAuthMode, QueryOptions, QueryResult,
-    ServerInfo, SslMode,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
+    ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode,
+    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo,
+    SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
+    TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+};
+use crate::security::quote_identifier;
+use crate::sql::{
+    build_mutations, build_select_page_query, parse_mssql_showplan_xml, split_batches,
+    MutationKind, ParsedBatch, SqlParam,
 };
 
 pub struct ManagedMssqlClient {
@@ -101,6 +111,7 @@ impl Drop for CancelGuard {
 }
 
 pub struct MssqlDriver {
+    default_database: String,
     pool: RwLock<Option<Pool<MssqlManager>>>,
     active_cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
 }
@@ -183,6 +194,7 @@ impl MssqlDriver {
             .map_err(|e| DbError::PoolError(e.to_string()))?;
 
         Ok(Self {
+            default_database: cfg.database,
             pool: RwLock::new(Some(pool)),
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
         })
@@ -195,9 +207,46 @@ impl MssqlDriver {
             .clone()
             .ok_or_else(|| DbError::PoolError("SQL Server connection pool is closed".to_string()))
     }
+
+    async fn switch_database(
+        &self,
+        conn: &mut ManagedMssqlClient,
+        database: Option<&str>,
+    ) -> Result<(), DbError> {
+        let target = database
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let d = self.default_database.trim();
+                if d.is_empty() {
+                    None
+                } else {
+                    Some(d)
+                }
+            });
+
+        if let Some(db_name) = target {
+            let quoted = quote_identifier(DbEngine::Mssql, db_name)?;
+            let use_sql = format!("USE {quoted}");
+            let stream = conn
+                .client
+                .simple_query(use_sql)
+                .await
+                .map_err(map_tiberius_error)?;
+            stream.into_results().await.map_err(map_tiberius_error)?;
+        }
+        Ok(())
+    }
 }
 
 fn map_tiberius_error(err: tiberius::error::Error) -> DbError {
+    map_tiberius_error_in_batch(err, None)
+}
+
+fn map_tiberius_error_in_batch(
+    err: tiberius::error::Error,
+    batch: Option<&ParsedBatch>,
+) -> DbError {
     match err {
         tiberius::error::Error::Server(token) => {
             let code = token.code();
@@ -206,11 +255,37 @@ fn map_tiberius_error(err: tiberius::error::Error) -> DbError {
             if code == 18456 || code == 18452 || code == 18470 {
                 return DbError::AuthenticationFailed(msg);
             }
+            let raw_line = token.line();
+            let line = if raw_line > 0 {
+                match batch {
+                    Some(b) => Some(b.start_line.saturating_add(raw_line.saturating_sub(1))),
+                    None => Some(raw_line),
+                }
+            } else {
+                batch.map(|b| b.start_line)
+            };
+            let detail = if !token.procedure().is_empty() {
+                Some(format!(
+                    "Procedure: {}, State: {}, Severity: {}",
+                    token.procedure(),
+                    token.state(),
+                    token.class()
+                ))
+            } else {
+                Some(format!(
+                    "State: {}, Severity: {}",
+                    token.state(),
+                    token.class()
+                ))
+            };
             DbError::QueryFailed {
                 message: msg,
                 code: Some(code.to_string()),
-                detail: None,
+                detail,
                 hint: None,
+                position: None,
+                line,
+                column: None,
             }
         }
         other => {
@@ -285,12 +360,16 @@ fn decode_mssql_cell(row: &Row, idx: usize) -> CellValue {
             .try_get::<NaiveDate, _>(idx)
             .ok()
             .flatten()
-            .map_or(CellValue::Null, |d| CellValue::Date(d.format("%Y-%m-%d").to_string())),
+            .map_or(CellValue::Null, |d| {
+                CellValue::Date(d.format("%Y-%m-%d").to_string())
+            }),
         ColumnData::Time(_) => row
             .try_get::<NaiveTime, _>(idx)
             .ok()
             .flatten()
-            .map_or(CellValue::Null, |t| CellValue::Time(t.format("%H:%M:%S%.f").to_string())),
+            .map_or(CellValue::Null, |t| {
+                CellValue::Time(t.format("%H:%M:%S%.f").to_string())
+            }),
         ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => row
             .try_get::<NaiveDateTime, _>(idx)
             .ok()
@@ -316,6 +395,172 @@ fn decode_mssql_fallback(row: &Row, idx: usize) -> CellValue {
 
 fn format_column_type(col: &tiberius::Column) -> String {
     format!("{:?}", col.column_type()).to_lowercase()
+}
+
+fn to_mssql_param(param: &SqlParam) -> Result<Box<dyn ToSql>, DbError> {
+    let dt = param.data_type.to_lowercase();
+    match &param.value {
+        CellValue::Null => Ok(Box::new(Option::<String>::None)),
+        CellValue::Bool(b) => Ok(Box::new(*b)),
+        CellValue::Int(i) => {
+            if dt == "tinyint" {
+                let v = u8::try_from(*i)
+                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows tinyint")))?;
+                Ok(Box::new(v))
+            } else if dt == "smallint" {
+                let v = i16::try_from(*i)
+                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows smallint")))?;
+                Ok(Box::new(v))
+            } else if dt == "int" {
+                let v = i32::try_from(*i)
+                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows int")))?;
+                Ok(Box::new(v))
+            } else {
+                Ok(Box::new(*i))
+            }
+        }
+        CellValue::BigInt(s) => {
+            if let Ok(v) = s.trim().parse::<i64>() {
+                Ok(Box::new(v))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Float(f) => {
+            if dt == "real" {
+                Ok(Box::new(*f as f32))
+            } else {
+                Ok(Box::new(*f))
+            }
+        }
+        CellValue::Decimal(s) => {
+            if let Ok(d) = Decimal::from_str(s.trim()) {
+                Ok(Box::new(d))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Uuid(s) => {
+            if let Ok(u) = Uuid::parse_str(s.trim()) {
+                Ok(Box::new(u))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Json(v) => {
+            let raw = serde_json::to_string(v).unwrap_or_else(|_| "null".to_string());
+            Ok(Box::new(raw))
+        }
+        CellValue::Bytes(hex) => {
+            let clean = hex
+                .strip_prefix("0x")
+                .or_else(|| hex.strip_prefix("0X"))
+                .unwrap_or(hex);
+            let mut out = Vec::with_capacity(clean.len() / 2);
+            let bytes = clean.as_bytes();
+            let mut i = 0;
+            while i + 1 < bytes.len() {
+                if let Ok(pair) = std::str::from_utf8(&bytes[i..i + 2]) {
+                    if let Ok(b) = u8::from_str_radix(pair, 16) {
+                        out.push(b);
+                    }
+                }
+                i += 2;
+            }
+            Ok(Box::new(out))
+        }
+        CellValue::Date(s) => {
+            if let Ok(d) = NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
+                Ok(Box::new(d))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Time(s) => {
+            if let Ok(t) = NaiveTime::parse_from_str(s.trim(), "%H:%M:%S%.f")
+                .or_else(|_| NaiveTime::parse_from_str(s.trim(), "%H:%M:%S"))
+            {
+                Ok(Box::new(t))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Timestamp(s) => {
+            if let Ok(dt_utc) = DateTime::parse_from_rfc3339(s.trim()) {
+                Ok(Box::new(dt_utc.with_timezone(&Utc)))
+            } else if let Ok(ndt) = NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S%.f"))
+                .or_else(|_| NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S"))
+            {
+                Ok(Box::new(ndt))
+            } else {
+                Ok(Box::new(s.clone()))
+            }
+        }
+        CellValue::Text(s) => {
+            if dt == "int" {
+                if let Ok(v) = s.trim().parse::<i32>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "bigint" {
+                if let Ok(v) = s.trim().parse::<i64>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "smallint" {
+                if let Ok(v) = s.trim().parse::<i16>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "tinyint" {
+                if let Ok(v) = s.trim().parse::<u8>() {
+                    return Ok(Box::new(v));
+                }
+            } else if dt == "bit" {
+                let lower = s.trim().to_lowercase();
+                if lower == "true" || lower == "1" {
+                    return Ok(Box::new(true));
+                }
+                if lower == "false" || lower == "0" {
+                    return Ok(Box::new(false));
+                }
+            } else if dt.starts_with("decimal") || dt.starts_with("numeric") {
+                if let Ok(d) = Decimal::from_str(s.trim()) {
+                    return Ok(Box::new(d));
+                }
+            } else if dt == "uniqueidentifier" {
+                if let Ok(u) = Uuid::parse_str(s.trim()) {
+                    return Ok(Box::new(u));
+                }
+            }
+            Ok(Box::new(s.clone()))
+        }
+    }
+}
+
+fn format_mssql_type(
+    type_name: &str,
+    max_len: i16,
+    precision: u8,
+    scale: u8,
+) -> String {
+    let lower = type_name.to_lowercase();
+    match lower.as_str() {
+        "nvarchar" | "nchar" => {
+            if max_len < 0 {
+                format!("{lower}(max)")
+            } else {
+                format!("{lower}({})", max_len / 2)
+            }
+        }
+        "varchar" | "char" | "varbinary" | "binary" => {
+            if max_len < 0 {
+                format!("{lower}(max)")
+            } else {
+                format!("{lower}({max_len})")
+            }
+        }
+        "decimal" | "numeric" => format!("{lower}({precision},{scale})"),
+        _ => lower,
+    }
 }
 
 #[async_trait]
@@ -366,12 +611,31 @@ impl DatabaseDriver for MssqlDriver {
     async fn execute_query(&self, sql: &str, options: QueryOptions) -> Result<QueryResult, DbError> {
         let trimmed = sql.trim();
         if trimmed.is_empty() {
-            return Err(DbError::InvalidConfig("SQL query must not be empty".to_string()));
+            return Err(DbError::InvalidConfig(
+                "SQL query must not be empty".to_string(),
+            ));
         }
 
+        let batches = split_batches(DbEngine::Mssql, sql);
         let query_id = options
             .query_id
             .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+        if batches.is_empty() {
+            return Ok(QueryResult {
+                query_id,
+                result_sets: Vec::new(),
+                messages: vec![QueryMessage {
+                    level: MessageLevel::Info,
+                    text: "No executable SQL batches found".to_string(),
+                    batch_index: None,
+                    execution_time_ms: Some(0),
+                }],
+                total_rows_affected: 0,
+                execution_time_ms: 0,
+            });
+        }
+
         let max_rows = options.max_rows.clamp(1, 50_000);
         let cancel_token = CancellationToken::new();
         self.active_cancels
@@ -387,83 +651,154 @@ impl DatabaseDriver for MssqlDriver {
         let start = Instant::now();
         let pool = self.acquire_pool().await?;
         let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        if let Err(e) = self.switch_database(&mut conn, options.database.as_deref()).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        let mut need_attention = false;
         let mut mark_broken = false;
 
         let run_future = async {
-            let mut stream = match conn.client.simple_query(trimmed).await {
-                Ok(s) => s,
-                Err(e) => {
-                    mark_broken = true;
-                    return Err(map_tiberius_error(e));
-                }
-            };
+            let mut result_sets: Vec<ResultSet> = Vec::new();
+            let mut messages: Vec<QueryMessage> = Vec::new();
 
-            let mut columns: Vec<ColumnMeta> = Vec::new();
-            let mut rows: Vec<Vec<CellValue>> = Vec::new();
-            let mut truncated = false;
-
-            loop {
-                let next_item = tokio::select! {
+            for (batch_idx, batch) in batches.iter().enumerate() {
+                let batch_start = Instant::now();
+                let stream_res = tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        mark_broken = true;
+                        need_attention = true;
                         return Err(DbError::QueryCancelled);
                     }
-                    item = stream.try_next() => item,
+                    s = conn.client.simple_query(&batch.sql) => s,
                 };
 
-                match next_item {
-                    Ok(Some(QueryItem::Metadata(meta))) => {
-                        if columns.is_empty() {
-                            columns = meta
-                                .columns()
-                                .iter()
-                                .map(|c| ColumnMeta {
-                                    name: c.name().to_string(),
-                                    data_type: format_column_type(c),
-                                })
-                                .collect();
-                        }
-                    }
-                    Ok(Some(QueryItem::Row(row))) => {
-                        if columns.is_empty() {
-                            columns = row
-                                .columns()
-                                .iter()
-                                .map(|c| ColumnMeta {
-                                    name: c.name().to_string(),
-                                    data_type: format_column_type(c),
-                                })
-                                .collect();
-                        }
-
-                        if rows.len() >= max_rows {
-                            truncated = true;
-                            mark_broken = true;
-                            break;
-                        }
-
-                        let mut values = Vec::with_capacity(columns.len());
-                        for idx in 0..columns.len() {
-                            values.push(decode_mssql_cell(&row, idx));
-                        }
-                        rows.push(values);
-                    }
-                    Ok(None) => break,
+                let mut stream = match stream_res {
+                    Ok(s) => s,
                     Err(e) => {
                         mark_broken = true;
-                        return Err(map_tiberius_error(e));
+                        return Err(map_tiberius_error_in_batch(e, Some(batch)));
                     }
+                };
+
+                let mut current_cols: Option<Vec<ColumnMeta>> = None;
+                let mut current_rows: Vec<Vec<CellValue>> = Vec::new();
+                let mut current_truncated = false;
+                let mut sets_in_batch = 0usize;
+
+                loop {
+                    let next_item = tokio::select! {
+                        _ = cancel_token.cancelled() => {
+                            need_attention = true;
+                            return Err(DbError::QueryCancelled);
+                        }
+                        item = stream.try_next() => item,
+                    };
+
+                    match next_item {
+                        Ok(Some(QueryItem::Metadata(meta))) => {
+                            if let Some(cols) = current_cols.take() {
+                                let row_count = current_rows.len();
+                                result_sets.push(ResultSet {
+                                    columns: cols,
+                                    rows: std::mem::take(&mut current_rows),
+                                    row_count,
+                                    rows_affected: None,
+                                    truncated: current_truncated,
+                                    batch_index: batch_idx,
+                                });
+                                sets_in_batch += 1;
+                                current_truncated = false;
+                            }
+                            let cols: Vec<ColumnMeta> = meta
+                                .columns()
+                                .iter()
+                                .map(|c| ColumnMeta {
+                                    name: c.name().to_string(),
+                                    data_type: format_column_type(c),
+                                })
+                                .collect();
+                            if !cols.is_empty() {
+                                current_cols = Some(cols);
+                            }
+                        }
+                        Ok(Some(QueryItem::Row(row))) => {
+                            if current_cols.is_none() {
+                                current_cols = Some(
+                                    row.columns()
+                                        .iter()
+                                        .map(|c| ColumnMeta {
+                                            name: c.name().to_string(),
+                                            data_type: format_column_type(c),
+                                        })
+                                        .collect(),
+                                );
+                            }
+
+                            if current_rows.len() >= max_rows {
+                                current_truncated = true;
+                                // Keep draining so subsequent result sets or stream end stay clean
+                                continue;
+                            }
+
+                            let col_len = current_cols.as_ref().map_or(0, Vec::len);
+                            let mut values = Vec::with_capacity(col_len);
+                            for idx in 0..col_len {
+                                values.push(decode_mssql_cell(&row, idx));
+                            }
+                            current_rows.push(values);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            mark_broken = true;
+                            return Err(map_tiberius_error_in_batch(e, Some(batch)));
+                        }
+                    }
+                }
+
+                if let Some(cols) = current_cols.take() {
+                    let row_count = current_rows.len();
+                    result_sets.push(ResultSet {
+                        columns: cols,
+                        rows: std::mem::take(&mut current_rows),
+                        row_count,
+                        rows_affected: None,
+                        truncated: current_truncated,
+                        batch_index: batch_idx,
+                    });
+                    sets_in_batch += 1;
+                }
+
+                let elapsed = batch_start.elapsed().as_millis() as u64;
+                if sets_in_batch > 0 {
+                    messages.push(QueryMessage {
+                        level: MessageLevel::Info,
+                        text: format!(
+                            "Batch #{}: completed with {sets_in_batch} result set(s) ({elapsed} ms)",
+                            batch_idx + 1
+                        ),
+                        batch_index: Some(batch_idx),
+                        execution_time_ms: Some(elapsed),
+                    });
+                } else {
+                    messages.push(QueryMessage {
+                        level: MessageLevel::Info,
+                        text: format!(
+                            "Batch #{}: command completed successfully ({elapsed} ms)",
+                            batch_idx + 1
+                        ),
+                        batch_index: Some(batch_idx),
+                        execution_time_ms: Some(elapsed),
+                    });
                 }
             }
 
-            let row_count = rows.len();
             Ok(QueryResult {
                 query_id: query_id.clone(),
-                columns,
-                rows,
-                row_count,
-                rows_affected: None,
-                truncated,
+                result_sets,
+                messages,
+                total_rows_affected: 0,
                 execution_time_ms: start.elapsed().as_millis() as u64,
             })
         };
@@ -474,13 +809,21 @@ impl DatabaseDriver for MssqlDriver {
                 Ok(res) => res,
                 Err(_) => {
                     cancel_token.cancel();
-                    mark_broken = true;
+                    need_attention = true;
                     Err(DbError::Timeout(timeout_ms))
                 }
             }
         } else {
             run_future.await
         };
+
+        // Issue a genuine TDS Attention packet (0x06) to abort server-side execution cleanly.
+        if need_attention {
+            let attn = tokio::time::timeout(Duration::from_secs(3), conn.client.cancel_query()).await;
+            if !matches!(attn, Ok(Ok(()))) {
+                mark_broken = true;
+            }
+        }
 
         if mark_broken {
             conn.broken = true;
@@ -509,8 +852,790 @@ impl DatabaseDriver for MssqlDriver {
         for t in tokens {
             t.cancel();
         }
-        // Dropping the bb8 pool closes all idle and returned TDS sockets immediately.
         let _ = self.pool.write().await.take();
         Ok(())
+    }
+
+    // --- Stage 2: Metadata Introspection ---
+
+    async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            let stream = conn
+                .client
+                .simple_query(
+                    "SELECT CAST(name AS NVARCHAR(256)),
+                            CAST(CASE WHEN database_id <= 4 THEN 1 ELSE 0 END AS BIT)
+                     FROM sys.databases
+                     WHERE state = 0
+                     ORDER BY CASE WHEN database_id <= 4 THEN 1 ELSE 0 END ASC, name ASC",
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+            Ok::<Vec<DatabaseInfo>, DbError>(
+                rows.into_iter()
+                    .map(|r| DatabaseInfo {
+                        name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        is_system: r.get::<bool, _>(1).unwrap_or(false),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_schemas(&self, database: Option<&str>) -> Result<Vec<SchemaInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+            let stream = conn
+                .client
+                .simple_query(
+                    "SELECT CAST(s.name AS NVARCHAR(256)),
+                            CAST(CASE
+                                WHEN s.name IN ('sys', 'INFORMATION_SCHEMA', 'guest')
+                                     OR s.name LIKE 'db[_]%'
+                                THEN 1 ELSE 0 END AS BIT) AS is_system
+                     FROM sys.schemas s
+                     ORDER BY is_system ASC, CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name ASC",
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+            Ok::<Vec<SchemaInfo>, DbError>(
+                rows.into_iter()
+                    .map(|r| SchemaInfo {
+                        name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        is_system: r.get::<bool, _>(1).unwrap_or(false),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_tables(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<TableInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+            let stream = conn
+                .client
+                .query(
+                    "SELECT CAST(s.name AS NVARCHAR(256)),
+                            CAST(t.name AS NVARCHAR(256)),
+                            CAST('BASE TABLE' AS NVARCHAR(32)),
+                            CAST(SUM(CASE WHEN p.index_id IN (0, 1) THEN p.rows ELSE 0 END) AS BIGINT)
+                     FROM sys.tables t
+                     JOIN sys.schemas s ON s.schema_id = t.schema_id
+                     LEFT JOIN sys.partitions p ON p.object_id = t.object_id
+                     WHERE s.name = @P1
+                       AND t.is_ms_shipped = 0
+                     GROUP BY s.name, t.name
+                     ORDER BY t.name ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+            Ok::<Vec<TableInfo>, DbError>(
+                rows.into_iter()
+                    .map(|r| TableInfo {
+                        schema: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        name: r.get::<&str, _>(1).unwrap_or_default().to_string(),
+                        table_type: r.get::<&str, _>(2).unwrap_or("BASE TABLE").to_string(),
+                        estimated_rows: r.get::<i64, _>(3),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn get_table_details(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+        table: &str,
+    ) -> Result<TableDefinition, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+
+            // 1. Columns
+            let col_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(c.name AS NVARCHAR(256)),
+                            CAST(ty.name AS NVARCHAR(128)),
+                            CAST(c.max_length AS SMALLINT),
+                            CAST(c.precision AS TINYINT),
+                            CAST(c.scale AS TINYINT),
+                            CAST(c.is_nullable AS BIT),
+                            CAST(dc.definition AS NVARCHAR(MAX)),
+                            CAST(CASE WHEN EXISTS (
+                                SELECT 1
+                                FROM sys.indexes ix
+                                JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id
+                                WHERE ix.object_id = c.object_id
+                                  AND ix.is_primary_key = 1
+                                  AND ic.column_id = c.column_id
+                            ) THEN 1 ELSE 0 END AS BIT) AS is_pk,
+                            CAST(c.is_identity AS BIT),
+                            CAST(c.column_id AS INT)
+                     FROM sys.columns c
+                     JOIN sys.objects o ON o.object_id = c.object_id
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id
+                     JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+                     LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                     WHERE s.name = @P1 AND o.name = @P2 AND o.type IN ('U', 'V')
+                     ORDER BY c.column_id ASC",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let col_rows = col_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?;
+
+            if col_rows.is_empty() {
+                return Err(DbError::InvalidIdentifier(format!(
+                    "Table '{schema}.{table}' not found"
+                )));
+            }
+
+            let columns: Vec<ColumnInfo> = col_rows
+                .into_iter()
+                .map(|r| {
+                    let type_name = r.get::<&str, _>(1).unwrap_or("nvarchar");
+                    let max_len = r.get::<i16, _>(2).unwrap_or(0);
+                    let precision = r.get::<u8, _>(3).unwrap_or(0);
+                    let scale = r.get::<u8, _>(4).unwrap_or(0);
+                    ColumnInfo {
+                        name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        data_type: format_mssql_type(type_name, max_len, precision, scale),
+                        is_nullable: r.get::<bool, _>(5).unwrap_or(true),
+                        default_value: r.get::<&str, _>(6).map(str::to_string),
+                        is_primary_key: r.get::<bool, _>(7).unwrap_or(false),
+                        is_identity: r.get::<bool, _>(8).unwrap_or(false),
+                        max_length: Some(i64::from(max_len)),
+                        numeric_precision: Some(i32::from(precision)),
+                        numeric_scale: Some(i32::from(scale)),
+                        ordinal_position: r.get::<i32, _>(9).unwrap_or(0),
+                    }
+                })
+                .collect();
+
+            // 2. Primary Key (ordered)
+            let pk_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(c.name AS NVARCHAR(256))
+                     FROM sys.indexes ix
+                     JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id
+                     JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                     JOIN sys.objects o ON o.object_id = ix.object_id
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id
+                     WHERE s.name = @P1 AND o.name = @P2 AND ix.is_primary_key = 1
+                     ORDER BY ic.key_ordinal ASC",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+            let primary_key: Vec<String> = pk_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?
+                .into_iter()
+                .filter_map(|r| r.get::<&str, _>(0).map(str::to_string))
+                .collect();
+
+            // 3. Foreign Keys
+            let fk_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(fk.name AS NVARCHAR(256)),
+                            CAST(ps.name AS NVARCHAR(256)),
+                            CAST(pt.name AS NVARCHAR(256)),
+                            CAST(pc.name AS NVARCHAR(256)),
+                            CAST(rs.name AS NVARCHAR(256)),
+                            CAST(rt.name AS NVARCHAR(256)),
+                            CAST(rc.name AS NVARCHAR(256)),
+                            CAST(fk.delete_referential_action_desc AS NVARCHAR(64)),
+                            CAST(fk.update_referential_action_desc AS NVARCHAR(64))
+                     FROM sys.foreign_keys fk
+                     JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+                     JOIN sys.tables pt ON pt.object_id = fk.parent_object_id
+                     JOIN sys.schemas ps ON ps.schema_id = pt.schema_id
+                     JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+                     JOIN sys.tables rt ON rt.object_id = fk.referenced_object_id
+                     JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
+                     JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+                     WHERE ps.name = @P1 AND pt.name = @P2
+                     ORDER BY fk.name ASC, fkc.constraint_column_id ASC",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+            let foreign_keys: Vec<ForeignKeyInfo> = fk_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?
+                .into_iter()
+                .map(|r| ForeignKeyInfo {
+                    name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                    source_schema: r.get::<&str, _>(1).unwrap_or_default().to_string(),
+                    source_table: r.get::<&str, _>(2).unwrap_or_default().to_string(),
+                    source_column: r.get::<&str, _>(3).unwrap_or_default().to_string(),
+                    target_schema: r.get::<&str, _>(4).unwrap_or_default().to_string(),
+                    target_table: r.get::<&str, _>(5).unwrap_or_default().to_string(),
+                    target_column: r.get::<&str, _>(6).unwrap_or_default().to_string(),
+                    on_delete: r.get::<&str, _>(7).map(|s| s.replace('_', " ")),
+                    on_update: r.get::<&str, _>(8).map(|s| s.replace('_', " ")),
+                })
+                .collect();
+
+            // 4. Indexes
+            let idx_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(ix.name AS NVARCHAR(256)),
+                            CAST(ix.is_unique AS BIT),
+                            CAST(ix.is_primary_key AS BIT),
+                            CAST(ix.type_desc AS NVARCHAR(64)),
+                            CAST(c.name AS NVARCHAR(256))
+                     FROM sys.indexes ix
+                     JOIN sys.index_columns ic ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id AND ic.is_included_column = 0
+                     JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                     JOIN sys.tables t ON t.object_id = ix.object_id
+                     JOIN sys.schemas s ON s.schema_id = t.schema_id
+                     WHERE s.name = @P1 AND t.name = @P2 AND ix.name IS NOT NULL
+                     ORDER BY ix.is_primary_key DESC, ix.name ASC, ic.key_ordinal ASC",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let mut indexes: Vec<IndexInfo> = Vec::new();
+            for r in idx_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?
+            {
+                let name = r.get::<&str, _>(0).unwrap_or_default().to_string();
+                let is_unique = r.get::<bool, _>(1).unwrap_or(false);
+                let is_primary = r.get::<bool, _>(2).unwrap_or(false);
+                let index_type = r.get::<&str, _>(3).map(str::to_string);
+                let col = r.get::<&str, _>(4).unwrap_or_default().to_string();
+
+                if let Some(existing) = indexes.iter_mut().find(|i| i.name == name) {
+                    existing.columns.push(col);
+                } else {
+                    indexes.push(IndexInfo {
+                        name,
+                        is_unique,
+                        is_primary,
+                        index_type,
+                        columns: vec![col],
+                    });
+                }
+            }
+
+            // 5. Constraints (CHECK + UNIQUE)
+            let con_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(cc.name AS NVARCHAR(256)),
+                            CAST('CHECK' AS NVARCHAR(32)),
+                            CAST(cc.definition AS NVARCHAR(MAX))
+                     FROM sys.check_constraints cc
+                     JOIN sys.tables t ON t.object_id = cc.parent_object_id
+                     JOIN sys.schemas s ON s.schema_id = t.schema_id
+                     WHERE s.name = @P1 AND t.name = @P2
+                     UNION ALL
+                     SELECT CAST(kc.name AS NVARCHAR(256)),
+                            CAST(CASE WHEN kc.type = 'PK' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END AS NVARCHAR(32)),
+                            CAST(NULL AS NVARCHAR(MAX))
+                     FROM sys.key_constraints kc
+                     JOIN sys.tables t ON t.object_id = kc.parent_object_id
+                     JOIN sys.schemas s ON s.schema_id = t.schema_id
+                     WHERE s.name = @P1 AND t.name = @P2",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let constraints: Vec<ConstraintInfo> = con_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?
+                .into_iter()
+                .map(|r| ConstraintInfo {
+                    name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                    constraint_type: r.get::<&str, _>(1).unwrap_or_default().to_string(),
+                    definition: r.get::<&str, _>(2).map(str::to_string),
+                    columns: Vec::new(),
+                })
+                .collect();
+
+            // 6. Triggers
+            let trig_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(tr.name AS NVARCHAR(256)),
+                            CAST(CASE WHEN tr.is_instead_of_trigger = 1 THEN 'INSTEAD OF' ELSE 'AFTER' END AS NVARCHAR(32)),
+                            CAST(CASE WHEN tr.is_disabled = 1 THEN 0 ELSE 1 END AS BIT),
+                            CAST(OBJECT_DEFINITION(tr.object_id) AS NVARCHAR(MAX)),
+                            CAST(te.type_desc AS NVARCHAR(32))
+                     FROM sys.triggers tr
+                     JOIN sys.tables t ON t.object_id = tr.parent_id
+                     JOIN sys.schemas s ON s.schema_id = t.schema_id
+                     LEFT JOIN sys.trigger_events te ON te.object_id = tr.object_id
+                     WHERE s.name = @P1 AND t.name = @P2
+                     ORDER BY tr.name ASC",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let mut triggers: Vec<TriggerInfo> = Vec::new();
+            for r in trig_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?
+            {
+                let name = r.get::<&str, _>(0).unwrap_or_default().to_string();
+                let timing = r.get::<&str, _>(1).unwrap_or("AFTER").to_string();
+                let is_enabled = r.get::<bool, _>(2).unwrap_or(true);
+                let definition = r.get::<&str, _>(3).map(str::to_string);
+                let event = r.get::<&str, _>(4).map(str::to_string);
+
+                if let Some(existing) = triggers.iter_mut().find(|t| t.name == name) {
+                    if let Some(ev) = event {
+                        if !existing.events.contains(&ev) {
+                            existing.events.push(ev);
+                        }
+                    }
+                } else {
+                    triggers.push(TriggerInfo {
+                        name,
+                        timing,
+                        events: event.into_iter().collect(),
+                        is_enabled,
+                        definition,
+                    });
+                }
+            }
+
+            Ok::<TableDefinition, DbError>(TableDefinition {
+                schema: schema.to_string(),
+                name: table.to_string(),
+                columns,
+                primary_key,
+                foreign_keys,
+                indexes,
+                constraints,
+                triggers,
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_views(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<ViewInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+            let stream = conn
+                .client
+                .query(
+                    "SELECT CAST(s.name AS NVARCHAR(256)),
+                            CAST(v.name AS NVARCHAR(256)),
+                            CAST(OBJECT_DEFINITION(v.object_id) AS NVARCHAR(MAX))
+                     FROM sys.views v
+                     JOIN sys.schemas s ON s.schema_id = v.schema_id
+                     WHERE s.name = @P1
+                     ORDER BY v.name ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+            Ok::<Vec<ViewInfo>, DbError>(
+                rows.into_iter()
+                    .map(|r| ViewInfo {
+                        schema: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        name: r.get::<&str, _>(1).unwrap_or_default().to_string(),
+                        definition: r.get::<&str, _>(2).map(str::to_string),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_routines(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+    ) -> Result<Vec<RoutineInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+            let stream = conn
+                .client
+                .query(
+                    "SELECT CAST(s.name AS NVARCHAR(256)),
+                            CAST(o.name AS NVARCHAR(256)),
+                            CAST(CASE WHEN o.type = 'P' THEN 'PROCEDURE' ELSE 'FUNCTION' END AS NVARCHAR(32)),
+                            CAST(OBJECT_DEFINITION(o.object_id) AS NVARCHAR(MAX))
+                     FROM sys.objects o
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id
+                     WHERE s.name = @P1
+                       AND o.type IN ('P', 'FN', 'IF', 'TF')
+                       AND o.is_ms_shipped = 0
+                     ORDER BY o.name ASC",
+                    &[&schema],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+            Ok::<Vec<RoutineInfo>, DbError>(
+                rows.into_iter()
+                    .map(|r| RoutineInfo {
+                        schema: r.get::<&str, _>(0).unwrap_or_default().to_string(),
+                        name: r.get::<&str, _>(1).unwrap_or_default().to_string(),
+                        routine_type: r.get::<&str, _>(2).unwrap_or("FUNCTION").to_string(),
+                        return_type: None,
+                        arguments: None,
+                        definition: r.get::<&str, _>(3).map(str::to_string),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    // --- Stage 2: Execution Plan (SHOWPLAN_XML / STATISTICS XML) ---
+
+    async fn explain_query(
+        &self,
+        sql: &str,
+        options: ExplainOptions,
+    ) -> Result<ExplainResult, DbError> {
+        let batches = split_batches(DbEngine::Mssql, sql);
+        let first = batches.first().ok_or_else(|| {
+            DbError::InvalidConfig("SQL query must not be empty for EXPLAIN".to_string())
+        })?;
+
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let (on_cmd, off_cmd) = if options.analyze {
+            ("SET STATISTICS XML ON", "SET STATISTICS XML OFF")
+        } else {
+            ("SET SHOWPLAN_XML ON", "SET SHOWPLAN_XML OFF")
+        };
+
+        let res = async {
+            self.switch_database(&mut conn, options.database.as_deref())
+                .await?;
+
+            conn.client
+                .simple_query(on_cmd)
+                .await
+                .map_err(map_tiberius_error)?
+                .into_results()
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let plan_res = conn
+                .client
+                .simple_query(&first.sql)
+                .await
+                .map_err(|e| map_tiberius_error_in_batch(e, Some(first)))?
+                .into_results()
+                .await
+                .map_err(|e| map_tiberius_error_in_batch(e, Some(first)));
+
+            // Always reset SHOWPLAN/STATISTICS XML mode before returning connection to pool
+            let off_ok = match conn.client.simple_query(off_cmd).await {
+                Ok(s) => s.into_results().await.is_ok(),
+                Err(_) => false,
+            };
+            if !off_ok {
+                conn.broken = true;
+            }
+
+            let all_sets = plan_res?;
+            let mut xml_plan: Option<String> = None;
+
+            for result_set in all_sets {
+                for row in result_set {
+                    for idx in 0..row.len() {
+                        if let CellValue::Text(text) = decode_mssql_cell(&row, idx) {
+                            if text.contains("<ShowPlanXML") {
+                                xml_plan = Some(text);
+                                break;
+                            }
+                        }
+                    }
+                    if xml_plan.is_some() {
+                        break;
+                    }
+                }
+            }
+
+            let raw_xml = xml_plan.ok_or_else(|| {
+                DbError::Internal("SQL Server did not return a SHOWPLAN_XML payload".to_string())
+            })?;
+
+            Ok::<ExplainResult, DbError>(parse_mssql_showplan_xml(&raw_xml))
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    // --- Stage 2: Editable Data Grid ---
+
+    async fn fetch_table_data(&self, req: &TableDataRequest) -> Result<TableDataResponse, DbError> {
+        let start = Instant::now();
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+
+        let (data_sql, count_sql, filter_params) =
+            build_select_page_query(DbEngine::Mssql, &def, req)?;
+
+        let boxed_params: Vec<Box<dyn ToSql>> = filter_params
+            .iter()
+            .map(to_mssql_param)
+            .collect::<Result<Vec<_>, _>>()?;
+        let param_refs: Vec<&dyn ToSql> = boxed_params.iter().map(|b| &**b).collect();
+
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, req.database.as_deref())
+                .await?;
+
+            let count_stream = conn
+                .client
+                .query(&count_sql, &param_refs)
+                .await
+                .map_err(map_tiberius_error)?;
+            let count_row = count_stream
+                .into_row()
+                .await
+                .map_err(map_tiberius_error)?
+                .ok_or_else(|| DbError::Internal("COUNT(*) returned no row".to_string()))?;
+            let total_rows = count_row
+                .try_get::<i32, _>(0)
+                .ok()
+                .flatten()
+                .map(i64::from)
+                .or_else(|| count_row.try_get::<i64, _>(0).ok().flatten())
+                .unwrap_or(0)
+                .max(0) as u64;
+
+            let data_stream = conn
+                .client
+                .query(&data_sql, &param_refs)
+                .await
+                .map_err(map_tiberius_error)?;
+            let raw_rows = data_stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let mut rows = Vec::with_capacity(raw_rows.len());
+            for row in &raw_rows {
+                let mut cells = Vec::with_capacity(row.len());
+                for idx in 0..row.len() {
+                    cells.push(decode_mssql_cell(row, idx));
+                }
+                rows.push(cells);
+            }
+
+            let page = req.page.max(1);
+            let page_size = req.page_size.clamp(1, 50_000);
+
+            Ok::<TableDataResponse, DbError>(TableDataResponse {
+                schema: def.schema,
+                table: def.name,
+                columns: def.columns,
+                primary_key: def.primary_key,
+                rows,
+                total_rows,
+                page,
+                page_size,
+                execution_time_ms: start.elapsed().as_millis() as u64,
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn preview_table_mutations(
+        &self,
+        req: &TableMutationRequest,
+    ) -> Result<TableMutationPreview, DbError> {
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+        let batch = build_mutations(DbEngine::Mssql, &def, req)?;
+
+        Ok(TableMutationPreview {
+            statements: batch
+                .statements
+                .into_iter()
+                .map(|s| s.preview_sql)
+                .collect(),
+            sql: batch.full_preview_sql,
+            insert_count: batch.insert_count,
+            update_count: batch.update_count,
+            delete_count: batch.delete_count,
+        })
+    }
+
+    async fn apply_table_mutations(
+        &self,
+        req: &TableMutationRequest,
+    ) -> Result<TableMutationResult, DbError> {
+        let start = Instant::now();
+        let def = self
+            .get_table_details(req.database.as_deref(), &req.schema, &req.table)
+            .await?;
+        let batch = build_mutations(DbEngine::Mssql, &def, req)?;
+
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        if let Err(e) = self.switch_database(&mut conn, req.database.as_deref()).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        conn.client
+            .begin_transaction()
+            .await
+            .map_err(map_tiberius_error)?;
+
+        let mut inserted: u64 = 0;
+        let mut updated: u64 = 0;
+        let mut deleted: u64 = 0;
+
+        let exec_res: Result<(), DbError> = async {
+            for stmt in &batch.statements {
+                let boxed_params: Vec<Box<dyn ToSql>> = stmt
+                    .params
+                    .iter()
+                    .map(to_mssql_param)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let param_refs: Vec<&dyn ToSql> = boxed_params.iter().map(|b| &**b).collect();
+
+                let result = conn
+                    .client
+                    .execute(&stmt.parameterized_sql, &param_refs)
+                    .await
+                    .map_err(map_tiberius_error)?;
+                let affected = result.total();
+
+                match stmt.kind {
+                    MutationKind::Insert => inserted = inserted.saturating_add(affected),
+                    MutationKind::Update => updated = updated.saturating_add(affected),
+                    MutationKind::Delete => deleted = deleted.saturating_add(affected),
+                }
+            }
+            Ok(())
+        }
+        .await;
+
+        match exec_res {
+            Ok(()) => {
+                if let Err(e) = conn.client.commit_transaction().await {
+                    conn.broken = true;
+                    return Err(map_tiberius_error(e));
+                }
+                Ok(TableMutationResult {
+                    applied: true,
+                    inserted,
+                    updated,
+                    deleted,
+                    execution_time_ms: start.elapsed().as_millis() as u64,
+                    sql: batch.full_preview_sql,
+                })
+            }
+            Err(err) => {
+                if conn.client.rollback_transaction().await.is_err() {
+                    conn.broken = true;
+                }
+                Err(err)
+            }
+        }
     }
 }

@@ -8,8 +8,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use schemaforge_db_core::{
-    create_driver, ConnectionConfig, DbEngine, MssqlAuthMode, QueryOptions, QueryResult,
-    SecretString, ServerInfo, SslMode,
+    create_driver, ConnectionConfig, DbEngine, ExplainOptions, ExplainResult, MssqlAuthMode,
+    QueryOptions, QueryResult, SecretString, ServerInfo, SslMode,
 };
 
 use crate::auth::{build_session_cookie, extract_session_token};
@@ -367,6 +367,8 @@ pub async fn delete_connection(
 pub struct ExecuteQueryRequest {
     pub sql: String,
     #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
     pub query_id: Option<String>,
     #[serde(default)]
     pub max_rows: Option<usize>,
@@ -391,6 +393,7 @@ pub async fn execute_query(
 
     let options = QueryOptions {
         query_id: req.query_id,
+        database: req.database,
         max_rows: req.max_rows.unwrap_or(1000),
         timeout_ms: req.timeout_ms.or(Some(30_000)),
     };
@@ -403,6 +406,8 @@ pub async fn execute_query(
 #[serde(rename_all = "camelCase")]
 pub struct CancelQueryRequest {
     pub query_id: String,
+    #[serde(default)]
+    pub connection_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -428,4 +433,71 @@ pub async fn cancel_query(
 
     let cancelled = driver.cancel_query(&req.query_id).await?;
     Ok(Json(CancelQueryResponse { cancelled }))
+}
+
+/// Global query cancellation endpoint (`POST /api/query/cancel`).
+/// Cancels the query on the specified `connectionId`, or searches all connections in the current session.
+pub async fn cancel_query_global(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CancelQueryRequest>,
+) -> Result<Json<CancelQueryResponse>, ApiError> {
+    let token = extract_session_token(&headers)
+        .ok_or_else(|| ApiError::unauthorized("No active session"))?;
+
+    if let Some(conn_id) = req.connection_id.as_deref() {
+        let driver = state
+            .sessions
+            .get_driver(&token, conn_id)
+            .await
+            .ok_or_else(|| ApiError::not_found("Connection not found in current session"))?;
+        let cancelled = driver.cancel_query(&req.query_id).await?;
+        return Ok(Json(CancelQueryResponse { cancelled }));
+    }
+
+    let drivers = state.sessions.list_drivers(&token).await;
+    for driver in drivers {
+        if driver.cancel_query(&req.query_id).await? {
+            return Ok(Json(CancelQueryResponse { cancelled: true }));
+        }
+    }
+
+    Ok(Json(CancelQueryResponse { cancelled: false }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainQueryRequest {
+    pub sql: String,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub analyze: bool,
+}
+
+pub async fn explain_query(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ExplainQueryRequest>,
+) -> Result<Json<ExplainResult>, ApiError> {
+    let token = extract_session_token(&headers)
+        .ok_or_else(|| ApiError::unauthorized("No active session"))?;
+
+    let driver = state
+        .sessions
+        .get_driver(&token, &id)
+        .await
+        .ok_or_else(|| ApiError::not_found("Connection not found in current session"))?;
+
+    let result = driver
+        .explain_query(
+            &req.sql,
+            ExplainOptions {
+                database: req.database,
+                analyze: req.analyze,
+            },
+        )
+        .await?;
+    Ok(Json(result))
 }

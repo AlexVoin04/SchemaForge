@@ -330,4 +330,50 @@ mod tests {
         assert!(set_cookie.contains("HttpOnly"));
         assert!(set_cookie.contains("Max-Age=0"));
     }
+
+    #[tokio::test]
+    async fn stage2_endpoints_require_active_session() {
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let app = build_router(state);
+
+        let cancel_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/query/cancel")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"queryId":"q-1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancel_res.status(), StatusCode::UNAUTHORIZED);
+
+        let dbs_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/connections/conn-1/databases")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dbs_res.status(), StatusCode::UNAUTHORIZED);
+
+        let grid_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/connections/conn-1/schemas/public/tables/students/rows/preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"inserts":[],"updates":[],"deletes":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(grid_res.status(), StatusCode::UNAUTHORIZED);
+    }
 }
