@@ -1,0 +1,21 @@
+{
+  "lockCustomHosts": false,
+  "servers": [
+    {
+      "id": "college-mssql",
+      "name": "Учебный SQL Server",
+      "engine": "mssql",
+      "host": "127.0.0.1",
+      "port": 1433,
+      "trustServerCertificate": true
+    },
+    {
+      "id": "college-pg",
+      "name": "Учебный PostgreSQL",
+      "engine": "postgres",
+      "host": "127.0.0.1",
+      "port": 5432,
+      "sslMode": "prefer"
+    }
+  ]
+}

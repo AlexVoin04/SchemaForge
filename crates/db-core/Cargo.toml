@@ -1,0 +1,36 @@
+[package]
+name = "schemaforge-db-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+rust_decimal.workspace = true
+ipnet.workspace = true
+
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-native-certs.workspace = true
+webpki-roots.workspace = true
+
+tokio-postgres.workspace = true
+tokio-postgres-rustls.workspace = true
+deadpool-postgres.workspace = true
+
+tiberius.workspace = true
+bb8.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tiberius = { package = "tiberius-ng", version = "0.13", default-features = false, features = ["winauth"] }

@@ -1,0 +1,53 @@
+services:
+  schemaforge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: schemaforge
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      BIND_ADDR: "0.0.0.0:8080"
+      PRESETS_PATH: "/app/presets.json"
+      ALLOWED_DB_HOSTS: "${ALLOWED_DB_HOSTS:-}"
+      SESSION_TTL_SECS: "3600"
+      COOKIE_SECURE: "false"
+      RUST_LOG: "info"
+    volumes:
+      - ./presets.example.json:/app/presets.json:ro
+
+  postgres-dev:
+    image: postgres:16-alpine
+    container_name: schemaforge-postgres-dev
+    profiles: ["dev"]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: student
+      POSTGRES_PASSWORD: student_pass
+      POSTGRES_DB: college_db
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U student -d college_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+
+  mssql-dev:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: schemaforge-mssql-dev
+    profiles: ["dev"]
+    ports:
+      - "1433:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "Developer"
+      MSSQL_SA_PASSWORD: "Student_Pass123!"
+    volumes:
+      - mssql_dev_data:/var/opt/mssql
+
+volumes:
+  pg_dev_data:
+  mssql_dev_data:

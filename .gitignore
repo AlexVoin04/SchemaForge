@@ -1,0 +1,20 @@
+# Rust
+/target
+Cargo.lock.bak
+
+# Frontend
+frontend/node_modules
+frontend/dist
+frontend/.vite
+
+# Environment & local secrets
+.env
+.env.*
+presets.json
+
+# Build artifacts & OS noise
+*.exe
+*.msi
+*.log
+.DS_Store
+Thumbs.db

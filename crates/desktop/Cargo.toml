@@ -1,0 +1,23 @@
+[package]
+name = "schemaforge-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "schemaforge"
+path = "src/main.rs"
+
+[dependencies]
+schemaforge-db-core.workspace = true
+schemaforge-server.workspace = true
+tauri = { version = "=2.12.7", features = [] }
+serde.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+rand.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
