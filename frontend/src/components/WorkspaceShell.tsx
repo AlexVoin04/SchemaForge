@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import {
   ArrowLeftRight,
   Code2,
@@ -19,9 +19,21 @@ import { translate, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type { WorkspaceTab } from '../types/api';
 import { ConnectionScreen } from './ConnectionScreen';
-import { EditableDataGrid } from './EditableDataGrid';
 import { ObjectExplorer } from './ObjectExplorer';
-import { SqlIde } from './SqlIde';
+
+const SqlIde = lazy(() => import('./SqlIde').then((m) => ({ default: m.SqlIde })));
+const EditableDataGrid = lazy(() =>
+  import('./EditableDataGrid').then((m) => ({ default: m.EditableDataGrid })),
+);
+const TableDesigner = lazy(() =>
+  import('./TableDesigner').then((m) => ({ default: m.TableDesigner })),
+);
+const ErdEditor = lazy(() =>
+  import('./erd/ErdEditor').then((m) => ({ default: m.ErdEditor })),
+);
+const DataTransferWizard = lazy(() =>
+  import('./DataTransferWizard').then((m) => ({ default: m.DataTransferWizard })),
+);
 
 export const WorkspaceShell: React.FC = () => {
   const {
@@ -51,8 +63,8 @@ export const WorkspaceShell: React.FC = () => {
   const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode; stage?: string }[] = [
     { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-4 w-4" /> },
     { id: 'data', label: t('tab.data'), icon: <Table2 className="h-4 w-4" /> },
-    { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" />, stage: '3' },
-    { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" />, stage: '3' },
+    { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" /> },
+    { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" /> },
     {
       id: 'transfer',
       label: t('tab.transfer'),
@@ -61,22 +73,11 @@ export const WorkspaceShell: React.FC = () => {
     },
   ];
 
-  const renderStubCard = (
-    icon: React.ReactNode,
-    titleKey: TranslationKey,
-    stageKey: TranslationKey,
-    descKey: TranslationKey,
-  ) => (
-    <div className="flex h-full items-center justify-center p-8">
-      <div className="max-w-lg rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
-        <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
-          {icon}
-        </div>
-        <span className="inline-block rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
-          {t(stageKey)}
-        </span>
-        <h3 className="mt-3 text-base font-semibold">{t(titleKey)}</h3>
-        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{t(descKey)}</p>
+  const tabLoadingFallback = (
+    <div className="flex h-full items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+      <div className="flex items-center gap-2 text-xs">
+        <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+        <span>{t('common.loading')}</span>
       </div>
     </div>
   );
@@ -193,29 +194,13 @@ export const WorkspaceShell: React.FC = () => {
 
           {/* Active Workspace Content */}
           <div className="flex-1 min-h-0 overflow-hidden">
-            {activeTab === 'sql' && <SqlIde />}
-            {activeTab === 'data' && <EditableDataGrid />}
-            {activeTab === 'designer' &&
-              renderStubCard(
-                <Wrench className="h-6 w-6" />,
-                'stub.designer.title',
-                'stub.designer.stage',
-                'stub.designer.desc',
-              )}
-            {activeTab === 'erd' &&
-              renderStubCard(
-                <Network className="h-6 w-6" />,
-                'stub.erd.title',
-                'stub.erd.stage',
-                'stub.erd.desc',
-              )}
-            {activeTab === 'transfer' &&
-              renderStubCard(
-                <ArrowLeftRight className="h-6 w-6" />,
-                'stub.transfer.title',
-                'stub.transfer.stage',
-                'stub.transfer.desc',
-              )}
+            <Suspense fallback={tabLoadingFallback}>
+              {activeTab === 'sql' && <SqlIde />}
+              {activeTab === 'data' && <EditableDataGrid />}
+              {activeTab === 'designer' && <TableDesigner />}
+              {activeTab === 'erd' && <ErdEditor />}
+              {activeTab === 'transfer' && <DataTransferWizard />}
+            </Suspense>
           </div>
         </main>
       </div>

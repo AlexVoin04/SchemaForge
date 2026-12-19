@@ -655,6 +655,8 @@ mod tests {
                     numeric_precision: None,
                     numeric_scale: None,
                     ordinal_position: 1,
+                    comment: None,
+                    default_constraint_name: None,
                 },
                 ColumnInfo {
                     name: "group_id".to_string(),
@@ -667,6 +669,8 @@ mod tests {
                     numeric_precision: None,
                     numeric_scale: None,
                     ordinal_position: 2,
+                    comment: None,
+                    default_constraint_name: None,
                 },
                 ColumnInfo {
                     name: "name".to_string(),
@@ -679,6 +683,8 @@ mod tests {
                     numeric_precision: None,
                     numeric_scale: None,
                     ordinal_position: 3,
+                    comment: None,
+                    default_constraint_name: None,
                 },
                 ColumnInfo {
                     name: "meta".to_string(),
@@ -691,6 +697,8 @@ mod tests {
                     numeric_precision: None,
                     numeric_scale: None,
                     ordinal_position: 4,
+                    comment: None,
+                    default_constraint_name: None,
                 },
             ],
             primary_key: pk.into_iter().map(String::from).collect(),
@@ -698,6 +706,7 @@ mod tests {
             indexes: vec![],
             constraints: vec![],
             triggers: vec![],
+            comment: None,
         }
     }
 

@@ -14,6 +14,8 @@ import type {
   SessionInfo,
   TableDefinition,
   TableInfo,
+  TableRef,
+  TableSpec,
   ViewInfo,
   WorkspaceTab,
 } from '../types/api';
@@ -116,6 +118,40 @@ export interface DataGridTarget {
   refreshToken: number;
 }
 
+export interface TableDesignerTarget {
+  connectionId: string;
+  database: string;
+  schema: string;
+  table?: string;
+  isNew: boolean;
+  refreshToken: number;
+}
+
+export interface ErdTarget {
+  connectionId: string;
+  database: string;
+  schema: string;
+  focusTable?: string;
+  refreshToken: number;
+}
+
+export interface SchemaChangeEvent {
+  connectionId: string;
+  database: string;
+  schemas: string[];
+  timestamp: number;
+}
+
+export interface ErdSavedCanvasState {
+  database: string;
+  schema: string;
+  loadedTables: string[]; // `${schema}.${name}` keys
+  originalSpecs: Record<string, TableSpec>;
+  workingSpecs: Record<string, TableSpec>;
+  droppedTables: TableRef[];
+  nodePositions: Record<string, { x: number; y: number }>;
+}
+
 export interface ConnectionMetadataCache {
   databases?: DatabaseInfo[];
   schemasByDb: Record<string, SchemaInfo[]>;
@@ -207,6 +243,13 @@ interface AppState {
   // Stage 2: Data Grid
   dataGridTarget: DataGridTarget | null;
 
+  // Stage 3: Table Designer & ERD
+  designerTarget: TableDesignerTarget | null;
+  erdTarget: ErdTarget | null;
+  metadataRefreshToken: number;
+  lastSchemaChange: SchemaChangeEvent | null;
+  erdWorkspaceByConn: Record<string, ErdSavedCanvasState>;
+
   // Stage 2: Metadata cache (shared between Object Explorer & Monaco Autocomplete)
   metadata: Record<string, ConnectionMetadataCache>;
 
@@ -246,6 +289,27 @@ interface AppState {
     schema: string;
     table: string;
   }) => void;
+
+  // Stage 3: Table Designer & ERD actions
+  openTableDesigner: (target: {
+    connectionId: string;
+    database: string;
+    schema: string;
+    table?: string;
+    isNew: boolean;
+  }) => void;
+  openErdDiagram: (target: {
+    connectionId: string;
+    database: string;
+    schema: string;
+    focusTable?: string;
+  }) => void;
+  notifySchemaChanged: (change: {
+    connectionId: string;
+    database: string;
+    schemas: string[];
+  }) => void;
+  setErdWorkspaceState: (connId: string, state: ErdSavedCanvasState) => void;
 
   // Metadata cache actions
   setDatabasesCache: (connId: string, databases: DatabaseInfo[]) => void;
@@ -297,6 +361,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeSqlTabId: null,
   queryHistory: [],
   dataGridTarget: null,
+  designerTarget: null,
+  erdTarget: null,
+  metadataRefreshToken: 0,
+  lastSchemaChange: null,
+  erdWorkspaceByConn: {},
   metadata: {},
 
   bootstrap: async () => {
@@ -443,6 +512,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       delete nextMetadata[id];
       const nextGridTarget =
         state.dataGridTarget?.connectionId === id ? null : state.dataGridTarget;
+      const nextDesignerTarget =
+        state.designerTarget?.connectionId === id ? null : state.designerTarget;
+      const nextErdTarget =
+        state.erdTarget?.connectionId === id ? null : state.erdTarget;
+      const nextErdWorkspaces = { ...state.erdWorkspaceByConn };
+      delete nextErdWorkspaces[id];
       return {
         connections: remaining,
         activeConnectionId: nextActive,
@@ -454,6 +529,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             : (remainingTabs[0]?.id ?? null),
         metadata: nextMetadata,
         dataGridTarget: nextGridTarget,
+        designerTarget: nextDesignerTarget,
+        erdTarget: nextErdTarget,
+        erdWorkspaceByConn: nextErdWorkspaces,
       };
     });
   },
@@ -489,6 +567,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeSqlTabId: null,
         queryHistory: [],
         dataGridTarget: null,
+        designerTarget: null,
+        erdTarget: null,
+        metadataRefreshToken: 0,
+        lastSchemaChange: null,
+        erdWorkspaceByConn: {},
         metadata: {},
       });
     }
@@ -562,6 +645,47 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeConnectionId: target.connectionId,
       activeTab: 'data',
     });
+  },
+
+  openTableDesigner: (target) => {
+    set({
+      designerTarget: {
+        ...target,
+        refreshToken: Date.now(),
+      },
+      activeConnectionId: target.connectionId,
+      activeTab: 'designer',
+    });
+  },
+
+  openErdDiagram: (target) => {
+    set({
+      erdTarget: {
+        ...target,
+        refreshToken: Date.now(),
+      },
+      activeConnectionId: target.connectionId,
+      activeTab: 'erd',
+    });
+  },
+
+  notifySchemaChanged: (change) => {
+    set((state) => ({
+      metadataRefreshToken: state.metadataRefreshToken + 1,
+      lastSchemaChange: {
+        ...change,
+        timestamp: Date.now(),
+      },
+    }));
+  },
+
+  setErdWorkspaceState: (connId, workspace) => {
+    set((state) => ({
+      erdWorkspaceByConn: {
+        ...state.erdWorkspaceByConn,
+        [connId]: workspace,
+      },
+    }));
   },
 
   setDatabasesCache: (connId, databases) => {

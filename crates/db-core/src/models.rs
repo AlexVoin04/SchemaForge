@@ -280,6 +280,10 @@ pub struct ColumnInfo {
     pub numeric_precision: Option<i32>,
     pub numeric_scale: Option<i32>,
     pub ordinal_position: i32,
+    #[serde(default)]
+    pub comment: Option<String>,
+    #[serde(default)]
+    pub default_constraint_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +340,8 @@ pub struct TableDefinition {
     pub indexes: Vec<IndexInfo>,
     pub constraints: Vec<ConstraintInfo>,
     pub triggers: Vec<TriggerInfo>,
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

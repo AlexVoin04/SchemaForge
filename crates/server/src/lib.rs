@@ -376,4 +376,390 @@ mod tests {
             .unwrap();
         assert_eq!(grid_res.status(), StatusCode::UNAUTHORIZED);
     }
+
+    #[tokio::test]
+    async fn stage3_ddl_and_erd_endpoints_require_active_session() {
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let app = build_router(state);
+
+        let preview_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ddl/preview")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"connectionId":"conn-1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_res.status(), StatusCode::UNAUTHORIZED);
+
+        let apply_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ddl/apply")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"connectionId":"conn-1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(apply_res.status(), StatusCode::UNAUTHORIZED);
+
+        let erd_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/connections/conn-1/schemas/public/erd")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(erd_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn stage3_ddl_preview_and_apply_execute_in_transaction_and_return_metadata() {
+        use async_trait::async_trait;
+        use schemaforge_db_core::{
+            ColumnInfo, DatabaseDriver, DbError, QueryOptions, QueryResult, ServerInfo,
+            TableDefinition, TableInfo,
+        };
+        use tokio::sync::Mutex;
+
+        struct DdlMockDriver {
+            engine: DbEngine,
+            tables: Arc<Mutex<Vec<TableDefinition>>>,
+            executed: Arc<Mutex<Vec<Vec<String>>>>,
+            fail_ddl: bool,
+        }
+
+        #[async_trait]
+        impl DatabaseDriver for DdlMockDriver {
+            fn engine(&self) -> DbEngine {
+                self.engine
+            }
+
+            async fn test_connection(&self) -> Result<ServerInfo, DbError> {
+                Ok(ServerInfo {
+                    engine: self.engine,
+                    version: "mock".to_string(),
+                    database: "edu".to_string(),
+                    current_user: "student".to_string(),
+                    latency_ms: 1,
+                })
+            }
+
+            async fn execute_query(
+                &self,
+                _sql: &str,
+                _options: QueryOptions,
+            ) -> Result<QueryResult, DbError> {
+                Err(DbError::Unsupported("mock".to_string()))
+            }
+
+            async fn cancel_query(&self, _query_id: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+
+            async fn close(&self) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            async fn list_tables(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+            ) -> Result<Vec<TableInfo>, DbError> {
+                let tables = self.tables.lock().await;
+                Ok(tables
+                    .iter()
+                    .filter(|t| t.schema == schema)
+                    .map(|t| TableInfo {
+                        schema: t.schema.clone(),
+                        name: t.name.clone(),
+                        table_type: "BASE TABLE".to_string(),
+                        estimated_rows: Some(0),
+                    })
+                    .collect())
+            }
+
+            async fn get_table_details(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+                table: &str,
+            ) -> Result<TableDefinition, DbError> {
+                let tables = self.tables.lock().await;
+                tables
+                    .iter()
+                    .find(|t| t.schema == schema && t.name == table)
+                    .cloned()
+                    .ok_or_else(|| {
+                        DbError::InvalidIdentifier(format!("Table '{schema}.{table}' not found"))
+                    })
+            }
+
+            async fn execute_ddl_transaction(
+                &self,
+                _database: Option<&str>,
+                statements: &[String],
+            ) -> Result<u64, DbError> {
+                if self.fail_ddl {
+                    return Err(DbError::QueryFailed {
+                        message: "Simulated rollback failure".to_string(),
+                        code: Some("42P01".to_string()),
+                        detail: None,
+                        hint: None,
+                        position: None,
+                        line: None,
+                        column: None,
+                    });
+                }
+                self.executed.lock().await.push(statements.to_vec());
+                let mut tables = self.tables.lock().await;
+                if let Some(existing) = tables.iter_mut().find(|t| t.name == "students") {
+                    if !existing.columns.iter().any(|c| c.name == "phone") {
+                        existing.columns.push(ColumnInfo {
+                            name: "phone".to_string(),
+                            data_type: "varchar(32)".to_string(),
+                            is_nullable: true,
+                            default_value: None,
+                            is_primary_key: false,
+                            is_identity: false,
+                            max_length: Some(32),
+                            numeric_precision: None,
+                            numeric_scale: None,
+                            ordinal_position: 2,
+                            comment: None,
+                            default_constraint_name: None,
+                        });
+                    }
+                }
+                Ok(statements.len() as u64)
+            }
+        }
+
+        let initial_table = TableDefinition {
+            schema: "public".to_string(),
+            name: "students".to_string(),
+            columns: vec![ColumnInfo {
+                name: "id".to_string(),
+                data_type: "integer".to_string(),
+                is_nullable: false,
+                default_value: None,
+                is_primary_key: true,
+                is_identity: true,
+                max_length: None,
+                numeric_precision: None,
+                numeric_scale: None,
+                ordinal_position: 1,
+                comment: None,
+                default_constraint_name: None,
+            }],
+            primary_key: vec!["id".to_string()],
+            foreign_keys: vec![],
+            indexes: vec![],
+            constraints: vec![],
+            triggers: vec![],
+            comment: None,
+        };
+
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let session_token = state.sessions.create_session().await;
+        let executed = Arc::new(Mutex::new(Vec::new()));
+        let pg_conn = state
+            .sessions
+            .add_connection(
+                &session_token,
+                "PG".into(),
+                None,
+                DbEngine::Postgres,
+                "127.0.0.1".into(),
+                5432,
+                "edu".into(),
+                "student".into(),
+                "16".into(),
+                Arc::new(DdlMockDriver {
+                    engine: DbEngine::Postgres,
+                    tables: Arc::new(Mutex::new(vec![initial_table.clone()])),
+                    executed: Arc::clone(&executed),
+                    fail_ddl: false,
+                }),
+            )
+            .await;
+
+        let failing_conn = state
+            .sessions
+            .add_connection(
+                &session_token,
+                "MSSQL Fail".into(),
+                None,
+                DbEngine::Mssql,
+                "127.0.0.1".into(),
+                1433,
+                "edu".into(),
+                "sa".into(),
+                "2022".into(),
+                Arc::new(DdlMockDriver {
+                    engine: DbEngine::Mssql,
+                    tables: Arc::new(Mutex::new(vec![TableDefinition {
+                        schema: "dbo".to_string(),
+                        ..initial_table
+                    }])),
+                    executed: Arc::new(Mutex::new(Vec::new())),
+                    fail_ddl: true,
+                }),
+            )
+            .await;
+
+        let app = build_router(state);
+
+        let payload = serde_json::json!({
+            "connectionId": pg_conn.id,
+            "database": "edu",
+            "table": {
+                "schema": "public",
+                "name": "students",
+                "originalSchema": "public",
+                "originalName": "students",
+                "columns": [
+                    {
+                        "name": "id",
+                        "originalName": "id",
+                        "dataType": "integer",
+                        "isNullable": false,
+                        "isPrimaryKey": true,
+                        "isIdentity": true,
+                        "isUnique": false,
+                        "ordinalPosition": 1
+                    },
+                    {
+                        "name": "phone",
+                        "dataType": "varchar(32)",
+                        "isNullable": false,
+                        "isPrimaryKey": false,
+                        "isIdentity": false,
+                        "isUnique": false,
+                        "ordinalPosition": 2
+                    }
+                ],
+                "primaryKey": ["id"],
+                "foreignKeys": [],
+                "indexes": [],
+                "checkConstraints": [],
+                "uniqueConstraints": []
+            }
+        });
+
+        let preview_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ddl/preview")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {session_token}"))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_res.status(), StatusCode::OK);
+        let preview_bytes = preview_res.into_body().collect().await.unwrap().to_bytes();
+        let preview_json: serde_json::Value = serde_json::from_slice(&preview_bytes).unwrap();
+        assert!(preview_json["sql"]
+            .as_str()
+            .unwrap()
+            .contains("ADD COLUMN \"phone\" varchar(32) NOT NULL"));
+        assert_eq!(preview_json["warnings"][0]["code"], "NOT_NULL_NO_DEFAULT");
+
+        let apply_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ddl/apply")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {session_token}"))
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(apply_res.status(), StatusCode::OK);
+        let apply_bytes = apply_res.into_body().collect().await.unwrap().to_bytes();
+        let apply_json: serde_json::Value = serde_json::from_slice(&apply_bytes).unwrap();
+        assert_eq!(apply_json["applied"], true);
+        assert_eq!(apply_json["statementsExecuted"], 1);
+        assert_eq!(
+            apply_json["updatedTables"][0]["columns"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(executed.lock().await.len(), 1);
+
+        // ERD endpoint returns schema tables
+        let erd_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/schemas/public/erd", pg_conn.id))
+                    .header("authorization", format!("Bearer {session_token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(erd_res.status(), StatusCode::OK);
+        let erd_bytes = erd_res.into_body().collect().await.unwrap().to_bytes();
+        let erd_json: serde_json::Value = serde_json::from_slice(&erd_bytes).unwrap();
+        assert_eq!(erd_json["tables"].as_array().unwrap().len(), 1);
+
+        // Failed MSSQL transaction propagates error cleanly
+        let fail_payload = serde_json::json!({
+            "connectionId": failing_conn.id,
+            "database": "edu",
+            "table": {
+                "schema": "dbo",
+                "name": "courses",
+                "columns": [
+                    {
+                        "name": "id",
+                        "dataType": "int",
+                        "isNullable": false,
+                        "isPrimaryKey": true,
+                        "isIdentity": true,
+                        "isUnique": false,
+                        "ordinalPosition": 1
+                    }
+                ],
+                "primaryKey": ["id"],
+                "foreignKeys": [],
+                "indexes": [],
+                "checkConstraints": [],
+                "uniqueConstraints": []
+            }
+        });
+        let fail_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/ddl/apply")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {session_token}"))
+                    .body(Body::from(fail_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fail_res.status(), StatusCode::BAD_REQUEST);
+        let fail_bytes = fail_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&fail_bytes).contains("Simulated rollback failure"));
+    }
 }

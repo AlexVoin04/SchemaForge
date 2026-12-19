@@ -1,4 +1,5 @@
 pub mod connections;
+pub mod ddl;
 pub mod grid;
 pub mod metadata;
 pub mod presets;
@@ -84,6 +85,21 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/connections/{id}/schemas/{schema}/tables/{table}/rows/apply",
             post(grid::apply_table_mutations),
+        )
+        // Stage 3: DDL Diff Engine & ERD
+        .route("/ddl/preview", post(ddl::preview_ddl))
+        .route("/ddl/apply", post(ddl::apply_ddl))
+        .route(
+            "/connections/{id}/ddl/preview",
+            post(ddl::preview_ddl_for_connection),
+        )
+        .route(
+            "/connections/{id}/ddl/apply",
+            post(ddl::apply_ddl_for_connection),
+        )
+        .route(
+            "/connections/{id}/schemas/{schema}/erd",
+            get(ddl::get_schema_erd),
         )
         .route("/ws", get(ws::ws_handler))
         .route_layer(middleware::from_fn_with_state(

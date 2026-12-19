@@ -124,4 +124,17 @@ pub trait DatabaseDriver: Send + Sync {
             self.engine()
         )))
     }
+
+    // --- Stage 3: Transactional DDL execution ---
+
+    async fn execute_ddl_transaction(
+        &self,
+        _database: Option<&str>,
+        _statements: &[String],
+    ) -> Result<u64, DbError> {
+        Err(DbError::Unsupported(format!(
+            "execute_ddl_transaction is not implemented for {}",
+            self.engine()
+        )))
+    }
 }

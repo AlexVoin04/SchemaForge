@@ -1,3 +1,4 @@
+pub mod ddl;
 pub mod driver;
 pub mod drivers;
 pub mod error;
@@ -7,6 +8,13 @@ pub mod sql;
 
 use std::sync::{Arc, Once};
 
+pub use ddl::{
+    diff_diagram, diff_table, generate_diagram_ddl, generate_full_create_ddl,
+    preview_diagram_diff, preview_table_diff, CheckConstraintSpec, ColumnAlterDiff, ColumnRename,
+    ColumnSpec, DdlApplyResult, DdlDiffSummary, DdlPreviewResult, DdlWarning, DdlWarningSeverity,
+    DiagramDiff, DroppedColumn, ForeignKeyAction, ForeignKeySpec, IdentityStrategy, IndexSpec,
+    PrimaryKeySpec, TableAlterDiff, TableDiff, TableRef, TableSpec, UniqueConstraintSpec,
+};
 pub use driver::DatabaseDriver;
 pub use drivers::{MssqlDriver, PostgresDriver};
 pub use error::DbError;

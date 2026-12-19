@@ -156,6 +156,8 @@ export interface ColumnInfo {
   numericPrecision?: number | null;
   numericScale?: number | null;
   ordinalPosition: number;
+  comment?: string | null;
+  defaultConstraintName?: string | null;
 }
 
 export interface ForeignKeyInfo {
@@ -202,6 +204,7 @@ export interface TableDefinition {
   indexes: IndexInfo[];
   constraints: ConstraintInfo[];
   triggers: TriggerInfo[];
+  comment?: string | null;
 }
 
 export interface ViewInfo {
@@ -347,4 +350,135 @@ export interface ApiErrorPayload {
     message: string;
     details?: ApiErrorDetails;
   };
+}
+
+// --- Stage 3: DDL Diff Engine & ERD ---
+
+export type IdentityStrategy = 'always' | 'byDefault' | 'serial' | 'identity';
+
+export type ForeignKeyAction =
+  | 'NO ACTION'
+  | 'CASCADE'
+  | 'SET NULL'
+  | 'RESTRICT'
+  | 'SET DEFAULT';
+
+export interface ColumnSpec {
+  name: string;
+  originalName?: string | null;
+  dataType: string;
+  isNullable: boolean;
+  defaultValue?: string | null;
+  isPrimaryKey: boolean;
+  isIdentity: boolean;
+  identityStrategy?: IdentityStrategy | null;
+  isUnique: boolean;
+  comment?: string | null;
+  ordinalPosition: number;
+}
+
+export interface ForeignKeySpec {
+  name: string;
+  sourceColumns: string[];
+  targetSchema: string;
+  targetTable: string;
+  targetColumns: string[];
+  onDelete: ForeignKeyAction;
+  onUpdate: ForeignKeyAction;
+}
+
+export interface IndexSpec {
+  name: string;
+  columns: string[];
+  isUnique: boolean;
+  indexType?: string | null;
+}
+
+export interface CheckConstraintSpec {
+  name: string;
+  expression: string;
+}
+
+export interface UniqueConstraintSpec {
+  name: string;
+  columns: string[];
+}
+
+export interface TableSpec {
+  schema: string;
+  name: string;
+  originalSchema?: string | null;
+  originalName?: string | null;
+  columns: ColumnSpec[];
+  primaryKey: string[];
+  primaryKeyName?: string | null;
+  foreignKeys: ForeignKeySpec[];
+  indexes: IndexSpec[];
+  checkConstraints: CheckConstraintSpec[];
+  uniqueConstraints: UniqueConstraintSpec[];
+  comment?: string | null;
+}
+
+export interface TableRef {
+  schema: string;
+  name: string;
+}
+
+export type DdlWarningSeverity = 'info' | 'warning' | 'destructive';
+
+export interface DdlWarning {
+  severity: DdlWarningSeverity;
+  code: string;
+  message: string;
+  object?: string | null;
+}
+
+export interface DdlDiffSummary {
+  tablesCreated: number;
+  tablesAltered: number;
+  tablesDropped: number;
+  columnsAdded: number;
+  columnsAltered: number;
+  columnsDropped: number;
+  foreignKeysAdded: number;
+  foreignKeysDropped: number;
+  indexesAdded: number;
+  indexesDropped: number;
+  constraintsAdded: number;
+  constraintsDropped: number;
+}
+
+export interface DdlChangeRequest {
+  connectionId?: string;
+  database?: string;
+  table?: TableSpec;
+  tables?: TableSpec[];
+  droppedTables?: TableRef[];
+  isNewTable?: boolean;
+  fullCreateScript?: boolean;
+}
+
+export interface DdlPreviewResult {
+  engine: DbEngine;
+  statements: string[];
+  sql: string;
+  warnings: DdlWarning[];
+  hasChanges: boolean;
+  hasDestructiveChanges: boolean;
+  summary: DdlDiffSummary;
+}
+
+export interface DdlApplyResult {
+  applied: boolean;
+  statementsExecuted: number;
+  executionTimeMs: number;
+  sql: string;
+  warnings: DdlWarning[];
+  updatedTables: TableDefinition[];
+  droppedTables: TableRef[];
+}
+
+export interface ErdSchemaResponse {
+  schema: string;
+  tables: TableDefinition[];
 }

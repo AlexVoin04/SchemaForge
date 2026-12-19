@@ -1012,12 +1012,15 @@ impl DatabaseDriver for MssqlDriver {
                                   AND ic.column_id = c.column_id
                             ) THEN 1 ELSE 0 END AS BIT) AS is_pk,
                             CAST(c.is_identity AS BIT),
-                            CAST(c.column_id AS INT)
+                            CAST(c.column_id AS INT),
+                            CAST(dc.name AS NVARCHAR(256)),
+                            CAST(ep.value AS NVARCHAR(MAX))
                      FROM sys.columns c
                      JOIN sys.objects o ON o.object_id = c.object_id
                      JOIN sys.schemas s ON s.schema_id = o.schema_id
                      JOIN sys.types ty ON ty.user_type_id = c.user_type_id
                      LEFT JOIN sys.default_constraints dc ON dc.parent_object_id = c.object_id AND dc.parent_column_id = c.column_id
+                     LEFT JOIN sys.extended_properties ep ON ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.class = 1 AND ep.name = N'MS_Description'
                      WHERE s.name = @P1 AND o.name = @P2 AND o.type IN ('U', 'V')
                      ORDER BY c.column_id ASC",
                     &[&schema, &table],
@@ -1054,9 +1057,31 @@ impl DatabaseDriver for MssqlDriver {
                         numeric_precision: Some(i32::from(precision)),
                         numeric_scale: Some(i32::from(scale)),
                         ordinal_position: r.get::<i32, _>(9).unwrap_or(0),
+                        comment: r.get::<&str, _>(11).map(str::to_string),
+                        default_constraint_name: r.get::<&str, _>(10).map(str::to_string),
                     }
                 })
                 .collect();
+
+            // 1b. Table comment (MS_Description)
+            let tbl_comment_stream = conn
+                .client
+                .query(
+                    "SELECT CAST(ep.value AS NVARCHAR(MAX))
+                     FROM sys.objects o
+                     JOIN sys.schemas s ON s.schema_id = o.schema_id
+                     LEFT JOIN sys.extended_properties ep
+                       ON ep.major_id = o.object_id AND ep.minor_id = 0 AND ep.class = 1 AND ep.name = N'MS_Description'
+                     WHERE s.name = @P1 AND o.name = @P2 AND o.type IN ('U', 'V')",
+                    &[&schema, &table],
+                )
+                .await
+                .map_err(map_tiberius_error)?;
+            let table_comment: Option<String> = tbl_comment_stream
+                .into_row()
+                .await
+                .map_err(map_tiberius_error)?
+                .and_then(|r| r.get::<&str, _>(0).map(str::to_string));
 
             // 2. Primary Key (ordered)
             let pk_stream = conn
@@ -1173,13 +1198,15 @@ impl DatabaseDriver for MssqlDriver {
                 }
             }
 
-            // 5. Constraints (CHECK + UNIQUE)
+            // 5. Constraints (CHECK + UNIQUE + PRIMARY KEY with column list)
             let con_stream = conn
                 .client
                 .query(
                     "SELECT CAST(cc.name AS NVARCHAR(256)),
                             CAST('CHECK' AS NVARCHAR(32)),
-                            CAST(cc.definition AS NVARCHAR(MAX))
+                            CAST(cc.definition AS NVARCHAR(MAX)),
+                            CAST(NULL AS NVARCHAR(256)),
+                            CAST(0 AS INT)
                      FROM sys.check_constraints cc
                      JOIN sys.tables t ON t.object_id = cc.parent_object_id
                      JOIN sys.schemas s ON s.schema_id = t.schema_id
@@ -1187,28 +1214,55 @@ impl DatabaseDriver for MssqlDriver {
                      UNION ALL
                      SELECT CAST(kc.name AS NVARCHAR(256)),
                             CAST(CASE WHEN kc.type = 'PK' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END AS NVARCHAR(32)),
-                            CAST(NULL AS NVARCHAR(MAX))
+                            CAST(NULL AS NVARCHAR(MAX)),
+                            CAST(col.name AS NVARCHAR(256)),
+                            CAST(COALESCE(ic.key_ordinal, 0) AS INT)
                      FROM sys.key_constraints kc
                      JOIN sys.tables t ON t.object_id = kc.parent_object_id
                      JOIN sys.schemas s ON s.schema_id = t.schema_id
-                     WHERE s.name = @P1 AND t.name = @P2",
+                     LEFT JOIN sys.index_columns ic
+                       ON ic.object_id = kc.parent_object_id
+                      AND ic.index_id = kc.unique_index_id
+                      AND ic.is_included_column = 0
+                     LEFT JOIN sys.columns col
+                       ON col.object_id = ic.object_id
+                      AND col.column_id = ic.column_id
+                     WHERE s.name = @P1 AND t.name = @P2
+                     ORDER BY 2 ASC, 1 ASC, 5 ASC",
                     &[&schema, &table],
                 )
                 .await
                 .map_err(map_tiberius_error)?;
 
-            let constraints: Vec<ConstraintInfo> = con_stream
+            let mut constraints: Vec<ConstraintInfo> = Vec::new();
+            for r in con_stream
                 .into_first_result()
                 .await
                 .map_err(map_tiberius_error)?
-                .into_iter()
-                .map(|r| ConstraintInfo {
-                    name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
-                    constraint_type: r.get::<&str, _>(1).unwrap_or_default().to_string(),
-                    definition: r.get::<&str, _>(2).map(str::to_string),
-                    columns: Vec::new(),
-                })
-                .collect();
+            {
+                let name = r.get::<&str, _>(0).unwrap_or_default().to_string();
+                let constraint_type = r.get::<&str, _>(1).unwrap_or_default().to_string();
+                let definition = r.get::<&str, _>(2).map(str::to_string);
+                let col_name = r.get::<&str, _>(3).map(str::to_string);
+
+                if let Some(existing) = constraints
+                    .iter_mut()
+                    .find(|c| c.name == name && c.constraint_type == constraint_type)
+                {
+                    if let Some(cn) = col_name {
+                        if !existing.columns.contains(&cn) {
+                            existing.columns.push(cn);
+                        }
+                    }
+                } else {
+                    constraints.push(ConstraintInfo {
+                        name,
+                        constraint_type,
+                        definition,
+                        columns: col_name.into_iter().collect(),
+                    });
+                }
+            }
 
             // 6. Triggers
             let trig_stream = conn
@@ -1268,6 +1322,7 @@ impl DatabaseDriver for MssqlDriver {
                 indexes,
                 constraints,
                 triggers,
+                comment: table_comment,
             })
         }
         .await;
@@ -1629,6 +1684,63 @@ impl DatabaseDriver for MssqlDriver {
                     execution_time_ms: start.elapsed().as_millis() as u64,
                     sql: batch.full_preview_sql,
                 })
+            }
+            Err(err) => {
+                if conn.client.rollback_transaction().await.is_err() {
+                    conn.broken = true;
+                }
+                Err(err)
+            }
+        }
+    }
+
+    async fn execute_ddl_transaction(
+        &self,
+        database: Option<&str>,
+        statements: &[String],
+    ) -> Result<u64, DbError> {
+        if statements.is_empty() {
+            return Ok(0);
+        }
+
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        if let Err(e) = self.switch_database(&mut conn, database).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        conn.client
+            .begin_transaction()
+            .await
+            .map_err(map_tiberius_error)?;
+
+        let exec_res: Result<(), DbError> = async {
+            for stmt in statements {
+                let trimmed = stmt.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                conn.client
+                    .simple_query(trimmed)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok(())
+        }
+        .await;
+
+        match exec_res {
+            Ok(()) => {
+                if let Err(e) = conn.client.commit_transaction().await {
+                    conn.broken = true;
+                    return Err(map_tiberius_error(e));
+                }
+                Ok(statements.len() as u64)
             }
             Err(err) => {
                 if conn.client.rollback_transaction().await.is_err() {

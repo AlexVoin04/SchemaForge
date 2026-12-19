@@ -5,6 +5,10 @@ import type {
   ConnectionSummary,
   CreateConnectionResponse,
   DatabaseInfo,
+  DdlApplyResult,
+  DdlChangeRequest,
+  DdlPreviewResult,
+  ErdSchemaResponse,
   ExplainResult,
   HealthResponse,
   ObjectKind,
@@ -285,5 +289,23 @@ export const apiClient = {
         method: 'POST',
         body: JSON.stringify(payload),
       },
+    ),
+
+  // --- Stage 3: DDL Diff Engine & ERD ---
+  previewDdl: (payload: DdlChangeRequest) =>
+    request<DdlPreviewResult>('/api/ddl/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  applyDdl: (payload: DdlChangeRequest) =>
+    request<DdlApplyResult>('/api/ddl/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  fetchSchemaErd: (id: string, schema: string, database?: string) =>
+    request<ErdSchemaResponse>(
+      `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/erd${dbQuery(database)}`,
     ),
 };

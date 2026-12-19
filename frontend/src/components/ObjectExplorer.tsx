@@ -13,14 +13,17 @@ import {
   Layers,
   ListTree,
   Loader2,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
+  Plus,
   RefreshCw,
   Search,
   Server,
   Table2,
   Trash2,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
@@ -39,7 +42,7 @@ interface ContextMenuState {
   database: string;
   schema?: string;
   name?: string;
-  objectKind?: ObjectKind | 'database';
+  objectKind?: ObjectKind | 'database' | 'schema' | 'tablesFolder';
 }
 
 interface DangerConfirmState {
@@ -66,6 +69,10 @@ export const ObjectExplorer: React.FC = () => {
     disconnect,
     openSqlTab,
     openTableInDataGrid,
+    openTableDesigner,
+    openErdDiagram,
+    metadataRefreshToken,
+    lastSchemaChange,
     setDatabasesCache,
     setSchemasCache,
     setTablesCache,
@@ -96,6 +103,16 @@ export const ObjectExplorer: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConnectionId]);
+
+  // Auto-refresh expanded schema table lists after DDL changes from Table Designer / ERD
+  useEffect(() => {
+    if (!metadataRefreshToken || !lastSchemaChange) return;
+    for (const sc of lastSchemaChange.schemas) {
+      if (!sc) continue;
+      void loadTables(lastSchemaChange.connectionId, lastSchemaChange.database, sc);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [metadataRefreshToken]);
 
   // Close context menu on outside click / escape
   useEffect(() => {
@@ -530,6 +547,17 @@ export const ObjectExplorer: React.FC = () => {
                                   <button
                                     type="button"
                                     onClick={() => void toggleNode(scKey)}
+                                    onContextMenu={(e) => {
+                                      e.preventDefault();
+                                      setCtxMenu({
+                                        x: e.clientX,
+                                        y: e.clientY,
+                                        conn,
+                                        database: db.name,
+                                        schema: sc.name,
+                                        objectKind: 'schema',
+                                      });
+                                    }}
                                     className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/70"
                                   >
                                     {scOpen ? (
@@ -554,6 +582,17 @@ export const ObjectExplorer: React.FC = () => {
                                               }
                                             })
                                           }
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            setCtxMenu({
+                                              x: e.clientX,
+                                              y: e.clientY,
+                                              conn,
+                                              database: db.name,
+                                              schema: sc.name,
+                                              objectKind: 'tablesFolder',
+                                            });
+                                          }}
                                           className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
                                         >
                                           {loadingKeys[tblFolderKey] ? (
@@ -1024,6 +1063,54 @@ export const ObjectExplorer: React.FC = () => {
             </>
           )}
 
+          {(ctxMenu.objectKind === 'schema' || ctxMenu.objectKind === 'tablesFolder') &&
+            ctxMenu.schema && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openTableDesigner({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      schema: ctxMenu.schema!,
+                      isNew: true,
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                  {t('ctx.createTable')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openErdDiagram({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      schema: ctxMenu.schema!,
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Network className="h-3.5 w-3.5 text-indigo-500" />
+                  {t('ctx.openErd')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCtxMenu(null);
+                    void loadTables(ctxMenu.conn.id, ctxMenu.database, ctxMenu.schema!);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                  {t('common.refresh')}
+                </button>
+              </>
+            )}
+
           {ctxMenu.objectKind === 'table' && ctxMenu.schema && ctxMenu.name && (
             <>
               <button
@@ -1059,6 +1146,39 @@ export const ObjectExplorer: React.FC = () => {
               >
                 <Table2 className="h-3.5 w-3.5 text-sky-500" />
                 {t('ctx.openDataEditor')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openTableDesigner({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    schema: ctxMenu.schema!,
+                    table: ctxMenu.name!,
+                    isNew: false,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Wrench className="h-3.5 w-3.5 text-amber-500" />
+                {t('ctx.editTableStructure')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openErdDiagram({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    schema: ctxMenu.schema!,
+                    focusTable: ctxMenu.name!,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Network className="h-3.5 w-3.5 text-indigo-500" />
+                {t('ctx.openErd')}
               </button>
 
               <div className="my-1 border-t border-slate-200 dark:border-slate-800" />

@@ -357,6 +357,8 @@ mod tests {
                     numeric_precision: Some(32),
                     numeric_scale: Some(0),
                     ordinal_position: 1,
+                    comment: None,
+                    default_constraint_name: None,
                 },
                 ColumnInfo {
                     name: "full_name".to_string(),
@@ -369,6 +371,8 @@ mod tests {
                     numeric_precision: None,
                     numeric_scale: None,
                     ordinal_position: 2,
+                    comment: None,
+                    default_constraint_name: None,
                 },
             ],
             primary_key: vec!["id".to_string()],
@@ -382,6 +386,7 @@ mod tests {
             }],
             constraints: vec![],
             triggers: vec![],
+            comment: None,
         }
     }
 

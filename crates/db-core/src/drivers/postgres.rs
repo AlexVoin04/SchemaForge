@@ -938,7 +938,8 @@ impl DatabaseDriver for PostgresDriver {
 
         let oid_row = client
             .query_opt(
-                "SELECT c.oid
+                "SELECT c.oid,
+                        pg_catalog.obj_description(c.oid, 'pg_class') AS comment
                  FROM pg_class c
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1
@@ -953,6 +954,7 @@ impl DatabaseDriver for PostgresDriver {
             })?;
 
         let rel_oid: u32 = oid_row.get(0);
+        let table_comment: Option<String> = oid_row.get(1);
 
         // 1. Columns
         let col_rows = client
@@ -969,7 +971,8 @@ impl DatabaseDriver for PostgresDriver {
                         ) AS is_primary_key,
                         (a.attidentity <> ''
                          OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_identity,
-                        a.attnum::int AS ordinal_position
+                        a.attnum::int AS ordinal_position,
+                        pg_catalog.col_description(a.attrelid, a.attnum) AS comment
                  FROM pg_attribute a
                  LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
                  WHERE a.attrelid = $1
@@ -994,6 +997,8 @@ impl DatabaseDriver for PostgresDriver {
                 numeric_precision: None,
                 numeric_scale: None,
                 ordinal_position: r.get(6),
+                comment: r.get(7),
+                default_constraint_name: None,
             })
             .collect();
 
@@ -1169,6 +1174,7 @@ impl DatabaseDriver for PostgresDriver {
             indexes,
             constraints,
             triggers,
+            comment: table_comment,
         })
     }
 
@@ -1412,5 +1418,30 @@ impl DatabaseDriver for PostgresDriver {
             execution_time_ms: start.elapsed().as_millis() as u64,
             sql: batch.full_preview_sql,
         })
+    }
+
+    async fn execute_ddl_transaction(
+        &self,
+        database: Option<&str>,
+        statements: &[String],
+    ) -> Result<u64, DbError> {
+        if statements.is_empty() {
+            return Ok(0);
+        }
+
+        let pool = self.pool_for_db(database).await?;
+        let mut client = pool.get().await.map_err(map_pool_error)?;
+        let tx = client.transaction().await.map_err(map_pg_error)?;
+
+        for stmt in statements {
+            let trimmed = stmt.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            tx.batch_execute(trimmed).await.map_err(map_pg_error)?;
+        }
+
+        tx.commit().await.map_err(map_pg_error)?;
+        Ok(statements.len() as u64)
     }
 }
