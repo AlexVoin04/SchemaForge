@@ -17,6 +17,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Download,
   Filter,
   KeyRound,
   Loader2,
@@ -84,7 +85,7 @@ function cellsEqual(a: CellValue, b: CellValue): boolean {
 }
 
 export const EditableDataGrid: React.FC = () => {
-  const { locale, dataGridTarget } = useAppStore();
+  const { locale, dataGridTarget, openTransfer } = useAppStore();
   const t = useCallback(
     (key: TranslationKey, params?: Record<string, string | number>) =>
       translate(locale, key, params),
@@ -707,6 +708,24 @@ export const EditableDataGrid: React.FC = () => {
           >
             <Plus className="h-3.5 w-3.5" />
             {t('grid.addRow')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              openTransfer({
+                connectionId: dataGridTarget.connectionId,
+                database: dataGridTarget.database,
+                subTab: 'export',
+                sourceKind: 'table',
+                schema: dataGridTarget.schema,
+                table: dataGridTarget.table,
+              })
+            }
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+          >
+            <Download className="h-3.5 w-3.5 text-sky-500" />
+            {t('grid.exportTable')}
           </button>
         </div>
 

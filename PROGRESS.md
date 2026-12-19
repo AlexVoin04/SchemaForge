@@ -73,14 +73,42 @@
 
 ---
 
-## Реализованные эндпоинты (Этапы 1–3)
+## Этап 4 — Потоковый экспорт/импорт, `.sql`-скрипты, администрирование, полировка и документация сборки ✅
+- [x] `crates/db-core`:
+  - `transfer/topo.rs` — топологическая сортировка таблиц по зависимостям `FOREIGN KEY` (алгоритм Кана, игнорирование self-FK, детерминированный порядок, обработка циклов; 2 unit-теста);
+  - `transfer/export.rs` — потоковый экспорт без буферизации всей выборки в RAM:
+    - **SQL:** только DDL (`CREATE TABLE` + `FK` + индексы + комментарии), только данные (`INSERT`), или DDL + данные с топологической сортировкой FK (`SET IDENTITY_INSERT` для MSSQL, `OVERRIDING SYSTEM VALUE` для PG);
+    - **CSV:** настраиваемый разделитель (`;` / `,`), заголовки, опция **UTF-8 с BOM** (включена по умолчанию для кириллицы в Windows Excel);
+    - **JSON:** массив объектов (`[...]`) или NDJSON;
+    - **XLSX:** генерация Excel-файлов через `rust_xlsxwriter` в режиме `constant_memory` с нативными типами данных, автошириной колонок и несколькими листами при экспорте схемы;
+    - автоматические имена файлов с именем таблицы/схемы/БД и timestamp (`users_YYYY-MM-DD_HH-MM-SS.<ext>`) (4 unit-теста);
+  - `transfer/import.rs` — парсеры CSV (UTF-8 и Windows-1251 через `encoding_rs`, автоопределение разделителя), JSON/NDJSON и XLSX (`calamine` с выбором листа), предпросмотр первых 20 строк, автоопределение типов колонок для PG/MSSQL и приведение значений (3 unit-теста);
+  - `admin/mod.rs` — безопасные генераторы SQL и DTO для управления БД (`CREATE/DROP DATABASE`), ролями/пользователями (`SecretString` + маскирование паролей в preview), правами (`GRANT`/`REVOKE` на схемы и таблицы) и монитора активности (2 unit-теста);
+  - `driver.rs` + `drivers/{postgres,mssql}.rs` — `stream_query_rows` (потоковая отдача чанками по 256 строк через ограниченный канал), `bulk_insert_rows` (транзакционная пакетная вставка с `SAVEPOINT`/`SAVE TRANSACTION` и точным определением номера строки при ошибке + полный `ROLLBACK`), и полная реализация методов администрирования (`create_database`, `drop_database`, `list_roles`, `create_role`, `drop_role`, `list_permissions`, `apply_permission`, `list_activity` [`pg_stat_activity` / `sys.dm_exec_sessions` + `sys.dm_exec_requests`], `cancel_backend_session` [`pg_cancel_backend`], `terminate_backend_session` [`pg_terminate_backend` / `KILL <spid>`]).
+- [x] `crates/server`:
+  - `uploads.rs` — сессионное хранилище временных файлов импорта с автоочисткой по TTL, при `logout` и завершении работы сервера;
+  - `routes/transfer.rs` — `POST /api/connections/{id}/export` (`Body::from_stream`, `Content-Disposition` в CORS `expose_headers`), `POST /api/connections/{id}/import/{preview,repreview,execute}` (multipart до 100 МБ + потоковый NDJSON-прогресс), `POST /api/connections/{id}/scripts/execute` (запуск `.sql`-файлов через парсер батчей `GO`/`$$` с пошаговым NDJSON-логом);
+  - `routes/admin.rs` — маршруты управления БД (`databases{/preview,/drop,/drop/preview}`), ролями (`roles{/preview,/drop,/drop/preview}`), правами (`permissions{/preview}`) и монитора активности (`activity`, `activity/{pid}/{cancel,terminate}`) (2 новых HTTP-теста).
+- [x] `frontend/`:
+  - `DataTransferWizard.tsx` — полноценный модуль из 3 вкладок: потоковый экспорт (таблица / вся схема / SQL-запрос → SQL / CSV / JSON / XLSX), 4-шаговый мастер импорта (загрузка с UTF-8/Windows-1251 → предпросмотр 20 строк и автотипы → маппинг в существующую или создание новой таблицы → транзакционный прогресс и отчёт об ошибках по строкам) и запуск внешних `.sql`-скриптов с пошаговым логом;
+  - `AdminPanel.tsx` — новая вкладка «Администрирование» (управление БД с модалкой создания и подтверждением ввода имени при удалении, роли/логины, `GRANT`/`REVOKE` с живым предпросмотром SQL, Монитор активности с автообновлением и кнопками «Отменить запрос» / «Завершить соединение»);
+  - интеграции в `WorkspaceShell.tsx`, `ObjectExplorer.tsx` (ПКМ-меню БД/схем/таблиц + автообновление списка БД), `SqlIde.tsx` (экспорт результата запроса и запуск `.sql`), `EditableDataGrid.tsx` (экспорт таблицы);
+  - аудит i18n и тем: **481 / 481** ключ в `ru.json` и `en.json` (0 пропущенных и 0 пустых), `color-scheme` для нативных контролов в светлой и тёмной темах.
+- [x] Инфраструктура и документация:
+  - проверены и обновлены `Dockerfile` и `docker-compose.yml` (явная поддержка `ALLOWED_DB_HOSTS`, `PRESETS_PATH`, `RUST_LOG`, `SESSION_TTL_SECS`, `COOKIE_SECURE`);
+  - проверен `crates/desktop/tauri.conf.json` (`installMode: "currentUser"`, `webviewInstallMode: { type: "skip" }` — установка и запуск строго без UAC и прав администратора + portable `.exe`);
+  - создан подробный [`BUILD.md`](BUILD.md) на русском языке.
+
+---
+
+## Реализованные эндпоинты (Этапы 1–4)
 
 | Метод | Путь | Назначение |
 | --- | --- | --- |
 | `GET` | `/api/health` | Статус сервера, версия, режим (`web` / `desktop`) |
 | `GET` | `/api/presets` | Пресеты из `presets.json`, `lockCustomHosts`, `allowlistActive` |
 | `GET` | `/api/session` | Сводка текущей изолированной сессии |
-| `POST` | `/api/session/logout` | Закрытие всех пулов текущей сессии и очистка cookie `sf_session` |
+| `POST` | `/api/session/logout` | Закрытие всех пулов текущей сессии, удаление временных загрузок и очистка cookie `sf_session` |
 | `POST` | `/api/connections/test` | Проверка подключения с учётом `lockCustomHosts` и `ALLOWED_DB_HOSTS` |
 | `POST` | `/api/connections` | Создание подключения в изолированной сессии |
 | `GET` | `/api/connections` | Список подключений только текущей сессии (без паролей) |
@@ -102,26 +130,38 @@
 | `POST` | `/api/ddl/preview` | Сравнение целевого `TableSpec` / набора таблиц с БД и генерация SQL DDL + предупреждений (также `POST /api/connections/{id}/ddl/preview`) |
 | `POST` | `/api/ddl/apply` | Выполнение DDL внутри одной транзакции с откатом при ошибке и возвратом обновлённых метаданных (также `POST /api/connections/{id}/ddl/apply`) |
 | `GET` | `/api/connections/{id}/schemas/{schema}/erd` | Загрузка графа таблиц и внешних ключей схемы для ERD-редактора |
+| `POST` | `/api/connections/{id}/export` | Потоковый экспорт таблицы, схемы или SQL-запроса в `SQL` / `CSV` / `JSON` / `NDJSON` / `XLSX` с timestamp-именем файла |
+| `POST` | `/api/connections/{id}/import/preview` | Загрузка файла (CSV/JSON/XLSX, UTF-8/Windows-1251), предпросмотр первых 20 строк и автоопределение типов |
+| `POST` | `/api/connections/{id}/import/repreview` | Повторный разбор загруженного файла при смене кодировки, разделителя, заголовка или листа XLSX |
+| `POST` | `/api/connections/{id}/import/execute` | Потоковый NDJSON-прогресс пакетной транзакционной вставки (в существующую или новую таблицу) с отчётом об ошибке по номеру строки |
+| `POST` | `/api/connections/{id}/scripts/execute` | Загрузка и пошаговое выполнение `.sql`-скрипта/дампа через парсер батчей (`GO` / `$$`) |
+| `POST` | `/api/connections/{id}/admin/databases{/preview,/drop,/drop/preview}` | Предпросмотр SQL, создание и удаление баз данных (с проверкой подтверждения имени) |
+| `GET / POST` | `/api/connections/{id}/admin/roles{/preview,/drop,/drop/preview}` | Список, предпросмотр SQL, создание (с маскированием пароля в preview) и удаление ролей/логинов |
+| `GET / POST` | `/api/connections/{id}/admin/permissions{/preview}` | Просмотр, предпросмотр SQL и применение `GRANT` / `REVOKE` на схемы и таблицы |
+| `GET / POST` | `/api/connections/{id}/admin/activity` (`/{pid}/cancel`, `/{pid}/terminate`) | Монитор активности (`pg_stat_activity` / `sys.dm_exec_sessions` + `sys.dm_exec_requests`), отмена запроса и завершение сессии |
 | `GET` | `/api/ws` | Аутентифицированный WebSocket-каркас |
 
 ---
 
-## Ключевые файлы Этапов 2–3
+## Ключевые файлы Этапов 2–4
 
-- `crates/db-core/src/`: `error.rs`, `models.rs`, `driver.rs`, `lib.rs`, `sql/{mod,batch_parser,script_gen,crud_gen,explain_parser}.rs`, `ddl/{mod,models,diff,postgres,mssql}.rs`, `drivers/{postgres,mssql}.rs`
-- `crates/server/src/`: `error.rs`, `session.rs`, `lib.rs`, `routes/{mod,connections,metadata,grid,ddl}.rs`
-- `frontend/src/`: `vite-env.d.ts`, `types/api.ts`, `api/client.ts`, `store/useAppStore.ts`, `utils/{monacoSetup,tableSpec}.ts`, `i18n/{ru,en}.json`, `components/{CellRenderer,ExplainPlanViewer,ObjectExplorer,SqlIde,EditableDataGrid,DdlPreviewModal,TableDesigner,DataTransferWizard,WorkspaceShell}.tsx`, `components/erd/{ErdEditor,ErdTableNode,ErdFkEdge,ErdFkModal,erdLayout}.ts(x)`
+- `crates/db-core/src/`: `error.rs`, `models.rs`, `driver.rs`, `lib.rs`, `sql/{mod,batch_parser,script_gen,crud_gen,explain_parser}.rs`, `ddl/{mod,models,diff,postgres,mssql}.rs`, `transfer/{mod,topo,export,import}.rs`, `admin/mod.rs`, `drivers/{postgres,mssql}.rs`
+- `crates/server/src/`: `error.rs`, `session.rs`, `uploads.rs`, `lib.rs`, `routes/{mod,connections,metadata,grid,ddl,transfer,admin}.rs`
+- `frontend/src/`: `vite-env.d.ts`, `types/api.ts`, `api/client.ts`, `store/useAppStore.ts`, `utils/{monacoSetup,tableSpec}.ts`, `i18n/{ru,en}.json`, `components/{CellRenderer,ExplainPlanViewer,ObjectExplorer,SqlIde,EditableDataGrid,DdlPreviewModal,TableDesigner,DataTransferWizard,AdminPanel,WorkspaceShell}.tsx`, `components/erd/{ErdEditor,ErdTableNode,ErdFkEdge,ErdFkModal,erdLayout}.ts(x)`
+- Корень и документация: `BUILD.md`, `Dockerfile`, `docker-compose.yml`, `crates/desktop/tauri.conf.json`
 
 ---
 
-## Результаты проверок (Этап 3 + code-splitting)
+## Финальные результаты проверок (Этап 4 — релизная готовность)
 
 | Команда | Результат |
 | --- | --- |
-| `frontend: npm run build` (`tsc --noEmit && vite build`) | ✅ exit 0, 2378 модулей за 10.73s; входной `index-*.js` снижен с `3,655.98 kB` до `100.29 kB` (gzip `24.74 kB`), отдельные чанки `vendor-react` (`143.58 kB`), `vendor-icons` (`26.22 kB`), `vendor-tanstack` (`96.96 kB`), `vendor-erd` (`254.08 kB` + `15.87 kB` CSS), `vendor-monaco` (`2,870.57 kB` + `101.77 kB` CSS), локальный воркер `editor.worker-*.js` (`317.04 kB`), 0 обращений к внешним CDN |
+| `frontend: npm run build` (`tsc --noEmit && vite build`) | ✅ exit 0, 2379 модулей за 9.69s; ленивые чанки `DataTransferWizard` (`43.42 kB`), `AdminPanel` (`40.13 kB`), `ErdEditor` (`43.02 kB`), `TableDesigner` (`36.79 kB`), `SqlIde` (`27.64 kB`), `EditableDataGrid` (`23.36 kB`), 0 обращений к внешним CDN |
+| `i18n audit` (`ru.json` vs `en.json` + все `.ts`/`.tsx`) | ✅ 481 / 481 ключ, 0 расхождений, 0 отсутствующих ключей |
 | `cargo check --workspace` | ✅ exit 0, 0 предупреждений (`db-core`, `server`, `desktop`) |
-| `cargo test --workspace` | ✅ exit 0 — **53 passed, 0 failed** (`schemaforge-db-core`: 41/41, `schemaforge-server`: 12/12, `schemaforge-desktop`: 0/0, doc-tests: 0/0) |
+| `cargo test --workspace` | ✅ exit 0 — **66 passed, 0 failed** (`schemaforge-db-core`: 52/52, `schemaforge-server`: 14/14, `schemaforge-desktop`: 0/0, doc-tests: 0/0) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | ✅ exit 0, 0 предупреждений |
+| `docker build -t schemaforge:test .` | ✅ exit 0 (multi-stage `node:22-alpine` → `rust:1.90-bookworm` → `debian:bookworm-slim`, release-сборка за 1m 17s) |
 
 ---
 
@@ -132,9 +172,16 @@
 3. **Локальный бандл Monaco Editor (`monaco-editor 0.58`):** импортируются только `editor.api`, `editor.worker?worker` и грамматика `languages/definitions/sql/sql`, что исключает внешние CDN-запросы и не раздувает `rust-embed` лишними языковыми воркерами.
 4. **TanStack Table v8 (`^8.21.2`):** зафиксирована стабильная ветка v8 (`useReactTable` + `getCoreRowModel`) совместно с `@tanstack/react-virtual` v3 для React 18.
 5. **ERD-библиотеки:** `@xyflow/react` v12 (`^12.12.1`), `@dagrejs/dagre` (`^3.1.5`), `html-to-image` (`^1.11.13`).
-6. **Файлы для компиляции `rust-embed` и Tauri:** перед `cargo check`/`cargo build` должен существовать каталог `frontend/dist` (`npm run build` в `frontend/`).
+6. **Импорт/Экспорт:** `rust_xlsxwriter = "0.80"` (с `constant_memory`), `calamine = "0.28"` (с `dates`), `csv = "1.4"`, `encoding_rs = "0.8"` — 100% чистый Rust без системных C-зависимостей.
+7. **Файлы для компиляции `rust-embed` и Tauri:** перед `cargo check`/`cargo build` должен существовать каталог `frontend/dist` (`npm run build` в `frontend/`).
 
 ---
 
-## Следующие этапы (ожидают подтверждения)
-- [ ] Этап 4 — Потоковый экспорт/импорт (CSV/JSON/SQL) и финальная полировка
+## Статус проекта
+- [x] Этап 0 — Архитектура и каркас
+- [x] Этап 1 — Ядро, драйверы, Dual-Mode сборка
+- [x] Этап 2 — Обозреватель объектов, SQL IDE и редактируемый Data Grid
+- [x] Этап 3 — Конструктор таблиц, DDL Diff-движок и ER-диаграммы
+- [x] Этап 4 — Потоковый экспорт/импорт, `.sql`-скрипты, администрирование, полировка и документация сборки
+
+**Все этапы проекта SchemaForge завершены.**

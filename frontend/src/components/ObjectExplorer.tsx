@@ -6,6 +6,7 @@ import {
   Code2,
   Columns3,
   Database,
+  Download,
   Eye,
   FileCode2,
   FolderTree,
@@ -21,8 +22,10 @@ import {
   RefreshCw,
   Search,
   Server,
+  Shield,
   Table2,
   Trash2,
+  Upload,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -71,8 +74,12 @@ export const ObjectExplorer: React.FC = () => {
     openTableInDataGrid,
     openTableDesigner,
     openErdDiagram,
+    openTransfer,
+    openAdmin,
     metadataRefreshToken,
     lastSchemaChange,
+    databasesRefreshToken,
+    databasesRefreshConnId,
     setDatabasesCache,
     setSchemasCache,
     setTablesCache,
@@ -113,6 +120,13 @@ export const ObjectExplorer: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metadataRefreshToken]);
+
+  // Auto-refresh databases list after Create / Drop Database in Admin Panel
+  useEffect(() => {
+    if (!databasesRefreshToken || !databasesRefreshConnId) return;
+    void loadDatabases(databasesRefreshConnId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [databasesRefreshToken]);
 
   // Close context menu on outside click / escape
   useEffect(() => {
@@ -1052,6 +1066,71 @@ export const ObjectExplorer: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  openTransfer({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'script',
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Play className="h-3.5 w-3.5 text-emerald-500" />
+                {t('ctx.runSqlFile')}
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  openAdmin({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'databases',
+                    modal: 'createDb',
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                {t('ctx.createDatabase')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openAdmin({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'databases',
+                    modal: 'dropDb',
+                    targetDb: ctxMenu.database,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {t('ctx.dropDatabase')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openAdmin({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'roles',
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Shield className="h-3.5 w-3.5 text-indigo-500" />
+                {t('ctx.openAdmin')}
+              </button>
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
                   setCtxMenu(null);
                   void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
                 }}
@@ -1096,6 +1175,23 @@ export const ObjectExplorer: React.FC = () => {
                 >
                   <Network className="h-3.5 w-3.5 text-indigo-500" />
                   {t('ctx.openErd')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openTransfer({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      subTab: 'export',
+                      sourceKind: 'schema',
+                      schema: ctxMenu.schema!,
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Download className="h-3.5 w-3.5 text-sky-500" />
+                  {t('ctx.exportSchema')}
                 </button>
                 <button
                   type="button"
@@ -1179,6 +1275,41 @@ export const ObjectExplorer: React.FC = () => {
               >
                 <Network className="h-3.5 w-3.5 text-indigo-500" />
                 {t('ctx.openErd')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openTransfer({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'export',
+                    sourceKind: 'table',
+                    schema: ctxMenu.schema!,
+                    table: ctxMenu.name!,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Download className="h-3.5 w-3.5 text-sky-500" />
+                {t('ctx.exportTable')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openTransfer({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.database,
+                    subTab: 'import',
+                    schema: ctxMenu.schema!,
+                    table: ctxMenu.name!,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Upload className="h-3.5 w-3.5 text-emerald-500" />
+                {t('ctx.importIntoTable')}
               </button>
 
               <div className="my-1 border-t border-slate-200 dark:border-slate-800" />

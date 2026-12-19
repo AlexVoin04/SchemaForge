@@ -10,6 +10,7 @@ import {
   Moon,
   Network,
   Plus,
+  Shield,
   ShieldCheck,
   Sun,
   Table2,
@@ -33,6 +34,9 @@ const ErdEditor = lazy(() =>
 );
 const DataTransferWizard = lazy(() =>
   import('./DataTransferWizard').then((m) => ({ default: m.DataTransferWizard })),
+);
+const AdminPanel = lazy(() =>
+  import('./AdminPanel').then((m) => ({ default: m.AdminPanel })),
 );
 
 export const WorkspaceShell: React.FC = () => {
@@ -60,17 +64,13 @@ export const WorkspaceShell: React.FC = () => {
   const activeConnection =
     connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
 
-  const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode; stage?: string }[] = [
+  const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
     { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-4 w-4" /> },
     { id: 'data', label: t('tab.data'), icon: <Table2 className="h-4 w-4" /> },
     { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" /> },
     { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" /> },
-    {
-      id: 'transfer',
-      label: t('tab.transfer'),
-      icon: <ArrowLeftRight className="h-4 w-4" />,
-      stage: '4',
-    },
+    { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-4 w-4" /> },
+    { id: 'admin', label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> },
   ];
 
   const tabLoadingFallback = (
@@ -182,11 +182,6 @@ export const WorkspaceShell: React.FC = () => {
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
-                  {tab.stage && (
-                    <span className="rounded bg-slate-100 px-1 py-0.5 text-[9px] font-semibold text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                      {tab.stage}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -200,6 +195,7 @@ export const WorkspaceShell: React.FC = () => {
               {activeTab === 'designer' && <TableDesigner />}
               {activeTab === 'erd' && <ErdEditor />}
               {activeTab === 'transfer' && <DataTransferWizard />}
+              {activeTab === 'admin' && <AdminPanel />}
             </Suspense>
           </div>
         </main>

@@ -135,6 +135,27 @@ export interface ErdTarget {
   refreshToken: number;
 }
 
+export interface TransferTarget {
+  connectionId: string;
+  database: string;
+  subTab: 'export' | 'import' | 'script';
+  sourceKind?: 'table' | 'schema' | 'query';
+  schema?: string;
+  table?: string;
+  sql?: string;
+  queryName?: string;
+  refreshToken: number;
+}
+
+export interface AdminTarget {
+  connectionId: string;
+  database?: string;
+  subTab: 'databases' | 'roles' | 'activity';
+  modal?: 'createDb' | 'dropDb';
+  targetDb?: string;
+  refreshToken: number;
+}
+
 export interface SchemaChangeEvent {
   connectionId: string;
   database: string;
@@ -250,6 +271,12 @@ interface AppState {
   lastSchemaChange: SchemaChangeEvent | null;
   erdWorkspaceByConn: Record<string, ErdSavedCanvasState>;
 
+  // Stage 4: Data Transfer & Administration
+  transferTarget: TransferTarget | null;
+  adminTarget: AdminTarget | null;
+  databasesRefreshToken: number;
+  databasesRefreshConnId: string | null;
+
   // Stage 2: Metadata cache (shared between Object Explorer & Monaco Autocomplete)
   metadata: Record<string, ConnectionMetadataCache>;
 
@@ -311,6 +338,11 @@ interface AppState {
   }) => void;
   setErdWorkspaceState: (connId: string, state: ErdSavedCanvasState) => void;
 
+  // Stage 4: Data Transfer & Administration actions
+  openTransfer: (target: Omit<TransferTarget, 'refreshToken'>) => void;
+  openAdmin: (target: Omit<AdminTarget, 'refreshToken'>) => void;
+  notifyDatabasesChanged: (connId: string) => void;
+
   // Metadata cache actions
   setDatabasesCache: (connId: string, databases: DatabaseInfo[]) => void;
   setSchemasCache: (connId: string, database: string, schemas: SchemaInfo[]) => void;
@@ -366,6 +398,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   metadataRefreshToken: 0,
   lastSchemaChange: null,
   erdWorkspaceByConn: {},
+  transferTarget: null,
+  adminTarget: null,
+  databasesRefreshToken: 0,
+  databasesRefreshConnId: null,
   metadata: {},
 
   bootstrap: async () => {
@@ -516,6 +552,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.designerTarget?.connectionId === id ? null : state.designerTarget;
       const nextErdTarget =
         state.erdTarget?.connectionId === id ? null : state.erdTarget;
+      const nextTransferTarget =
+        state.transferTarget?.connectionId === id ? null : state.transferTarget;
+      const nextAdminTarget =
+        state.adminTarget?.connectionId === id ? null : state.adminTarget;
       const nextErdWorkspaces = { ...state.erdWorkspaceByConn };
       delete nextErdWorkspaces[id];
       return {
@@ -531,6 +571,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         dataGridTarget: nextGridTarget,
         designerTarget: nextDesignerTarget,
         erdTarget: nextErdTarget,
+        transferTarget: nextTransferTarget,
+        adminTarget: nextAdminTarget,
         erdWorkspaceByConn: nextErdWorkspaces,
       };
     });
@@ -569,6 +611,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         dataGridTarget: null,
         designerTarget: null,
         erdTarget: null,
+        transferTarget: null,
+        adminTarget: null,
+        databasesRefreshToken: 0,
+        databasesRefreshConnId: null,
         metadataRefreshToken: 0,
         lastSchemaChange: null,
         erdWorkspaceByConn: {},
@@ -685,6 +731,35 @@ export const useAppStore = create<AppState>((set, get) => ({
         ...state.erdWorkspaceByConn,
         [connId]: workspace,
       },
+    }));
+  },
+
+  openTransfer: (target) => {
+    set({
+      transferTarget: {
+        ...target,
+        refreshToken: Date.now(),
+      },
+      activeConnectionId: target.connectionId,
+      activeTab: 'transfer',
+    });
+  },
+
+  openAdmin: (target) => {
+    set({
+      adminTarget: {
+        ...target,
+        refreshToken: Date.now(),
+      },
+      activeConnectionId: target.connectionId,
+      activeTab: 'admin',
+    });
+  },
+
+  notifyDatabasesChanged: (connId) => {
+    set((state) => ({
+      databasesRefreshToken: state.databasesRefreshToken + 1,
+      databasesRefreshConnId: connId,
     }));
   },
 

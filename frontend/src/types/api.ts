@@ -6,7 +6,7 @@ export type MssqlAuthMode = 'sqlLogin' | 'windowsIntegrated' | 'windowsCredentia
 
 export type RuntimeMode = 'web' | 'desktop';
 
-export type WorkspaceTab = 'sql' | 'data' | 'designer' | 'erd' | 'transfer';
+export type WorkspaceTab = 'sql' | 'data' | 'designer' | 'erd' | 'transfer' | 'admin';
 
 export interface PresetServer {
   id: string;
@@ -481,4 +481,224 @@ export interface DdlApplyResult {
 export interface ErdSchemaResponse {
   schema: string;
   tables: TableDefinition[];
+}
+
+// --- Stage 4: Streaming Export, Import Wizard & .sql Script Runner ---
+
+export type ExportFormat = 'sql' | 'csv' | 'json' | 'xlsx';
+export type SqlExportMode = 'ddlOnly' | 'dataOnly' | 'ddlAndData';
+export type JsonExportMode = 'array' | 'ndjson';
+
+export type ExportSource =
+  | { kind: 'table'; schema: string; table: string }
+  | { kind: 'schema'; schema: string; tables?: string[] }
+  | { kind: 'query'; sql: string; name?: string };
+
+export interface ExportRequest {
+  database?: string;
+  source: ExportSource;
+  format: ExportFormat;
+  sqlMode?: SqlExportMode;
+  csvDelimiter?: string;
+  csvIncludeHeaders?: boolean;
+  csvUtf8Bom?: boolean;
+  jsonMode?: JsonExportMode;
+}
+
+export type ImportFormat = 'csv' | 'json' | 'xlsx';
+export type TextEncoding = 'auto' | 'utf-8' | 'windows-1251';
+
+export interface ImportParseOptions {
+  format: ImportFormat;
+  encoding: TextEncoding;
+  delimiter?: string;
+  hasHeader: boolean;
+  sheetName?: string;
+}
+
+export interface InferredColumn {
+  index: number;
+  name: string;
+  inferredTypePg: string;
+  inferredTypeMssql: string;
+  isNullable: boolean;
+  sampleValues: string[];
+}
+
+export interface ImportPreviewResult {
+  uploadId: string;
+  fileName: string;
+  fileSize: number;
+  format: ImportFormat;
+  detectedEncoding: string;
+  detectedDelimiter?: string;
+  hasHeader: boolean;
+  sheetNames: string[];
+  selectedSheet?: string;
+  columns: InferredColumn[];
+  previewRows: (string | null)[][];
+  totalRows: number;
+}
+
+export type ImportMode = 'existing' | 'new';
+
+export interface ImportColumnMapping {
+  sourceIndex: number;
+  targetColumn: string;
+}
+
+export interface NewTableColumnDef {
+  sourceIndex: number;
+  name: string;
+  dataType: string;
+  isNullable: boolean;
+  isPrimaryKey: boolean;
+}
+
+export interface ExecuteImportRequest {
+  uploadId: string;
+  database?: string;
+  mode: ImportMode;
+  schema: string;
+  table: string;
+  parseOptions: ImportParseOptions;
+  mapping: ImportColumnMapping[];
+  newColumns: NewTableColumnDef[];
+}
+
+export type ImportStreamEvent =
+  | { type: 'started'; totalRows: number; tableCreated: boolean }
+  | {
+      type: 'progress';
+      processedRows: number;
+      insertedRows: number;
+      totalRows: number;
+      percent: number;
+    }
+  | { type: 'completed'; insertedRows: number; executionTimeMs: number; tableCreated: boolean }
+  | { type: 'error'; rowNumber: number; column?: string; message: string; rolledBack: boolean };
+
+export type ScriptStreamEvent =
+  | { type: 'started'; fileName: string; detectedEncoding: string; totalBatches: number }
+  | {
+      type: 'batchStart';
+      batchIndex: number;
+      totalBatches: number;
+      startLine: number;
+      preview: string;
+    }
+  | {
+      type: 'batchDone';
+      batchIndex: number;
+      startLine: number;
+      rowsAffected: number;
+      resultRows: number;
+      executionTimeMs: number;
+    }
+  | {
+      type: 'batchError';
+      batchIndex: number;
+      startLine: number;
+      line?: number;
+      column?: number;
+      code?: string;
+      message: string;
+    }
+  | {
+      type: 'completed';
+      totalBatches: number;
+      succeededBatches: number;
+      failedBatches: number;
+      totalRowsAffected: number;
+      executionTimeMs: number;
+    };
+
+// --- Stage 4: Administration ---
+
+export interface CreateDatabaseRequest {
+  name: string;
+  encoding?: string;
+  collation?: string;
+  owner?: string;
+}
+
+export interface DropDatabaseRequest {
+  name: string;
+  confirmName: string;
+  forceDisconnect: boolean;
+}
+
+export interface RoleInfo {
+  name: string;
+  isLogin: boolean;
+  isSuperuser: boolean;
+  canCreateDb: boolean;
+  canCreateRole: boolean;
+  isDisabled: boolean;
+  roleType: string;
+  memberOf: string[];
+  defaultDatabase?: string;
+}
+
+export interface CreateRoleRequest {
+  name: string;
+  password?: string;
+  canLogin: boolean;
+  isSuperuser: boolean;
+  canCreateDb: boolean;
+  canCreateRole: boolean;
+  database?: string;
+}
+
+export interface DropRoleRequest {
+  name: string;
+  database?: string;
+  isLogin: boolean;
+}
+
+export type PermissionAction = 'grant' | 'revoke';
+export type PermissionTargetKind = 'schema' | 'table';
+
+export interface PermissionRequest {
+  database?: string;
+  action: PermissionAction;
+  targetKind: PermissionTargetKind;
+  schema: string;
+  table?: string;
+  grantee: string;
+  privileges: string[];
+  withGrantOption: boolean;
+}
+
+export interface PermissionEntry {
+  grantee: string;
+  objectType: string;
+  schema: string;
+  objectName?: string;
+  privilege: string;
+  isGrantable: boolean;
+}
+
+export interface ActivitySession {
+  pid: number;
+  username: string;
+  database: string;
+  applicationName: string;
+  clientAddr: string;
+  state: string;
+  waitEvent?: string;
+  queryStart?: string;
+  durationMs?: number;
+  query: string;
+  isCurrent: boolean;
+}
+
+export interface SqlPreviewResponse {
+  sql: string;
+  statements: string[];
+}
+
+export interface AdminActionResponse {
+  ok: boolean;
+  sql: string;
 }

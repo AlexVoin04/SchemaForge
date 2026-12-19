@@ -1,25 +1,41 @@
 import type {
+  ActivitySession,
+  AdminActionResponse,
   ApiErrorDetails,
   ApiErrorPayload,
   ConnectionRequest,
   ConnectionSummary,
   CreateConnectionResponse,
+  CreateDatabaseRequest,
+  CreateRoleRequest,
   DatabaseInfo,
   DdlApplyResult,
   DdlChangeRequest,
   DdlPreviewResult,
+  DropDatabaseRequest,
+  DropRoleRequest,
   ErdSchemaResponse,
+  ExecuteImportRequest,
   ExplainResult,
+  ExportRequest,
   HealthResponse,
+  ImportFormat,
+  ImportPreviewResult,
+  ImportStreamEvent,
   ObjectKind,
+  PermissionEntry,
+  PermissionRequest,
   PresetsResponse,
   QueryResult,
+  RoleInfo,
   RoutineInfo,
   RuntimeMode,
   SchemaInfo,
   ScriptKind,
+  ScriptStreamEvent,
   ServerInfo,
   SessionInfo,
+  SqlPreviewResponse,
   TableDataQueryPayload,
   TableDataResponse,
   TableDefinition,
@@ -27,6 +43,7 @@ import type {
   TableMutationPayload,
   TableMutationPreview,
   TableMutationResult,
+  TextEncoding,
   ViewInfo,
 } from '../types/api';
 
@@ -100,9 +117,9 @@ function dbQuery(database?: string): string {
   return database ? `?database=${encodeURIComponent(database)}` : '';
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function rawFetch(path: string, init: RequestInit = {}, skipJsonContentType = false): Promise<Response> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) {
+  if (init.body && !skipJsonContentType && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (desktopToken) {
@@ -143,7 +160,70 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(response.status, 'HTTP_ERROR', `HTTP ${response.status}`);
   }
 
+  return response;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await rawFetch(path, init, false);
   return (await response.json()) as T;
+}
+
+function parseFilenameFromDisposition(disposition: string | null, fallback: string): string {
+  if (!disposition) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1]);
+    } catch {
+      return utf8Match[1];
+    }
+  }
+  const plainMatch = /filename="?([^";]+)"?/i.exec(disposition);
+  if (plainMatch?.[1]) {
+    return plainMatch[1];
+  }
+  return fallback;
+}
+
+async function requestNdjsonStream<E>(
+  path: string,
+  init: RequestInit,
+  skipJsonContentType: boolean,
+  onEvent: (evt: E) => void,
+): Promise<void> {
+  const response = await rawFetch(path, init, skipJsonContentType);
+  if (!response.body) {
+    const text = await response.text();
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim();
+      if (trimmed) onEvent(JSON.parse(trimmed) as E);
+    }
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let newlineIdx = buffer.indexOf('\n');
+    while (newlineIdx !== -1) {
+      const line = buffer.slice(0, newlineIdx).trim();
+      buffer = buffer.slice(newlineIdx + 1);
+      if (line) {
+        onEvent(JSON.parse(line) as E);
+      }
+      newlineIdx = buffer.indexOf('\n');
+    }
+  }
+
+  const tail = (buffer + decoder.decode()).trim();
+  if (tail) {
+    onEvent(JSON.parse(tail) as E);
+  }
 }
 
 export const apiClient = {
@@ -307,5 +387,212 @@ export const apiClient = {
   fetchSchemaErd: (id: string, schema: string, database?: string) =>
     request<ErdSchemaResponse>(
       `/api/connections/${encodeURIComponent(id)}/schemas/${encodeURIComponent(schema)}/erd${dbQuery(database)}`,
+    ),
+
+  // --- Stage 4: Streaming Export, Import Wizard & .sql Script Runner ---
+  exportData: async (
+    id: string,
+    payload: ExportRequest,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const response = await rawFetch(
+      `/api/connections/${encodeURIComponent(id)}/export`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      false,
+    );
+    const ext =
+      payload.format === 'json' && payload.jsonMode === 'ndjson' ? 'ndjson' : payload.format;
+    const filename = parseFilenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      `export.${ext}`,
+    );
+    const blob = await response.blob();
+    return { blob, filename };
+  },
+
+  importPreview: async (
+    id: string,
+    file: File,
+    opts: {
+      format?: ImportFormat;
+      encoding?: TextEncoding;
+      delimiter?: string;
+      hasHeader?: boolean;
+      sheetName?: string;
+    } = {},
+  ): Promise<ImportPreviewResult> => {
+    const form = new FormData();
+    form.append('file', file);
+    if (opts.format) form.append('format', opts.format);
+    if (opts.encoding) form.append('encoding', opts.encoding);
+    if (opts.delimiter) form.append('delimiter', opts.delimiter);
+    if (opts.hasHeader !== undefined) form.append('hasHeader', String(opts.hasHeader));
+    if (opts.sheetName) form.append('sheetName', opts.sheetName);
+
+    const response = await rawFetch(
+      `/api/connections/${encodeURIComponent(id)}/import/preview`,
+      {
+        method: 'POST',
+        body: form,
+      },
+      true,
+    );
+    return (await response.json()) as ImportPreviewResult;
+  },
+
+  importRepreview: (
+    id: string,
+    payload: {
+      uploadId: string;
+      format?: ImportFormat;
+      encoding?: TextEncoding;
+      delimiter?: string;
+      hasHeader?: boolean;
+      sheetName?: string;
+    },
+  ) =>
+    request<ImportPreviewResult>(
+      `/api/connections/${encodeURIComponent(id)}/import/repreview`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  importExecute: (
+    id: string,
+    payload: ExecuteImportRequest,
+    onEvent: (evt: ImportStreamEvent) => void,
+  ) =>
+    requestNdjsonStream<ImportStreamEvent>(
+      `/api/connections/${encodeURIComponent(id)}/import/execute`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      false,
+      onEvent,
+    ),
+
+  executeSqlScript: (
+    id: string,
+    file: File,
+    opts: { database?: string; encoding?: TextEncoding; stopOnError?: boolean },
+    onEvent: (evt: ScriptStreamEvent) => void,
+  ) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (opts.database) form.append('database', opts.database);
+    if (opts.encoding) form.append('encoding', opts.encoding);
+    if (opts.stopOnError !== undefined) form.append('stopOnError', String(opts.stopOnError));
+
+    return requestNdjsonStream<ScriptStreamEvent>(
+      `/api/connections/${encodeURIComponent(id)}/scripts/execute`,
+      {
+        method: 'POST',
+        body: form,
+      },
+      true,
+      onEvent,
+    );
+  },
+
+  // --- Stage 4: Administration ---
+  previewCreateDatabase: (id: string, payload: CreateDatabaseRequest) =>
+    request<SqlPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/databases/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  createDatabase: (id: string, payload: CreateDatabaseRequest) =>
+    request<AdminActionResponse>(`/api/connections/${encodeURIComponent(id)}/admin/databases`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  previewDropDatabase: (id: string, payload: DropDatabaseRequest) =>
+    request<SqlPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/databases/drop/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  dropDatabase: (id: string, payload: DropDatabaseRequest) =>
+    request<AdminActionResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/databases/drop`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  listRoles: (id: string, database?: string) =>
+    request<{ roles: RoleInfo[] }>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles${dbQuery(database)}`,
+    ),
+
+  previewCreateRole: (id: string, payload: CreateRoleRequest) =>
+    request<SqlPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  createRole: (id: string, payload: CreateRoleRequest) =>
+    request<AdminActionResponse>(`/api/connections/${encodeURIComponent(id)}/admin/roles`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  previewDropRole: (id: string, payload: DropRoleRequest) =>
+    request<SqlPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/drop/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  dropRole: (id: string, payload: DropRoleRequest) =>
+    request<AdminActionResponse>(`/api/connections/${encodeURIComponent(id)}/admin/roles/drop`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listPermissions: (
+    id: string,
+    opts?: { database?: string; schema?: string; table?: string },
+  ) => {
+    const params = new URLSearchParams();
+    if (opts?.database) params.set('database', opts.database);
+    if (opts?.schema) params.set('schema', opts.schema);
+    if (opts?.table) params.set('table', opts.table);
+    const qs = params.toString();
+    return request<{ permissions: PermissionEntry[] }>(
+      `/api/connections/${encodeURIComponent(id)}/admin/permissions${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  previewPermission: (id: string, payload: PermissionRequest) =>
+    request<SqlPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/permissions/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  applyPermission: (id: string, payload: PermissionRequest) =>
+    request<AdminActionResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/permissions`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  listActivity: (id: string) =>
+    request<{ sessions: ActivitySession[] }>(
+      `/api/connections/${encodeURIComponent(id)}/admin/activity`,
+    ),
+
+  cancelBackendSession: (id: string, pid: number) =>
+    request<{ ok: boolean; pid: number }>(
+      `/api/connections/${encodeURIComponent(id)}/admin/activity/${pid}/cancel`,
+      { method: 'POST' },
+    ),
+
+  terminateBackendSession: (id: string, pid: number) =>
+    request<{ ok: boolean; pid: number }>(
+      `/api/connections/${encodeURIComponent(id)}/admin/activity/${pid}/terminate`,
+      { method: 'POST' },
     ),
 };

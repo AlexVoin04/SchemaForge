@@ -1,12 +1,14 @@
+pub mod admin;
 pub mod connections;
 pub mod ddl;
 pub mod grid;
 pub mod metadata;
 pub mod presets;
 pub mod session;
+pub mod transfer;
 pub mod ws;
 
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::middleware;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -100,6 +102,68 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route(
             "/connections/{id}/schemas/{schema}/erd",
             get(ddl::get_schema_erd),
+        )
+        // Stage 4: Streaming Export, Import Wizard & .sql Script Runner
+        .route("/connections/{id}/export", post(transfer::export_data))
+        .route(
+            "/connections/{id}/import/preview",
+            post(transfer::import_preview).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
+        .route(
+            "/connections/{id}/import/repreview",
+            post(transfer::import_repreview),
+        )
+        .route(
+            "/connections/{id}/import/execute",
+            post(transfer::import_execute),
+        )
+        .route(
+            "/connections/{id}/scripts/execute",
+            post(transfer::execute_sql_script).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
+        // Stage 4: Administration (Databases, Roles, Permissions, Activity Monitor)
+        .route(
+            "/connections/{id}/admin/databases/preview",
+            post(admin::preview_create_database),
+        )
+        .route(
+            "/connections/{id}/admin/databases",
+            post(admin::create_database),
+        )
+        .route(
+            "/connections/{id}/admin/databases/drop/preview",
+            post(admin::preview_drop_database),
+        )
+        .route(
+            "/connections/{id}/admin/databases/drop",
+            post(admin::drop_database),
+        )
+        .route("/connections/{id}/admin/roles", get(admin::list_roles).post(admin::create_role))
+        .route(
+            "/connections/{id}/admin/roles/preview",
+            post(admin::preview_create_role),
+        )
+        .route(
+            "/connections/{id}/admin/roles/drop/preview",
+            post(admin::preview_drop_role),
+        )
+        .route("/connections/{id}/admin/roles/drop", post(admin::drop_role))
+        .route(
+            "/connections/{id}/admin/permissions",
+            get(admin::list_permissions).post(admin::apply_permission),
+        )
+        .route(
+            "/connections/{id}/admin/permissions/preview",
+            post(admin::preview_permission),
+        )
+        .route("/connections/{id}/admin/activity", get(admin::list_activity))
+        .route(
+            "/connections/{id}/admin/activity/{pid}/cancel",
+            post(admin::cancel_backend),
+        )
+        .route(
+            "/connections/{id}/admin/activity/{pid}/terminate",
+            post(admin::terminate_backend),
         )
         .route("/ws", get(ws::ws_handler))
         .route_layer(middleware::from_fn_with_state(

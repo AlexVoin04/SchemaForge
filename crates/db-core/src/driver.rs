@@ -1,11 +1,49 @@
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 
+use crate::admin::{
+    ActivitySession, CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest,
+    DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+};
 use crate::error::DbError;
 use crate::models::{
-    DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, QueryOptions, QueryResult, RoutineInfo,
-    SchemaInfo, ServerInfo, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
-    TableMutationPreview, TableMutationRequest, TableMutationResult, ViewInfo,
+    CellValue, ColumnInfo, ColumnMeta, DatabaseInfo, DbEngine, ExplainOptions, ExplainResult,
+    QueryOptions, QueryResult, RoutineInfo, SchemaInfo, ServerInfo, TableDataRequest,
+    TableDataResponse, TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest,
+    TableMutationResult, ViewInfo,
 };
+
+#[derive(Debug, Clone)]
+pub enum RowStreamEvent {
+    Columns(Vec<ColumnMeta>),
+    Rows(Vec<Vec<CellValue>>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInsertProgress {
+    pub processed_rows: usize,
+    pub inserted_rows: usize,
+    pub total_rows: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInsertError {
+    pub row_number: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    pub message: String,
+    pub rolled_back: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkInsertOutcome {
+    pub inserted_rows: usize,
+    pub execution_time_ms: u64,
+}
 
 #[async_trait]
 pub trait DatabaseDriver: Send + Sync {
@@ -134,6 +172,118 @@ pub trait DatabaseDriver: Send + Sync {
     ) -> Result<u64, DbError> {
         Err(DbError::Unsupported(format!(
             "execute_ddl_transaction is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    // --- Stage 4: Streaming Export & Transactional Bulk Import ---
+
+    /// Streams rows incrementally from `sql` into `tx` in bounded chunks without
+    /// buffering the entire result set in memory.
+    async fn stream_query_rows(
+        &self,
+        _sql: &str,
+        _database: Option<&str>,
+        _tx: mpsc::Sender<Result<RowStreamEvent, DbError>>,
+    ) -> Result<(), DbError> {
+        Err(DbError::Unsupported(format!(
+            "stream_query_rows is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    /// Executes optional `pre_create_statements` and inserts `rows` in batches inside a single
+    /// transaction. On row error, rolls back the entire transaction and reports exact 1-based row number.
+    #[allow(clippy::too_many_arguments)]
+    async fn bulk_insert_rows(
+        &self,
+        _database: Option<&str>,
+        _schema: &str,
+        _table: &str,
+        _columns: &[ColumnInfo],
+        _rows: &[Vec<CellValue>],
+        _pre_create_statements: &[String],
+        _progress_tx: Option<mpsc::Sender<BulkInsertProgress>>,
+    ) -> Result<Result<BulkInsertOutcome, BulkInsertError>, DbError> {
+        Err(DbError::Unsupported(format!(
+            "bulk_insert_rows is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    // --- Stage 4: Administration (Databases, Roles/Permissions, Activity Monitor) ---
+
+    async fn create_database(&self, _req: &CreateDatabaseRequest) -> Result<String, DbError> {
+        Err(DbError::Unsupported(format!(
+            "create_database is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn drop_database(&self, _req: &DropDatabaseRequest) -> Result<String, DbError> {
+        Err(DbError::Unsupported(format!(
+            "drop_database is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn list_roles(&self, _database: Option<&str>) -> Result<Vec<RoleInfo>, DbError> {
+        Err(DbError::Unsupported(format!(
+            "list_roles is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn create_role(&self, _req: &CreateRoleRequest) -> Result<String, DbError> {
+        Err(DbError::Unsupported(format!(
+            "create_role is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn drop_role(&self, _req: &DropRoleRequest) -> Result<String, DbError> {
+        Err(DbError::Unsupported(format!(
+            "drop_role is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn list_permissions(
+        &self,
+        _database: Option<&str>,
+        _schema: Option<&str>,
+        _table: Option<&str>,
+    ) -> Result<Vec<PermissionEntry>, DbError> {
+        Err(DbError::Unsupported(format!(
+            "list_permissions is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn apply_permission(&self, _req: &PermissionRequest) -> Result<String, DbError> {
+        Err(DbError::Unsupported(format!(
+            "apply_permission is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn list_activity(&self) -> Result<Vec<ActivitySession>, DbError> {
+        Err(DbError::Unsupported(format!(
+            "list_activity is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn cancel_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
+        Err(DbError::Unsupported(format!(
+            "cancel_backend_session is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    async fn terminate_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
+        Err(DbError::Unsupported(format!(
+            "terminate_backend_session is not implemented for {}",
             self.engine()
         )))
     }

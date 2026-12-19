@@ -23,7 +23,14 @@ use tokio_postgres::{CancelToken, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use uuid::Uuid;
 
-use crate::driver::DatabaseDriver;
+use crate::admin::{
+    build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
+    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
+    DropDatabaseRequest, DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+};
+use crate::driver::{
+    BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
+};
 use crate::error::DbError;
 use crate::models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
@@ -32,6 +39,8 @@ use crate::models::{
     TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
     TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
+use crate::security::{quote_identifier, quote_qualified_name};
+use crate::sql::crud_gen::param_placeholder_with_cast;
 use crate::sql::{
     build_mutations, build_select_page_query, offset_to_line_col, parse_pg_explain_json,
     split_batches, MutationKind, ParsedBatch, SqlParam,
@@ -1444,4 +1453,488 @@ impl DatabaseDriver for PostgresDriver {
         tx.commit().await.map_err(map_pg_error)?;
         Ok(statements.len() as u64)
     }
+
+    // --- Stage 4: Streaming Export & Transactional Bulk Import ---
+
+    async fn stream_query_rows(
+        &self,
+        sql: &str,
+        database: Option<&str>,
+        tx: tokio::sync::mpsc::Sender<Result<RowStreamEvent, DbError>>,
+    ) -> Result<(), DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+
+        let stmt = client.prepare(sql).await.map_err(map_pg_error)?;
+        let cols: Vec<ColumnMeta> = stmt
+            .columns()
+            .iter()
+            .map(|c| ColumnMeta {
+                name: c.name().to_string(),
+                data_type: c.type_().name().to_string(),
+            })
+            .collect();
+
+        if tx.send(Ok(RowStreamEvent::Columns(cols))).await.is_err() {
+            return Ok(());
+        }
+
+        let stream = client
+            .query_raw(&stmt, std::iter::empty::<&(dyn ToSql + Sync)>())
+            .await
+            .map_err(map_pg_error)?;
+        pin_mut!(stream);
+
+        const CHUNK_SIZE: usize = 256;
+        let mut chunk: Vec<Vec<CellValue>> = Vec::with_capacity(CHUNK_SIZE);
+
+        loop {
+            match stream.try_next().await {
+                Ok(Some(row)) => {
+                    let mut cells = Vec::with_capacity(row.len());
+                    for idx in 0..row.len() {
+                        cells.push(decode_pg_cell(&row, idx));
+                    }
+                    chunk.push(cells);
+                    if chunk.len() >= CHUNK_SIZE {
+                        let out = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK_SIZE));
+                        if tx.send(Ok(RowStreamEvent::Rows(out))).await.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let mapped = map_pg_error(e);
+                    let _ = tx.send(Err(mapped)).await;
+                    return Ok(());
+                }
+            }
+        }
+
+        if !chunk.is_empty() {
+            let _ = tx.send(Ok(RowStreamEvent::Rows(chunk))).await;
+        }
+
+        Ok(())
+    }
+
+    async fn bulk_insert_rows(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+        table: &str,
+        columns: &[ColumnInfo],
+        rows: &[Vec<CellValue>],
+        pre_create_statements: &[String],
+        progress_tx: Option<tokio::sync::mpsc::Sender<BulkInsertProgress>>,
+    ) -> Result<Result<BulkInsertOutcome, BulkInsertError>, DbError> {
+        let start = Instant::now();
+        let qualified = quote_qualified_name(DbEngine::Postgres, &[schema, table])?;
+        let col_list = columns
+            .iter()
+            .map(|c| quote_identifier(DbEngine::Postgres, &c.name))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(", ");
+
+        let pool = self.pool_for_db(database).await?;
+        let mut client = pool.get().await.map_err(map_pool_error)?;
+        let tx = client.transaction().await.map_err(map_pg_error)?;
+
+        for ddl in pre_create_statements {
+            let trimmed = ddl.trim();
+            if !trimmed.is_empty() {
+                tx.batch_execute(trimmed).await.map_err(map_pg_error)?;
+            }
+        }
+
+        let total_rows = rows.len();
+        let col_count = columns.len().max(1);
+        let batch_size = (20_000 / col_count).clamp(1, 250);
+
+        let mut inserted_rows = 0usize;
+        let mut offset = 0usize;
+
+        while offset < total_rows {
+            let end = (offset + batch_size).min(total_rows);
+            let slice = &rows[offset..end];
+
+            tx.batch_execute("SAVEPOINT sf_import_batch")
+                .await
+                .map_err(map_pg_error)?;
+
+            let batch_res = execute_pg_multi_insert(&tx, &qualified, &col_list, columns, slice).await;
+            match batch_res {
+                Ok(n) => {
+                    tx.batch_execute("RELEASE SAVEPOINT sf_import_batch")
+                        .await
+                        .map_err(map_pg_error)?;
+                    inserted_rows += n;
+                    offset = end;
+                    if let Some(ptx) = &progress_tx {
+                        let _ = ptx
+                            .send(BulkInsertProgress {
+                                processed_rows: offset,
+                                inserted_rows,
+                                total_rows,
+                            })
+                            .await;
+                    }
+                }
+                Err(_) => {
+                    // Roll back the failed batch savepoint and probe row-by-row to identify exact row number & reason.
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT sf_import_batch")
+                        .await
+                        .map_err(map_pg_error)?;
+
+                    let mut failing = BulkInsertError {
+                        row_number: offset + 1,
+                        column: None,
+                        message: "Batch insert failed".to_string(),
+                        rolled_back: true,
+                    };
+
+                    for (rel_idx, row) in slice.iter().enumerate() {
+                        match execute_pg_multi_insert(
+                            &tx,
+                            &qualified,
+                            &col_list,
+                            columns,
+                            std::slice::from_ref(row),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(err) => {
+                                failing = BulkInsertError {
+                                    row_number: offset + rel_idx + 1,
+                                    column: None,
+                                    message: err.to_string(),
+                                    rolled_back: true,
+                                };
+                                break;
+                            }
+                        }
+                    }
+
+                    let _ = tx.rollback().await;
+                    return Ok(Err(failing));
+                }
+            }
+        }
+
+        tx.commit().await.map_err(map_pg_error)?;
+        Ok(Ok(BulkInsertOutcome {
+            inserted_rows,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+        }))
+    }
+
+    // --- Stage 4: Administration ---
+
+    async fn create_database(&self, req: &CreateDatabaseRequest) -> Result<String, DbError> {
+        let stmts = build_create_database_sql(DbEngine::Postgres, req)?;
+        // CREATE DATABASE cannot run inside a transaction; run on default/maintenance pool
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in &stmts {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(stmts.join("\n"))
+    }
+
+    async fn drop_database(&self, req: &DropDatabaseRequest) -> Result<String, DbError> {
+        let stmts = build_drop_database_sql(DbEngine::Postgres, req)?;
+        let target = req.name.trim();
+
+        // Close and remove any cached pool pointing to the database being dropped
+        if let Some(old_pool) = self.pools.write().await.remove(target) {
+            old_pool.close();
+        }
+
+        // Run DROP DATABASE on maintenance database (if target == default_database, try "postgres")
+        let admin_db = if target.eq_ignore_ascii_case(&self.default_database) {
+            "postgres"
+        } else {
+            &self.default_database
+        };
+        let pool = self.pool_for_db(Some(admin_db)).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in &stmts {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(stmts.join("\n"))
+    }
+
+    async fn list_roles(&self, _database: Option<&str>) -> Result<Vec<RoleInfo>, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT r.rolname,
+                        r.rolcanlogin,
+                        r.rolsuper,
+                        r.rolcreatedb,
+                        r.rolcreaterole,
+                        COALESCE(
+                            (SELECT array_agg(m.rolname ORDER BY m.rolname)
+                             FROM pg_auth_members am
+                             JOIN pg_roles m ON m.oid = am.roleid
+                             WHERE am.member = r.oid),
+                            ARRAY[]::text[]
+                        ) AS member_of
+                 FROM pg_roles r
+                 WHERE r.rolname NOT LIKE 'pg_%'
+                 ORDER BY r.rolcanlogin DESC, r.rolname ASC",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let can_login: bool = r.get(1);
+                RoleInfo {
+                    name: r.get(0),
+                    is_login: can_login,
+                    is_superuser: r.get(2),
+                    can_create_db: r.get(3),
+                    can_create_role: r.get(4),
+                    is_disabled: false,
+                    role_type: if can_login {
+                        "LOGIN ROLE".to_string()
+                    } else {
+                        "GROUP ROLE".to_string()
+                    },
+                    member_of: r.get::<_, Vec<String>>(5),
+                    default_database: None,
+                }
+            })
+            .collect())
+    }
+
+    async fn create_role(&self, req: &CreateRoleRequest) -> Result<String, DbError> {
+        let stmts = build_create_role_sql(DbEngine::Postgres, req, false)?;
+        let preview_stmts = build_create_role_sql(DbEngine::Postgres, req, true)?;
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in &stmts {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(preview_stmts.join("\n"))
+    }
+
+    async fn drop_role(&self, req: &DropRoleRequest) -> Result<String, DbError> {
+        let stmts = build_drop_role_sql(DbEngine::Postgres, req)?;
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in &stmts {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(stmts.join("\n"))
+    }
+
+    async fn list_permissions(
+        &self,
+        database: Option<&str>,
+        schema: Option<&str>,
+        table: Option<&str>,
+    ) -> Result<Vec<PermissionEntry>, DbError> {
+        let pool = self.pool_for_db(database).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+
+        let mut entries = Vec::new();
+
+        // Table-level privileges from information_schema
+        let table_rows = client
+            .query(
+                "SELECT grantee::text,
+                        table_schema::text,
+                        table_name::text,
+                        privilege_type::text,
+                        (is_grantable = 'YES') AS is_grantable
+                 FROM information_schema.role_table_grants
+                 WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+                   AND ($1::text IS NULL OR table_schema = $1)
+                   AND ($2::text IS NULL OR table_name = $2)
+                 ORDER BY table_schema, table_name, grantee, privilege_type
+                 LIMIT 500",
+                &[&schema, &table],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        for r in table_rows {
+            entries.push(PermissionEntry {
+                grantee: r.get(0),
+                object_type: "TABLE".to_string(),
+                schema: r.get(1),
+                object_name: Some(r.get(2)),
+                privilege: r.get(3),
+                is_grantable: r.get(4),
+            });
+        }
+
+        // Schema-level privileges when no specific table filter is applied
+        if table.is_none() {
+            let schema_rows = client
+                .query(
+                    "SELECT COALESCE(r.rolname, 'PUBLIC') AS grantee,
+                            n.nspname::text AS schema_name,
+                            acl.privilege_type::text,
+                            acl.is_grantable
+                     FROM pg_namespace n
+                     CROSS JOIN LATERAL aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) AS acl
+                     LEFT JOIN pg_roles r ON r.oid = acl.grantee
+                     WHERE n.nspname NOT LIKE 'pg_%'
+                       AND n.nspname <> 'information_schema'
+                       AND ($1::text IS NULL OR n.nspname = $1)
+                     ORDER BY n.nspname, grantee, acl.privilege_type
+                     LIMIT 300",
+                    &[&schema],
+                )
+                .await
+                .map_err(map_pg_error)?;
+
+            for r in schema_rows {
+                entries.push(PermissionEntry {
+                    grantee: r.get(0),
+                    object_type: "SCHEMA".to_string(),
+                    schema: r.get(1),
+                    object_name: None,
+                    privilege: r.get(2),
+                    is_grantable: r.get(3),
+                });
+            }
+        }
+
+        Ok(entries)
+    }
+
+    async fn apply_permission(&self, req: &PermissionRequest) -> Result<String, DbError> {
+        let sql = build_permission_sql(DbEngine::Postgres, req)?;
+        let pool = self.pool_for_db(req.database.as_deref()).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        client.batch_execute(&sql).await.map_err(map_pg_error)?;
+        Ok(sql)
+    }
+
+    async fn list_activity(&self) -> Result<Vec<ActivitySession>, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let rows = client
+            .query(
+                "SELECT pid,
+                        COALESCE(usename, '') AS username,
+                        COALESCE(datname, '') AS datname,
+                        COALESCE(application_name, '') AS app,
+                        COALESCE(client_addr::text, 'local') AS client_addr,
+                        COALESCE(state, 'unknown') AS state,
+                        CASE WHEN wait_event_type IS NOT NULL
+                             THEN wait_event_type || ':' || COALESCE(wait_event, '')
+                             ELSE NULL
+                        END AS wait_event,
+                        to_char(query_start AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS query_start,
+                        CASE WHEN query_start IS NOT NULL
+                             THEN CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)
+                             ELSE NULL
+                        END AS duration_ms,
+                        COALESCE(query, '') AS query,
+                        (pid = pg_backend_pid()) AS is_current
+                 FROM pg_stat_activity
+                 WHERE backend_type = 'client backend'
+                 ORDER BY (state = 'active') DESC, query_start ASC NULLS LAST",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| ActivitySession {
+                pid: r.get(0),
+                username: r.get(1),
+                database: r.get(2),
+                application_name: r.get(3),
+                client_addr: r.get(4),
+                state: r.get(5),
+                wait_event: r.get(6),
+                query_start: r.get(7),
+                duration_ms: r.get(8),
+                query: r.get(9),
+                is_current: r.get(10),
+            })
+            .collect())
+    }
+
+    async fn cancel_backend_session(&self, pid: i32) -> Result<bool, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let row = client
+            .query_one("SELECT pg_cancel_backend($1)", &[&pid])
+            .await
+            .map_err(map_pg_error)?;
+        Ok(row.get::<_, bool>(0))
+    }
+
+    async fn terminate_backend_session(&self, pid: i32) -> Result<bool, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let row = client
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
+            .await
+            .map_err(map_pg_error)?;
+        Ok(row.get::<_, bool>(0))
+    }
+}
+
+async fn execute_pg_multi_insert(
+    tx: &tokio_postgres::Transaction<'_>,
+    qualified: &str,
+    col_list: &str,
+    columns: &[ColumnInfo],
+    rows: &[Vec<CellValue>],
+) -> Result<usize, DbError> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut params: Vec<Box<dyn ToSql + Sync + Send>> = Vec::new();
+    let mut row_tuples: Vec<String> = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let mut placeholders = Vec::with_capacity(columns.len());
+        for (col_idx, col) in columns.iter().enumerate() {
+            let val = row.get(col_idx).unwrap_or(&CellValue::Null);
+            if matches!(val, CellValue::Null) {
+                placeholders.push("NULL".to_string());
+            } else {
+                let p_idx = params.len() + 1;
+                placeholders.push(param_placeholder_with_cast(
+                    DbEngine::Postgres,
+                    p_idx,
+                    &col.data_type,
+                ));
+                let sql_param = SqlParam {
+                    value: val.clone(),
+                    data_type: col.data_type.clone(),
+                };
+                params.push(to_pg_param(&sql_param)?);
+            }
+        }
+        row_tuples.push(format!("({})", placeholders.join(", ")));
+    }
+
+    let sql = format!(
+        "INSERT INTO {qualified} ({col_list}) VALUES {}",
+        row_tuples.join(", ")
+    );
+    let param_refs: Vec<&(dyn ToSql + Sync)> = params
+        .iter()
+        .map(|b| &**b as &(dyn ToSql + Sync))
+        .collect();
+
+    let affected = tx.execute(&sql, &param_refs).await.map_err(map_pg_error)?;
+    Ok(affected as usize)
 }

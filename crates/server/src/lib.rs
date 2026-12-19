@@ -4,12 +4,13 @@ pub mod error;
 pub mod routes;
 pub mod session;
 pub mod static_files;
+pub mod uploads;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::header::{AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, Method};
 use axum::Router;
 use tokio::net::TcpListener;
@@ -21,11 +22,13 @@ use tower_http::trace::TraceLayer;
 use crate::auth::DESKTOP_TOKEN_HEADER;
 use crate::config::{ServerConfig, ServerMode};
 use crate::session::{spawn_cleanup_task, SessionManager};
+use crate::uploads::UploadStore;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ServerConfig>,
     pub sessions: SessionManager,
+    pub uploads: UploadStore,
 }
 
 pub struct ServerHandle {
@@ -79,6 +82,7 @@ fn build_cors_layer(config: &ServerConfig) -> CorsLayer {
         .allow_credentials(true)
         .allow_methods(allow_methods)
         .allow_headers(allow_headers)
+        .expose_headers([CONTENT_DISPOSITION])
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -102,13 +106,35 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<ServerHandle>
     let addr = listener.local_addr()?;
 
     let sessions = SessionManager::new(Duration::from_secs(config.session_ttl_secs));
+    let uploads = UploadStore::new();
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     spawn_cleanup_task(sessions.clone(), shutdown_rx.clone());
 
+    let uploads_cleanup = uploads.clone();
+    let upload_ttl = Duration::from_secs(config.session_ttl_secs);
+    let mut upload_shutdown_rx = shutdown_rx.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(300));
+        interval.tick().await;
+        loop {
+            tokio::select! {
+                _ = interval.tick() => {
+                    uploads_cleanup.evict_older_than(upload_ttl).await;
+                }
+                _ = upload_shutdown_rx.changed() => {
+                    if *upload_shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
     let state = AppState {
         config: Arc::new(config),
         sessions: sessions.clone(),
+        uploads: uploads.clone(),
     };
 
     let router = build_router(state);
@@ -125,7 +151,8 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<ServerHandle>
         }
 
         sessions.close_all().await;
-        tracing::info!("all database sessions closed on shutdown");
+        uploads.clear_all().await;
+        tracing::info!("all database sessions and temporary uploads closed on shutdown");
     });
 
     Ok(ServerHandle { addr, shutdown_tx })
@@ -157,6 +184,7 @@ mod tests {
         AppState {
             config: Arc::new(config),
             sessions: SessionManager::new(Duration::from_secs(3600)),
+            uploads: UploadStore::new(),
         }
     }
 
@@ -761,5 +789,520 @@ mod tests {
         assert_eq!(fail_res.status(), StatusCode::BAD_REQUEST);
         let fail_bytes = fail_res.into_body().collect().await.unwrap().to_bytes();
         assert!(String::from_utf8_lossy(&fail_bytes).contains("Simulated rollback failure"));
+    }
+
+    #[tokio::test]
+    async fn stage4_transfer_and_admin_endpoints_require_session() {
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let app = build_router(state);
+
+        let exp_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/connections/c1/export")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        r#"{"source":{"kind":"query","sql":"SELECT 1"},"format":"csv"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp_res.status(), StatusCode::UNAUTHORIZED);
+
+        let act_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/connections/c1/admin/activity")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(act_res.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn stage4_streaming_export_import_script_and_admin_flow() {
+        use async_trait::async_trait;
+        use schemaforge_db_core::{
+            ActivitySession, BulkInsertError, BulkInsertOutcome, BulkInsertProgress, CellValue,
+            ColumnInfo, ColumnMeta, DatabaseDriver, DbError, PermissionEntry, QueryOptions,
+            QueryResult, RoleInfo, RowStreamEvent, ServerInfo, TableDefinition, TableInfo,
+        };
+        use tokio::sync::mpsc;
+
+        struct Stage4MockDriver;
+
+        #[async_trait]
+        impl DatabaseDriver for Stage4MockDriver {
+            fn engine(&self) -> DbEngine {
+                DbEngine::Postgres
+            }
+
+            async fn test_connection(&self) -> Result<ServerInfo, DbError> {
+                Ok(ServerInfo {
+                    engine: DbEngine::Postgres,
+                    version: "PG 16 Mock".into(),
+                    database: "college".into(),
+                    current_user: "postgres".into(),
+                    latency_ms: 1,
+                })
+            }
+
+            async fn execute_query(
+                &self,
+                sql: &str,
+                _options: QueryOptions,
+            ) -> Result<QueryResult, DbError> {
+                if sql.contains("FAIL_ME") {
+                    return Err(DbError::QueryFailed {
+                        message: "syntax error at FAIL_ME".into(),
+                        code: Some("42601".into()),
+                        detail: None,
+                        hint: None,
+                        position: None,
+                        line: Some(1),
+                        column: Some(1),
+                    });
+                }
+                Ok(QueryResult {
+                    query_id: "q1".into(),
+                    result_sets: vec![],
+                    messages: vec![],
+                    total_rows_affected: 2,
+                    execution_time_ms: 3,
+                })
+            }
+
+            async fn cancel_query(&self, _query_id: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+
+            async fn close(&self) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            async fn list_tables(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+            ) -> Result<Vec<TableInfo>, DbError> {
+                Ok(vec![TableInfo {
+                    schema: schema.to_string(),
+                    name: "users".to_string(),
+                    table_type: "BASE TABLE".to_string(),
+                    estimated_rows: Some(2),
+                }])
+            }
+
+            async fn get_table_details(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+                table: &str,
+            ) -> Result<TableDefinition, DbError> {
+                Ok(TableDefinition {
+                    schema: schema.to_string(),
+                    name: table.to_string(),
+                    columns: vec![
+                        ColumnInfo {
+                            name: "id".into(),
+                            data_type: "integer".into(),
+                            is_nullable: false,
+                            default_value: None,
+                            is_primary_key: true,
+                            is_identity: false,
+                            max_length: None,
+                            numeric_precision: None,
+                            numeric_scale: None,
+                            ordinal_position: 1,
+                            comment: None,
+                            default_constraint_name: None,
+                        },
+                        ColumnInfo {
+                            name: "name".into(),
+                            data_type: "varchar(100)".into(),
+                            is_nullable: true,
+                            default_value: None,
+                            is_primary_key: false,
+                            is_identity: false,
+                            max_length: Some(100),
+                            numeric_precision: None,
+                            numeric_scale: None,
+                            ordinal_position: 2,
+                            comment: None,
+                            default_constraint_name: None,
+                        },
+                    ],
+                    primary_key: vec!["id".into()],
+                    foreign_keys: vec![],
+                    indexes: vec![],
+                    constraints: vec![],
+                    triggers: vec![],
+                    comment: None,
+                })
+            }
+
+            async fn stream_query_rows(
+                &self,
+                _sql: &str,
+                _database: Option<&str>,
+                tx: mpsc::Sender<Result<RowStreamEvent, DbError>>,
+            ) -> Result<(), DbError> {
+                let _ = tx
+                    .send(Ok(RowStreamEvent::Columns(vec![
+                        ColumnMeta { name: "id".into(), data_type: "int4".into() },
+                        ColumnMeta { name: "name".into(), data_type: "varchar".into() },
+                    ])))
+                    .await;
+                let _ = tx
+                    .send(Ok(RowStreamEvent::Rows(vec![
+                        vec![CellValue::Int(1), CellValue::Text("Иван".into())],
+                        vec![CellValue::Int(2), CellValue::Text("Мария".into())],
+                    ])))
+                    .await;
+                Ok(())
+            }
+
+            async fn bulk_insert_rows(
+                &self,
+                _database: Option<&str>,
+                _schema: &str,
+                _table: &str,
+                _columns: &[ColumnInfo],
+                rows: &[Vec<CellValue>],
+                _pre_create_statements: &[String],
+                progress_tx: Option<mpsc::Sender<BulkInsertProgress>>,
+            ) -> Result<Result<BulkInsertOutcome, BulkInsertError>, DbError> {
+                if let Some(tx) = progress_tx {
+                    let _ = tx
+                        .send(BulkInsertProgress {
+                            processed_rows: rows.len(),
+                            inserted_rows: rows.len(),
+                            total_rows: rows.len(),
+                        })
+                        .await;
+                }
+                Ok(Ok(BulkInsertOutcome {
+                    inserted_rows: rows.len(),
+                    execution_time_ms: 5,
+                }))
+            }
+
+            async fn list_roles(&self, _database: Option<&str>) -> Result<Vec<RoleInfo>, DbError> {
+                Ok(vec![RoleInfo {
+                    name: "student".into(),
+                    is_login: true,
+                    is_superuser: false,
+                    can_create_db: false,
+                    can_create_role: false,
+                    is_disabled: false,
+                    role_type: "LOGIN ROLE".into(),
+                    member_of: vec![],
+                    default_database: None,
+                }])
+            }
+
+            async fn list_permissions(
+                &self,
+                _database: Option<&str>,
+                _schema: Option<&str>,
+                _table: Option<&str>,
+            ) -> Result<Vec<PermissionEntry>, DbError> {
+                Ok(vec![PermissionEntry {
+                    grantee: "student".into(),
+                    object_type: "TABLE".into(),
+                    schema: "public".into(),
+                    object_name: Some("users".into()),
+                    privilege: "SELECT".into(),
+                    is_grantable: false,
+                }])
+            }
+
+            async fn list_activity(&self) -> Result<Vec<ActivitySession>, DbError> {
+                Ok(vec![ActivitySession {
+                    pid: 4242,
+                    username: "student".into(),
+                    database: "college".into(),
+                    application_name: "SchemaForge".into(),
+                    client_addr: "127.0.0.1".into(),
+                    state: "active".into(),
+                    wait_event: None,
+                    query_start: Some("2026-12-19T12:00:00Z".into()),
+                    duration_ms: Some(120),
+                    query: "SELECT * FROM users".into(),
+                    is_current: false,
+                }])
+            }
+
+            async fn cancel_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
+                Ok(true)
+            }
+
+            async fn terminate_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
+                Ok(true)
+            }
+        }
+
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let token = state.sessions.create_session().await;
+        let conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "Mock PG".into(),
+                None,
+                DbEngine::Postgres,
+                "127.0.0.1".into(),
+                5432,
+                "college".into(),
+                "postgres".into(),
+                "16".into(),
+                Arc::new(Stage4MockDriver),
+            )
+            .await;
+
+        let app = build_router(state);
+
+        // 1. Streaming CSV with UTF-8 BOM + Content-Disposition timestamp
+        let csv_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/export", conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "source": { "kind": "table", "schema": "public", "table": "users" },
+                            "format": "csv",
+                            "csvDelimiter": ";",
+                            "csvIncludeHeaders": true,
+                            "csvUtf8Bom": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(csv_res.status(), StatusCode::OK);
+        let disp = csv_res
+            .headers()
+            .get(CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(disp.contains("users_") && disp.contains(".csv"));
+        let csv_bytes = csv_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(csv_bytes.starts_with(b"\xEF\xBB\xBF"));
+        let csv_text = String::from_utf8_lossy(&csv_bytes[3..]);
+        assert!(csv_text.contains("id;name"));
+        assert!(csv_text.contains("1;Иван"));
+
+        // 2. Streaming XLSX export returns valid ZIP archive
+        let xlsx_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/export", conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "source": { "kind": "table", "schema": "public", "table": "users" },
+                            "format": "xlsx"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(xlsx_res.status(), StatusCode::OK);
+        let xlsx_bytes = xlsx_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(xlsx_bytes.starts_with(b"PK"));
+
+        // 3. Streaming SQL DDL+Data export
+        let sql_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/export", conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "source": { "kind": "schema", "schema": "public" },
+                            "format": "sql",
+                            "sqlMode": "ddlAndData"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sql_res.status(), StatusCode::OK);
+        let sql_bytes = sql_res.into_body().collect().await.unwrap().to_bytes();
+        let sql_text = String::from_utf8_lossy(&sql_bytes);
+        assert!(sql_text.contains("CREATE TABLE \"public\".\"users\""));
+        assert!(sql_text.contains("INSERT INTO \"public\".\"users\""));
+
+        // 4. Multipart CSV import preview + streaming execute
+        let boundary = "----SFTestBoundary123";
+        let mp_body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data.csv\"\r\nContent-Type: text/csv\r\n\r\nid;name\n10;Алексей\n11;Ольга\n\r\n--{boundary}--\r\n"
+        );
+        let prev_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/import/preview", conn.id))
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(mp_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prev_res.status(), StatusCode::OK);
+        let prev_json: serde_json::Value =
+            serde_json::from_slice(&prev_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let upload_id = prev_json["uploadId"].as_str().unwrap().to_string();
+        assert_eq!(prev_json["totalRows"], 2);
+
+        let exec_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/import/execute", conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "uploadId": upload_id,
+                            "mode": "existing",
+                            "schema": "public",
+                            "table": "users",
+                            "parseOptions": { "format": "csv", "encoding": "auto", "hasHeader": true },
+                            "mapping": [
+                                { "sourceIndex": 0, "targetColumn": "id" },
+                                { "sourceIndex": 1, "targetColumn": "name" }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(exec_res.status(), StatusCode::OK);
+        let ndjson_text =
+            String::from_utf8_lossy(&exec_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(ndjson_text.contains("\"type\":\"completed\""));
+        assert!(ndjson_text.contains("\"insertedRows\":2"));
+
+        // 5. Execute .sql file via batch parser
+        let sql_mp = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"init.sql\"\r\nContent-Type: text/plain\r\n\r\nSELECT 1;\nINSERT INTO users VALUES (1, 'ok');\r\n--{boundary}--\r\n"
+        );
+        let script_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/scripts/execute", conn.id))
+                    .header(
+                        "content-type",
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(sql_mp))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(script_res.status(), StatusCode::OK);
+        let script_log =
+            String::from_utf8_lossy(&script_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(script_log.contains("\"totalBatches\":2"));
+        assert!(script_log.contains("\"succeededBatches\":2"));
+
+        // 6. Admin endpoints: roles, permissions preview, activity monitor & cancel
+        let roles_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/admin/roles", conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(roles_res.status(), StatusCode::OK);
+
+        let perm_prev = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/admin/permissions/preview", conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "action": "grant",
+                            "targetKind": "table",
+                            "schema": "public",
+                            "table": "users",
+                            "grantee": "student",
+                            "privileges": ["SELECT"]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(perm_prev.status(), StatusCode::OK);
+        let perm_body = String::from_utf8_lossy(
+            &perm_prev.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .to_string();
+        assert!(perm_body.contains("GRANT SELECT ON TABLE"));
+
+        let act_res = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/admin/activity", conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(act_res.status(), StatusCode::OK);
+        let act_json: serde_json::Value =
+            serde_json::from_slice(&act_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(act_json["sessions"][0]["pid"], 4242);
     }
 }

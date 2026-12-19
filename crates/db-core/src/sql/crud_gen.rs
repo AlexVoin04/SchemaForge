@@ -560,7 +560,7 @@ pub fn build_mutations(
     })
 }
 
-fn param_placeholder_with_cast(engine: DbEngine, idx: usize, data_type: &str) -> String {
+pub(crate) fn param_placeholder_with_cast(engine: DbEngine, idx: usize, data_type: &str) -> String {
     let base = param_placeholder(engine, idx);
     if engine == DbEngine::Postgres {
         let lower = data_type.to_lowercase();

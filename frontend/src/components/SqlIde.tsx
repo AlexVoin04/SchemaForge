@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Download,
+  FileCode2,
   GitBranch,
   History,
   Loader2,
@@ -226,6 +228,7 @@ export const SqlIde: React.FC = () => {
     renameSqlTab,
     addQueryHistory,
     clearQueryHistory,
+    openTransfer,
   } = useAppStore();
 
   const t = useCallback(
@@ -619,6 +622,45 @@ export const SqlIde: React.FC = () => {
           >
             <GitBranch className="h-3.5 w-3.5 text-amber-500" />
             <span>{t('sql.explainAnalyze')}</span>
+          </button>
+
+          {/* Export current query result */}
+          <button
+            type="button"
+            disabled={!activeTab.sql.trim() || !tabConn}
+            onClick={() => {
+              if (!tabConn) return;
+              openTransfer({
+                connectionId: tabConn.id,
+                database: activeTab.database,
+                subTab: 'export',
+                sourceKind: 'query',
+                sql: getSqlToExecute(),
+                queryName: activeTab.title.replace(/\s+/g, '_').toLowerCase(),
+              });
+            }}
+            className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <Download className="h-3.5 w-3.5 text-sky-500" />
+            <span>{t('sql.exportResult')}</span>
+          </button>
+
+          {/* Run .sql file shortcut */}
+          <button
+            type="button"
+            disabled={!tabConn}
+            onClick={() => {
+              if (!tabConn) return;
+              openTransfer({
+                connectionId: tabConn.id,
+                database: activeTab.database,
+                subTab: 'script',
+              });
+            }}
+            className="hidden lg:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+          >
+            <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
+            <span>{t('sql.runScriptFile')}</span>
           </button>
 
           {/* Per-tab Database Binding */}

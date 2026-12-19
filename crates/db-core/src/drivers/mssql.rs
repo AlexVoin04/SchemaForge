@@ -15,7 +15,14 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::driver::DatabaseDriver;
+use crate::admin::{
+    build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
+    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
+    DropDatabaseRequest, DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+};
+use crate::driver::{
+    BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
+};
 use crate::ensure_crypto_provider;
 use crate::error::DbError;
 use crate::models::{
@@ -25,7 +32,7 @@ use crate::models::{
     SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
     TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
-use crate::security::quote_identifier;
+use crate::security::{quote_identifier, quote_qualified_name};
 use crate::sql::{
     build_mutations, build_select_page_query, parse_mssql_showplan_xml, split_batches,
     MutationKind, ParsedBatch, SqlParam,
@@ -1750,4 +1757,678 @@ impl DatabaseDriver for MssqlDriver {
             }
         }
     }
+
+    // --- Stage 4: Streaming Export & Transactional Bulk Import ---
+
+    async fn stream_query_rows(
+        &self,
+        sql: &str,
+        database: Option<&str>,
+        tx: tokio::sync::mpsc::Sender<Result<RowStreamEvent, DbError>>,
+    ) -> Result<(), DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        if let Err(e) = self.switch_database(&mut conn, database).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        let mut mark_broken = false;
+        let run_res: Result<(), DbError> = async {
+            let mut stream = conn
+                .client
+                .simple_query(sql)
+                .await
+                .map_err(map_tiberius_error)?;
+
+            const CHUNK_SIZE: usize = 256;
+            let mut chunk: Vec<Vec<CellValue>> = Vec::with_capacity(CHUNK_SIZE);
+            let mut sent_columns = false;
+
+            loop {
+                match stream.try_next().await {
+                    Ok(Some(QueryItem::Metadata(meta))) => {
+                        if !sent_columns && !meta.columns().is_empty() {
+                            let cols: Vec<ColumnMeta> = meta
+                                .columns()
+                                .iter()
+                                .map(|c| ColumnMeta {
+                                    name: c.name().to_string(),
+                                    data_type: format_column_type(c),
+                                })
+                                .collect();
+                            sent_columns = true;
+                            if tx.send(Ok(RowStreamEvent::Columns(cols))).await.is_err() {
+                                mark_broken = true;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Ok(Some(QueryItem::Row(row))) => {
+                        if !sent_columns {
+                            let cols: Vec<ColumnMeta> = row
+                                .columns()
+                                .iter()
+                                .map(|c| ColumnMeta {
+                                    name: c.name().to_string(),
+                                    data_type: format_column_type(c),
+                                })
+                                .collect();
+                            sent_columns = true;
+                            if tx.send(Ok(RowStreamEvent::Columns(cols))).await.is_err() {
+                                mark_broken = true;
+                                return Ok(());
+                            }
+                        }
+                        let mut cells = Vec::with_capacity(row.len());
+                        for idx in 0..row.len() {
+                            cells.push(decode_mssql_cell(&row, idx));
+                        }
+                        chunk.push(cells);
+                        if chunk.len() >= CHUNK_SIZE {
+                            let out = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK_SIZE));
+                            if tx.send(Ok(RowStreamEvent::Rows(out))).await.is_err() {
+                                mark_broken = true;
+                                return Ok(());
+                            }
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        mark_broken = true;
+                        let _ = tx.send(Err(map_tiberius_error(e))).await;
+                        return Ok(());
+                    }
+                }
+            }
+
+            if !chunk.is_empty() {
+                let _ = tx.send(Ok(RowStreamEvent::Rows(chunk))).await;
+            }
+            Ok(())
+        }
+        .await;
+
+        if mark_broken || run_res.is_err() {
+            conn.broken = true;
+        }
+        run_res
+    }
+
+    async fn bulk_insert_rows(
+        &self,
+        database: Option<&str>,
+        schema: &str,
+        table: &str,
+        columns: &[ColumnInfo],
+        rows: &[Vec<CellValue>],
+        pre_create_statements: &[String],
+        progress_tx: Option<tokio::sync::mpsc::Sender<BulkInsertProgress>>,
+    ) -> Result<Result<BulkInsertOutcome, BulkInsertError>, DbError> {
+        let start = Instant::now();
+        let qualified = quote_qualified_name(DbEngine::Mssql, &[schema, table])?;
+        let col_list = columns
+            .iter()
+            .map(|c| quote_identifier(DbEngine::Mssql, &c.name))
+            .collect::<Result<Vec<_>, _>>()?
+            .join(", ");
+
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        if let Err(e) = self.switch_database(&mut conn, database).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        conn.client
+            .begin_transaction()
+            .await
+            .map_err(map_tiberius_error)?;
+
+        for ddl in pre_create_statements {
+            let trimmed = ddl.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Err(e) = async {
+                conn.client
+                    .simple_query(trimmed)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+                Ok::<(), DbError>(())
+            }
+            .await
+            {
+                if conn.client.rollback_transaction().await.is_err() {
+                    conn.broken = true;
+                }
+                return Err(e);
+            }
+        }
+
+        let total_rows = rows.len();
+        let col_count = columns.len().max(1);
+        // SQL Server allows at most 2100 parameters per RPC call and 1000 row constructors per INSERT.
+        let batch_size = (1950 / col_count).clamp(1, 200);
+
+        let mut inserted_rows = 0usize;
+        let mut offset = 0usize;
+
+        while offset < total_rows {
+            let end = (offset + batch_size).min(total_rows);
+            let slice = &rows[offset..end];
+
+            // Create a savepoint so a failed batch can be probed row-by-row for exact error reporting
+            let save_err: Option<DbError> = {
+                match conn
+                    .client
+                    .simple_query("SAVE TRANSACTION sf_import_batch")
+                    .await
+                {
+                    Ok(s) => s.into_results().await.err().map(map_tiberius_error),
+                    Err(e) => Some(map_tiberius_error(e)),
+                }
+            };
+            if let Some(e) = save_err {
+                let _ = conn.client.rollback_transaction().await;
+                conn.broken = true;
+                return Err(e);
+            }
+
+            match execute_mssql_multi_insert(&mut conn.client, &qualified, &col_list, columns, slice)
+                .await
+            {
+                Ok(n) => {
+                    inserted_rows += n;
+                    offset = end;
+                    if let Some(ptx) = &progress_tx {
+                        let _ = ptx
+                            .send(BulkInsertProgress {
+                                processed_rows: offset,
+                                inserted_rows,
+                                total_rows,
+                            })
+                            .await;
+                    }
+                }
+                Err(batch_err) => {
+                    // Roll back to savepoint and probe row-by-row to identify exact row number
+                    let mut failing = BulkInsertError {
+                        row_number: offset + 1,
+                        column: None,
+                        message: batch_err.to_string(),
+                        rolled_back: true,
+                    };
+
+                    let rb_ok = match conn
+                        .client
+                        .simple_query("ROLLBACK TRANSACTION sf_import_batch")
+                        .await
+                    {
+                        Ok(s) => s.into_results().await.is_ok(),
+                        Err(_) => false,
+                    };
+
+                    if rb_ok {
+                        for (rel_idx, row) in slice.iter().enumerate() {
+                            if let Err(err) = execute_mssql_multi_insert(
+                                &mut conn.client,
+                                &qualified,
+                                &col_list,
+                                columns,
+                                std::slice::from_ref(row),
+                            )
+                            .await
+                            {
+                                failing = BulkInsertError {
+                                    row_number: offset + rel_idx + 1,
+                                    column: None,
+                                    message: err.to_string(),
+                                    rolled_back: true,
+                                };
+                                break;
+                            }
+                        }
+                    }
+
+                    if conn.client.rollback_transaction().await.is_err() {
+                        conn.broken = true;
+                    }
+                    return Ok(Err(failing));
+                }
+            }
+        }
+
+        if let Err(e) = conn.client.commit_transaction().await {
+            conn.broken = true;
+            return Err(map_tiberius_error(e));
+        }
+
+        Ok(Ok(BulkInsertOutcome {
+            inserted_rows,
+            execution_time_ms: start.elapsed().as_millis() as u64,
+        }))
+    }
+
+    // --- Stage 4: Administration ---
+
+    async fn create_database(&self, req: &CreateDatabaseRequest) -> Result<String, DbError> {
+        let stmts = build_create_database_sql(DbEngine::Mssql, req)?;
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, Some("master")).await?;
+            for stmt in &stmts {
+                conn.client
+                    .simple_query(stmt)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok::<String, DbError>(stmts.join("\n"))
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn drop_database(&self, req: &DropDatabaseRequest) -> Result<String, DbError> {
+        let stmts = build_drop_database_sql(DbEngine::Mssql, req)?;
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, Some("master")).await?;
+            for stmt in &stmts {
+                conn.client
+                    .simple_query(stmt)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok::<String, DbError>(stmts.join("\n"))
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_roles(&self, database: Option<&str>) -> Result<Vec<RoleInfo>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            // Query server logins first
+            let sql = "SELECT sp.name,
+                              sp.type_desc,
+                              CAST(sp.is_disabled AS BIT) AS is_disabled,
+                              sp.default_database_name,
+                              CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin,
+                              CAST(ISNULL(IS_SRVROLEMEMBER('dbcreator', sp.name), 0) AS BIT) AS is_dbcreator,
+                              CAST(ISNULL(IS_SRVROLEMEMBER('securityadmin', sp.name), 0) AS BIT) AS is_secadmin
+                       FROM sys.server_principals sp
+                       WHERE sp.type IN ('S', 'U', 'G', 'R')
+                         AND sp.name NOT LIKE '##%'
+                         AND sp.name NOT LIKE 'NT %'
+                       ORDER BY CASE WHEN sp.type = 'R' THEN 1 ELSE 0 END, sp.name ASC";
+
+            let mut roles = Vec::new();
+            if let Ok(stream) = conn.client.simple_query(sql).await {
+                if let Ok(rows) = stream.into_first_result().await {
+                    for r in rows {
+                        let name = r.try_get::<&str, _>(0).ok().flatten().unwrap_or_default().to_string();
+                        let type_desc = r.try_get::<&str, _>(1).ok().flatten().unwrap_or("SQL_LOGIN").to_string();
+                        let is_disabled = r.try_get::<bool, _>(2).ok().flatten().unwrap_or(false);
+                        let default_db = r.try_get::<&str, _>(3).ok().flatten().map(str::to_string);
+                        let is_sysadmin = r.try_get::<bool, _>(4).ok().flatten().unwrap_or(false);
+                        let is_dbcreator = r.try_get::<bool, _>(5).ok().flatten().unwrap_or(false);
+                        let is_secadmin = r.try_get::<bool, _>(6).ok().flatten().unwrap_or(false);
+                        let is_login = type_desc != "SERVER_ROLE";
+
+                        let mut member_of = Vec::new();
+                        if is_sysadmin {
+                            member_of.push("sysadmin".to_string());
+                        }
+                        if is_dbcreator {
+                            member_of.push("dbcreator".to_string());
+                        }
+                        if is_secadmin {
+                            member_of.push("securityadmin".to_string());
+                        }
+
+                        roles.push(RoleInfo {
+                            name,
+                            is_login,
+                            is_superuser: is_sysadmin,
+                            can_create_db: is_sysadmin || is_dbcreator,
+                            can_create_role: is_sysadmin || is_secadmin,
+                            is_disabled,
+                            role_type: type_desc,
+                            member_of,
+                            default_database: default_db,
+                        });
+                    }
+                }
+            }
+
+            // Also include database roles from the active database
+            if database.is_some() || !self.default_database.is_empty() {
+                let _ = self.switch_database(&mut conn, database).await;
+                let db_sql = "SELECT dp.name, dp.type_desc
+                              FROM sys.database_principals dp
+                              WHERE dp.type IN ('R', 'S', 'U')
+                                AND dp.principal_id > 4
+                                AND dp.name NOT IN ('guest', 'INFORMATION_SCHEMA', 'sys')
+                              ORDER BY dp.type, dp.name";
+                if let Ok(stream) = conn.client.simple_query(db_sql).await {
+                    if let Ok(rows) = stream.into_first_result().await {
+                        for r in rows {
+                            let name = r.try_get::<&str, _>(0).ok().flatten().unwrap_or_default().to_string();
+                            let type_desc = r.try_get::<&str, _>(1).ok().flatten().unwrap_or("DATABASE_ROLE").to_string();
+                            if !roles.iter().any(|existing| existing.name.eq_ignore_ascii_case(&name)) {
+                                roles.push(RoleInfo {
+                                    name,
+                                    is_login: type_desc != "DATABASE_ROLE",
+                                    is_superuser: false,
+                                    can_create_db: false,
+                                    can_create_role: false,
+                                    is_disabled: false,
+                                    role_type: type_desc,
+                                    member_of: Vec::new(),
+                                    default_database: database.map(str::to_string),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
+            Ok::<Vec<RoleInfo>, DbError>(roles)
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn create_role(&self, req: &CreateRoleRequest) -> Result<String, DbError> {
+        let stmts = build_create_role_sql(DbEngine::Mssql, req, false)?;
+        let preview_stmts = build_create_role_sql(DbEngine::Mssql, req, true)?;
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, Some("master")).await?;
+            for stmt in &stmts {
+                conn.client
+                    .simple_query(stmt)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok::<String, DbError>(preview_stmts.join("\n"))
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn drop_role(&self, req: &DropRoleRequest) -> Result<String, DbError> {
+        let stmts = build_drop_role_sql(DbEngine::Mssql, req)?;
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, Some("master")).await?;
+            for stmt in &stmts {
+                conn.client
+                    .simple_query(stmt)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok::<String, DbError>(stmts.join("\n"))
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_permissions(
+        &self,
+        database: Option<&str>,
+        schema: Option<&str>,
+        table: Option<&str>,
+    ) -> Result<Vec<PermissionEntry>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            self.switch_database(&mut conn, database).await?;
+
+            let sql = "SELECT TOP 500
+                              pr.name AS grantee,
+                              CASE perm.class WHEN 3 THEN 'SCHEMA' ELSE 'TABLE' END AS object_type,
+                              CASE perm.class
+                                  WHEN 3 THEN SCHEMA_NAME(perm.major_id)
+                                  ELSE OBJECT_SCHEMA_NAME(perm.major_id)
+                              END AS schema_name,
+                              CASE perm.class
+                                  WHEN 1 THEN OBJECT_NAME(perm.major_id)
+                                  ELSE NULL
+                              END AS object_name,
+                              perm.permission_name,
+                              CAST(CASE WHEN perm.state = 'W' THEN 1 ELSE 0 END AS BIT) AS is_grantable
+                       FROM sys.database_permissions perm
+                       JOIN sys.database_principals pr ON pr.principal_id = perm.grantee_principal_id
+                       WHERE perm.class IN (1, 3)
+                         AND perm.state IN ('G', 'W')
+                         AND (@P1 IS NULL OR
+                              (CASE perm.class WHEN 3 THEN SCHEMA_NAME(perm.major_id) ELSE OBJECT_SCHEMA_NAME(perm.major_id) END) = @P1)
+                         AND (@P2 IS NULL OR
+                              (perm.class = 1 AND OBJECT_NAME(perm.major_id) = @P2))
+                       ORDER BY schema_name, object_name, grantee, perm.permission_name";
+
+            let stream = conn
+                .client
+                .query(sql, &[&schema, &table])
+                .await
+                .map_err(map_tiberius_error)?;
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+
+            Ok::<Vec<PermissionEntry>, DbError>(
+                rows.into_iter()
+                    .map(|r| PermissionEntry {
+                        grantee: r.try_get::<&str, _>(0).ok().flatten().unwrap_or_default().to_string(),
+                        object_type: r.try_get::<&str, _>(1).ok().flatten().unwrap_or("TABLE").to_string(),
+                        schema: r.try_get::<&str, _>(2).ok().flatten().unwrap_or_default().to_string(),
+                        object_name: r.try_get::<&str, _>(3).ok().flatten().map(str::to_string),
+                        privilege: r.try_get::<&str, _>(4).ok().flatten().unwrap_or_default().to_string(),
+                        is_grantable: r.try_get::<bool, _>(5).ok().flatten().unwrap_or(false),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn apply_permission(&self, req: &PermissionRequest) -> Result<String, DbError> {
+        let sql = build_permission_sql(DbEngine::Mssql, req)?;
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, req.database.as_deref()).await?;
+            conn.client
+                .simple_query(&sql)
+                .await
+                .map_err(map_tiberius_error)?
+                .into_results()
+                .await
+                .map_err(map_tiberius_error)?;
+            Ok::<String, DbError>(sql)
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn list_activity(&self) -> Result<Vec<ActivitySession>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            let sql = "SELECT CAST(s.session_id AS INT) AS pid,
+                              ISNULL(s.login_name, N'') AS username,
+                              ISNULL(DB_NAME(ISNULL(r.database_id, s.database_id)), N'') AS db_name,
+                              ISNULL(s.program_name, N'') AS app_name,
+                              ISNULL(s.host_name, N'') AS client_addr,
+                              ISNULL(r.status, s.status) AS state,
+                              r.wait_type AS wait_event,
+                              CONVERT(VARCHAR(30), r.start_time, 127) AS query_start,
+                              CAST(r.total_elapsed_time AS BIGINT) AS duration_ms,
+                              ISNULL(t.text, N'') AS query_text,
+                              CAST(CASE WHEN s.session_id = @@SPID THEN 1 ELSE 0 END AS BIT) AS is_current
+                       FROM sys.dm_exec_sessions s
+                       LEFT JOIN sys.dm_exec_requests r ON s.session_id = r.session_id
+                       OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t
+                       WHERE s.is_user_process = 1
+                       ORDER BY CASE WHEN r.session_id IS NOT NULL THEN 0 ELSE 1 END, s.session_id ASC";
+
+            let stream = conn
+                .client
+                .simple_query(sql)
+                .await
+                .map_err(map_tiberius_error)?;
+            let rows = stream.into_first_result().await.map_err(map_tiberius_error)?;
+
+            Ok::<Vec<ActivitySession>, DbError>(
+                rows.into_iter()
+                    .map(|r| ActivitySession {
+                        pid: r.try_get::<i32, _>(0).ok().flatten().unwrap_or(0),
+                        username: r.try_get::<&str, _>(1).ok().flatten().unwrap_or_default().to_string(),
+                        database: r.try_get::<&str, _>(2).ok().flatten().unwrap_or_default().to_string(),
+                        application_name: r.try_get::<&str, _>(3).ok().flatten().unwrap_or_default().to_string(),
+                        client_addr: r.try_get::<&str, _>(4).ok().flatten().unwrap_or_default().to_string(),
+                        state: r.try_get::<&str, _>(5).ok().flatten().unwrap_or("sleeping").to_string(),
+                        wait_event: r.try_get::<&str, _>(6).ok().flatten().map(str::to_string),
+                        query_start: r.try_get::<&str, _>(7).ok().flatten().map(str::to_string),
+                        duration_ms: r.try_get::<i64, _>(8).ok().flatten(),
+                        query: r.try_get::<&str, _>(9).ok().flatten().unwrap_or_default().to_string(),
+                        is_current: r.try_get::<bool, _>(10).ok().flatten().unwrap_or(false),
+                    })
+                    .collect(),
+            )
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
+    async fn cancel_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
+        Err(DbError::Unsupported(
+            "SQL Server does not support soft query cancel by SPID; use Terminate Session (KILL <spid>)".to_string(),
+        ))
+    }
+
+    async fn terminate_backend_session(&self, pid: i32) -> Result<bool, DbError> {
+        if pid <= 50 {
+            return Err(DbError::InvalidConfig(format!(
+                "Refusing to KILL system SQL Server SPID {pid}"
+            )));
+        }
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let sql = format!("KILL {pid}");
+        let res = async {
+            conn.client
+                .simple_query(sql)
+                .await
+                .map_err(map_tiberius_error)?
+                .into_results()
+                .await
+                .map_err(map_tiberius_error)?;
+            Ok::<bool, DbError>(true)
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+}
+
+async fn execute_mssql_multi_insert(
+    client: &mut Client<Compat<TcpStream>>,
+    qualified: &str,
+    col_list: &str,
+    columns: &[ColumnInfo],
+    rows: &[Vec<CellValue>],
+) -> Result<usize, DbError> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+    let mut row_tuples: Vec<String> = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let mut placeholders = Vec::with_capacity(columns.len());
+        for (col_idx, col) in columns.iter().enumerate() {
+            let val = row.get(col_idx).unwrap_or(&CellValue::Null);
+            if matches!(val, CellValue::Null) {
+                placeholders.push("NULL".to_string());
+            } else {
+                let p_idx = params.len() + 1;
+                placeholders.push(format!("@P{p_idx}"));
+                let sql_param = SqlParam {
+                    value: val.clone(),
+                    data_type: col.data_type.clone(),
+                };
+                params.push(to_mssql_param(&sql_param)?);
+            }
+        }
+        row_tuples.push(format!("({})", placeholders.join(", ")));
+    }
+
+    let sql = format!(
+        "INSERT INTO {qualified} ({col_list}) VALUES {}",
+        row_tuples.join(", ")
+    );
+    let param_refs: Vec<&dyn ToSql> = params.iter().map(|b| &**b).collect();
+
+    let res = client
+        .execute(&sql, &param_refs)
+        .await
+        .map_err(map_tiberius_error)?;
+    Ok(res.total() as usize)
 }

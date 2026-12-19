@@ -41,7 +41,9 @@ USER schemaforge
 
 ENV BIND_ADDR=0.0.0.0:8080 \
     PRESETS_PATH=/app/presets.json \
+    ALLOWED_DB_HOSTS="" \
     SESSION_TTL_SECS=3600 \
+    COOKIE_SECURE=false \
     RUST_LOG=info
 
 EXPOSE 8080

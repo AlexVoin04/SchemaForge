@@ -30,6 +30,7 @@ pub async fn logout_session(
     headers: HeaderMap,
 ) -> Response {
     let closed_connections = if let Some(token) = extract_session_token(&headers) {
+        state.uploads.remove_for_session(&token).await;
         state.sessions.destroy_session(&token).await
     } else {
         0

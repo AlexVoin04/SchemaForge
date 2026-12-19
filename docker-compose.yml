@@ -9,11 +9,11 @@ services:
       - "8080:8080"
     environment:
       BIND_ADDR: "0.0.0.0:8080"
-      PRESETS_PATH: "/app/presets.json"
+      PRESETS_PATH: "${PRESETS_PATH:-/app/presets.json}"
       ALLOWED_DB_HOSTS: "${ALLOWED_DB_HOSTS:-}"
-      SESSION_TTL_SECS: "3600"
-      COOKIE_SECURE: "false"
-      RUST_LOG: "info"
+      SESSION_TTL_SECS: "${SESSION_TTL_SECS:-3600}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      RUST_LOG: "${RUST_LOG:-info}"
     volumes:
       - ./presets.example.json:/app/presets.json:ro
 

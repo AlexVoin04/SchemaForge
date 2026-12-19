@@ -1,3 +1,4 @@
+pub mod admin;
 pub mod ddl;
 pub mod driver;
 pub mod drivers;
@@ -5,9 +6,16 @@ pub mod error;
 pub mod models;
 pub mod security;
 pub mod sql;
+pub mod transfer;
 
 use std::sync::{Arc, Once};
 
+pub use admin::{
+    build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
+    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
+    DropDatabaseRequest, DropRoleRequest, PermissionAction, PermissionEntry, PermissionRequest,
+    PermissionTargetKind, RoleInfo,
+};
 pub use ddl::{
     diff_diagram, diff_table, generate_diagram_ddl, generate_full_create_ddl,
     preview_diagram_diff, preview_table_diff, CheckConstraintSpec, ColumnAlterDiff, ColumnRename,
@@ -15,7 +23,9 @@ pub use ddl::{
     DiagramDiff, DroppedColumn, ForeignKeyAction, ForeignKeySpec, IdentityStrategy, IndexSpec,
     PrimaryKeySpec, TableAlterDiff, TableDiff, TableRef, TableSpec, UniqueConstraintSpec,
 };
-pub use driver::DatabaseDriver;
+pub use driver::{
+    BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
+};
 pub use drivers::{MssqlDriver, PostgresDriver};
 pub use error::DbError;
 pub use models::{
@@ -23,14 +33,22 @@ pub use models::{
     ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec, ForeignKeyInfo,
     IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions, QueryResult,
     ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind, SecretString,
-    ServerInfo, SortDirection, SortSpec, SslMode, TableDataRequest, TableDataResponse,
-    TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest, TableMutationResult,
-    TriggerInfo, ViewInfo,
+    ServerInfo, SortDirection,
+    SortSpec, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
+    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 pub use security::{quote_identifier, quote_qualified_name, AllowedHosts};
 pub use sql::{
     build_mutations, build_select_page_query, generate_routine_script, generate_table_script,
     generate_view_script, offset_to_line_col, split_batches, ParsedBatch,
+};
+pub use transfer::{
+    build_export_filename, build_split_schema_ddl, cell_to_csv_string, cell_to_json_value,
+    coerce_import_cell, decode_text_bytes, detect_csv_delimiter, format_csv_chunk,
+    format_row_json_object, format_sql_insert_chunk, infer_columns, parse_import_bytes,
+    sanitize_xlsx_sheet_name, topological_sort_tables, ExportFormat, ExportRequest, ExportSource,
+    ImportFormat, ImportParseOptions, ImportPreviewResult, InferredColumn, JsonExportMode,
+    ParsedImportData, SqlExportMode, TextEncoding, TopoSortResult, XlsxExportWriter,
 };
 
 static CRYPTO_INIT: Once = Once::new();
