@@ -1,11 +1,11 @@
 # SchemaForge
 
-**SchemaForge** — быстрый, лёгкий, кросс-СУБД GUI-клиент (Database IDE) для учебных заведений, заменяющий **Microsoft SQL Server Management Studio (SSMS)** и **pgAdmin 4**.
+**SchemaForge** — кросс-СУБД GUI-клиент (Database IDE) для учебных заведений, заменяющий **Microsoft SQL Server Management Studio (SSMS)** и **pgAdmin 4**.
 
-Приложение работает с удалёнными серверами **PostgreSQL** и **Microsoft SQL Server** на **чистом Rust** (без ODBC, `libpq` и OpenSSL) и поставляется в **двух режимах из одной кодовой базы**:
+Работает с **PostgreSQL** и **Microsoft SQL Server** на **чистом Rust** (без ODBC, `libpq` и OpenSSL) и поставляется в **двух режимах из одной кодовой базы**:
 
-1. **Windows Desktop (`schemaforge.exe`, без прав администратора):** portable `.exe` и/или per-user NSIS-установщик в `%LOCALAPPDATA%` (без UAC), оболочка **Tauri v2** на системном WebView2.
-2. **Web / Docker-контейнер:** единый легковесный Linux-образ (~141 МБ, `debian:bookworm-slim`) со встроенным фронтендом (`rust-embed`) для локальной сети учебного заведения.
+1. **Windows Desktop (`schemaforge.exe`, без прав администратора):** portable `.exe` или per-user NSIS-установщик в `%LOCALAPPDATA%` (без UAC) на базе **Tauri v2** и системного WebView2.
+2. **Web / Docker-контейнер:** единый Linux-образ (`debian:bookworm-slim`) со встроенным фронтендом (`rust-embed`) для локальной сети учебного заведения.
 
 ---
 
@@ -14,25 +14,56 @@
 | Этап | Описание | Статус |
 | --- | --- | --- |
 | **Этап 0** | Архитектура, Cargo Workspace, проверка окружения | ✅ Готово |
-| **Этап 1** | Ядро `db-core` (PG + MSSQL), `axum`-сервер с изоляцией сессий, Tauri v2, Docker, базовый UI | ✅ Готово |
-| **Этап 2** | Обозреватель объектов БД и полноценный потоковый SQL-редактор | ⏳ Запланировано |
-| **Этап 3** | Визуальный конструктор таблиц, DDL-превью, ER-диаграмма, Data Grid CRUD | ⏳ Запланировано |
-| **Этап 4** | Потоковый экспорт/импорт (CSV / JSON / SQL), история запросов | ⏳ Запланировано |
+| **Этап 1** | Ядро `db-core` (PG + MSSQL), `axum`-сервер с изоляцией сессий, Tauri v2, Docker | ✅ Готово |
+| **Этап 2** | Обозреватель объектов, SQL IDE (Monaco), редактируемый Data Grid | ✅ Готово |
+| **Этап 3** | Конструктор таблиц, DDL Diff-движок, интерактивные ER-диаграммы | ✅ Готово |
+| **Этап 4** | Потоковый экспорт/импорт (SQL/CSV/JSON/XLSX), запуск `.sql`-скриптов, Администрирование и Activity Monitor | ✅ Готово |
 
 ---
 
-## Основные возможности (Этап 1)
+## Основные возможности
 
-- **Две СУБД на чистом Rust:**
-  - **PostgreSQL:** `tokio-postgres` + `tokio-postgres-rustls` (`ring`) + `deadpool-postgres` + `CancelToken`.
-  - **Microsoft SQL Server:** `tiberius-ng 0.13` + `tokio-util` (`compat`) + `bb8 0.9` (TLS, `TrustServerCertificate`, SQL-логины; Windows SSPI через `winauth` в Windows Desktop-сборке).
-- **Изолированные сессии** (подходит для одновременной работы целой группы студентов в браузере).
-- **Без собственной базы аккаунтов и LDAP** — прямой вход по логину/паролю самой СУБД.
-- **Конфигурация пресетов (`presets.json`)** с опцией `lockCustomHosts: true`, запрещающей произвольные адреса.
-- **SSRF-защита (`ALLOWED_DB_HOSTS`)** с поддержкой IP, CIDR-подсетей, хостнеймов, `*.domain` и async DNS-проверкой.
-- **Кнопка «Завершить сессию»** — мгновенно закрывает все пулы подключений текущей сессии, удаляет cookie/storage и возвращает на экран входа.
-- **Базовый SQL-раннер** для проверки подключений и типизированного отображения результатов (`NULL`, `bool`, `int`, `bigInt`, `float`, `decimal`, `text`, `bytes`, `uuid`, `date`, `time`, `timestamp`, `json`).
-- **Интерфейс:** Русский (по умолчанию) / English (i18n JSON-словари), тёмная и светлая темы, чекбокс «Не сохранять данные на этом ПК» (включён по умолчанию).
+- **Две СУБД на чистом Rust:** PostgreSQL (`tokio-postgres` + `rustls`/`ring` + `deadpool-postgres`) и SQL Server (`tiberius-ng` + `bb8`, SQL-логины; SSPI/`winauth` в Windows Desktop).
+- **Обозреватель объектов (Object Explorer):** ленивое дерево (Подключения → БД → Схемы → Таблицы [Колонки, Ключи/ограничения, Индексы, Триггеры], Представления, Процедуры/Функции), поиск, контекстное меню ПКМ и генерация SQL-шаблонов.
+- **SQL IDE на Monaco Editor:** 100% локальный бандл (без CDN), вкладки с привязкой к БД, автодополнение, парсер батчей (`GO` / `$$`), отмена запроса на сервере, маркеры ошибок, история сессии, виртуализированные таблицы результатов и дерево `EXPLAIN` / `SHOWPLAN_XML`.
+- **Редактируемый Data Grid:** виртуализация строк и колонок (`@tanstack/react-table` v8 + `@tanstack/react-virtual` v3), пагинация, сортировка, фильтры, инлайн-редактирование, различие `NULL` и `""`, редактор длинных значений/JSON, dry-run SQL-превью и транзакционное применение правок.
+- **Конструктор таблиц и DDL Diff-движок:** визуальное создание/изменение таблиц (колонки, типы, FK, индексы, `CHECK`/`UNIQUE`, комментарии), безопасный 5-фазный diff, предупреждения о деструктивных операциях и атомарное применение в транзакции.
+- **Интерактивный ERD-редактор (`@xyflow/react`):** загрузка схемы, автораскладка `dagre` (`LR`/`TB`), drag-and-drop создание FK, редактирование таблиц с холста, сохранение/загрузка `.json`, экспорт в PNG, SVG и полный SQL DDL.
+- **Потоковый экспорт:** выгрузка таблицы, всей схемы или результата SQL-запроса без буферизации в RAM — **SQL** (DDL / Data / DDL+Data с топологической сортировкой FK), **CSV** (`;`/`,`, заголовки, **UTF-8 с BOM** по умолчанию), **JSON / NDJSON**, **XLSX** (`rust_xlsxwriter`).
+- **4-шаговый мастер импорта и запуск `.sql`-дампов:** импорт CSV (UTF-8 / Windows-1251), JSON/NDJSON и XLSX (`calamine`) с предпросмотром первых 20 строк, автотипами, маппингом или созданием новой таблицы и транзакционной пакетной вставкой с отчётом по строкам; пошаговое выполнение внешних `.sql`-скриптов с логом батчей.
+- **Администрирование и Activity Monitor:** создание и удаление БД (с подтверждением ввода имени), роли/логины, `GRANT`/`REVOKE` с предпросмотром SQL, просмотр текущих сессий (`pg_stat_activity` / `sys.dm_exec_sessions`), автообновление, отмена запроса и завершение соединения.
+- **Безопасность учебного класса:** изолированные сессии (`HttpOnly` cookie в Web, `X-SchemaForge-Token` + `Bearer` в Desktop), `presets.json` (`lockCustomHosts`), SSRF-фильтр `ALLOWED_DB_HOSTS`, `SecretString` (пароли не логируются и не сохраняются), интерфейс RU/EN и тёмная/светлая темы.
+
+---
+
+## Быстрый старт
+
+Подробная инструкция по сборке, настройке `presets.json`, `ALLOWED_DB_HOSTS`, dev-контейнерам и решению частых проблем находится в **[BUILD.md](BUILD.md)**.
+
+### Docker (Web-режим)
+
+```powershell
+docker compose up -d --build --force-recreate
+```
+
+Откройте в браузере `http://localhost:8080` (не `http://0.0.0.0:8080`).
+
+### Windows Desktop — Portable `.exe` (PowerShell 5.1)
+
+```powershell
+npm --prefix frontend run build
+cargo build --release -p schemaforge-desktop --bin schemaforge --features tauri/custom-protocol
+.\target\release\schemaforge.exe
+```
+
+### Windows Desktop — Per-user NSIS-установщик (без прав админа)
+
+```powershell
+cd crates\desktop
+cargo tauri build
+```
+
+Готовый установщик: `target\release\bundle\nsis\SchemaForge_0.1.0_x64-setup.exe`.
 
 ---
 
@@ -41,281 +72,69 @@
 ```text
 SchemaForge/
 ├── Cargo.toml                  # Корневой Cargo Workspace (resolver = "2")
-├── Dockerfile                  # Multi-stage: node:22-alpine -> rust:1.90-bookworm -> debian:bookworm-slim
-├── docker-compose.yml          # Основной сервис + профиль dev (PostgreSQL 16 + SQL Server 2022)
+├── Dockerfile                  # Multi-stage сборка: node:22-alpine -> rust:1.90-bookworm -> debian:bookworm-slim
+├── docker-compose.yml          # Сервис schemaforge + профиль dev (PostgreSQL 16 + SQL Server 2022)
 ├── presets.example.json        # Пример конфигурации пресетов серверов
-├── ARCHITECTURE.md             # Подробное описание архитектуры, API и безопасности
+├── ARCHITECTURE.md             # Архитектура, контракты и модель безопасности
+├── BUILD.md                    # Подробная инструкция по сборке (Windows/Docker) и Troubleshooting
 ├── PROGRESS.md                 # Журнал выполненных этапов и результатов проверок
 ├── crates/
-│   ├── db-core/                # Трейт DatabaseDriver, драйверы PG/MSSQL, SecretString, SSRF и экранирование
-│   ├── server/                 # Axum 0.8 REST/WS сервер, SessionManager (TTL), presets.json, rust-embed
-│   └── desktop/                # Оболочка Tauri v2 (schemaforge.exe, 127.0.0.1:0, NSIS currentUser)
+│   ├── db-core/                # Драйверы PG/MSSQL, SQL/DDL/Transfer/Admin модули, безопасность
+│   ├── server/                 # Axum 0.8 REST/WS сервер, изоляция сессий, uploads, rust-embed
+│   └── desktop/                # Оболочка Tauri v2 (schemaforge.exe, NSIS currentUser)
 └── frontend/                   # Vite + React 18 + TypeScript + Tailwind CSS + Zustand + i18n (RU/EN)
 ```
 
-Подробнее об архитектуре, контрактах REST/WebSocket API и модели безопасности см. в [ARCHITECTURE.md](ARCHITECTURE.md), а о статусе и результатах проверок — в [PROGRESS.md](PROGRESS.md).
+Подробнее: [ARCHITECTURE.md](ARCHITECTURE.md) • [BUILD.md](BUILD.md) • [PROGRESS.md](PROGRESS.md).
 
 ---
 
-## Безопасность и настройка для учебного класса
+## API-эндпоинты (`crates/server`)
 
-### 1. Изоляция сессий
-- **Web / Docker-режим:** каждый браузер получает изолированную сессию по 256-битному случайному токену в cookie `sf_session` (`HttpOnly; SameSite=Lax; Path=/`, при `COOKIE_SECURE=true` — ещё и `Secure`). Пулы подключений хранятся только в памяти сервера и автоматически закрываются по истечении `SESSION_TTL_SECS` (фоновая очистка каждые 60 секунд). Один студент не может видеть, опрашивать или удалять подключения другого.
-- **Desktop-режим (Tauri v2):** локальный `axum` слушает `127.0.0.1:0` на случайном порту. При каждом запуске генерируется одноразовый 256-битный `desktop_token`, передаваемый во фронтенд только через IPC-команду `get_desktop_config`. Все запросы к `/api/*` (кроме `/api/health`) проверяют заголовок `X-SchemaForge-Token` за константное время; сессия передаётся через `Authorization: Bearer <session_token>`.
-
-### 2. Конфигурация пресетов `presets.json`
-Файл читается:
-- в **Docker / Web-режиме** — по пути из переменной окружения `PRESETS_PATH` (по умолчанию `presets.json`);
-- в **Desktop-режиме** — рядом с `schemaforge.exe` (если отсутствует — резервно проверяется `PRESETS_PATH`).
-
-Пример (`presets.example.json`):
-```json
-{
-  "lockCustomHosts": false,
-  "servers": [
-    {
-      "id": "college-mssql",
-      "name": "Учебный SQL Server",
-      "engine": "mssql",
-      "host": "127.0.0.1",
-      "port": 1433,
-      "trustServerCertificate": true
-    },
-    {
-      "id": "college-pg",
-      "name": "Учебный PostgreSQL",
-      "engine": "postgres",
-      "host": "127.0.0.1",
-      "port": 5432,
-      "sslMode": "prefer"
-    }
-  ]
-}
-```
-
-Если указать `"lockCustomHosts": true`, пользователь сможет выбирать только серверы из списка и вводить логин, пароль и имя БД. Бэкенд принудительно игнорирует переданные клиентом `host`/`port`/`engine`/`sslMode`/`trustServerCertificate` и отклоняет попытки указать произвольный сервер кодом `403 CUSTOM_HOSTS_LOCKED`.
-
-### 3. SSRF-защита (`ALLOWED_DB_HOSTS`)
-Список разрешённых хостов, IP, CIDR-подсетей или wildcard-доменов через запятую. Если переменная пуста — ограничений нет.
-
-Пример:
-```env
-ALLOWED_DB_HOSTS=10.20.0.0/16,sql-01.college.local,*.lab.local
-```
-- Запросы к неразрешённым IP/хостам отклоняются **до** открытия TCP-соединения (`403 HOST_NOT_ALLOWED`).
-- Если в правилах есть IP/CIDR, а пользователь передал доменное имя, выполняется DNS-резолв и **каждый** возвращённый адрес обязан входить в allowlist (защита от DNS rebinding и cloud metadata `169.254.169.254`).
-
-### 4. Прочие меры защиты
-- Пароли обёрнуты в `SecretString` (зануляются в памяти при удалении, скрыты в `Debug`, не имеют `Serialize` и никогда не попадают в логи).
-- Чекбокс **«Не сохранять данные на этом ПК»** включён по умолчанию (не пишет метаданные последних серверов в `localStorage`; пароли **никогда** не сохраняются ни в каком режиме).
-- Строгое экранирование идентификаторов (`"ident"` с удвоением `"` для PostgreSQL, `[ident]` с удвоением `]` для SQL Server; запрет пустых имён и `\0`).
-- Строгий CORS (без wildcard `*` вместе с `allow_credentials(true)`).
-- Docker-контейнер запускается от непривилегированного пользователя `schemaforge` (UID `10001`).
+| Группа | Метод | Путь | Назначение |
+| --- | --- | --- | --- |
+| Система | `GET` | `/api/health` | Статус сервера, версия, режим (`web` / `desktop`) |
+| | `GET` | `/api/presets` | Пресеты из `presets.json`, `lockCustomHosts`, `allowlistActive` |
+| | `GET` | `/api/session` | Метаданные текущей изолированной сессии |
+| | `POST` | `/api/session/logout` | Закрыть пулы сессии, удалить временные загрузки и cookie |
+| | `GET` | `/api/ws` | Аутентифицированный WebSocket-каркас |
+| Подключения | `POST` | `/api/connections/test` | Проверка подключения с учётом политик безопасности |
+| | `GET / POST` | `/api/connections` | Список / создание подключений текущей сессии |
+| | `DELETE` | `/api/connections/{id}` | Закрыть пул и удалить подключение |
+| SQL | `POST` | `/api/connections/{id}/query` | Выполнение SQL с батч-парсером (`GO` / `$$`) и отменой |
+| | `POST` | `/api/connections/{id}/cancel` | Отмена запроса конкретного подключения по `queryId` |
+| | `POST` | `/api/query/cancel` | Глобальная отмена активного запроса в сессии |
+| | `POST` | `/api/connections/{id}/explain` | План выполнения (`EXPLAIN` / `SHOWPLAN_XML`) |
+| Метаданные | `GET` | `/api/connections/{id}/databases` | Список баз данных |
+| | `GET` | `/api/connections/{id}/schemas` | Список схем выбранной БД |
+| | `GET` | `/api/connections/{id}/schemas/{schema}/tables` | Список таблиц схемы |
+| | `GET` | `/api/connections/{id}/schemas/{schema}/tables/{table}` | Колонки, PK/FK, индексы, ограничения, триггеры, комментарии |
+| | `GET` | `/api/connections/{id}/schemas/{schema}/views` | Список представлений |
+| | `GET` | `/api/connections/{id}/schemas/{schema}/routines` | Список функций и процедур |
+| | `POST` | `/api/connections/{id}/scripts/generate` | Генерация шаблонов `CREATE`/`SELECT`/`INSERT`/`UPDATE`/`DELETE`/`TRUNCATE`/`DROP` |
+| Data Grid | `POST` | `/api/connections/{id}/schemas/{schema}/tables/{table}/rows/query` | Постраничная выборка с сортировкой и фильтрами |
+| | `POST` | `/api/connections/{id}/schemas/{schema}/tables/{table}/rows/preview` | Dry-run предпросмотр SQL-транзакции правок |
+| | `POST` | `/api/connections/{id}/schemas/{schema}/tables/{table}/rows/apply` | Атомарное применение правок в транзакции |
+| DDL и ERD | `POST` | `/api/ddl/preview` (и `/api/connections/{id}/ddl/preview`) | Расчёт DDL diff и предупреждений |
+| | `POST` | `/api/ddl/apply` (и `/api/connections/{id}/ddl/apply`) | Выполнение DDL в транзакции с возвратом метаданных |
+| | `GET` | `/api/connections/{id}/schemas/{schema}/erd` | Граф таблиц и FK схемы для ERD |
+| Экспорт / Импорт | `POST` | `/api/connections/{id}/export` | Потоковая выгрузка в `SQL` / `CSV` / `JSON` / `NDJSON` / `XLSX` |
+| | `POST` | `/api/connections/{id}/import/preview` | Загрузка файла (до 100 МБ), предпросмотр 20 строк и автотипы |
+| | `POST` | `/api/connections/{id}/import/repreview` | Повторный разбор при смене кодировки/разделителя/листа |
+| | `POST` | `/api/connections/{id}/import/execute` | Транзакционная пакетная вставка с NDJSON-прогрессом |
+| | `POST` | `/api/connections/{id}/scripts/execute` | Пошаговое выполнение `.sql`-скрипта/дампа |
+| Администрирование | `POST` | `/api/connections/{id}/admin/databases` (`/preview`, `/drop`, `/drop/preview`) | Создание и удаление БД (с подтверждением имени) |
+| | `GET / POST` | `/api/connections/{id}/admin/roles` (`/preview`, `/drop`, `/drop/preview`) | Роли/логины и SQL-превью с маскированием паролей |
+| | `GET / POST` | `/api/connections/{id}/admin/permissions` (`/preview`) | Просмотр, превью и применение `GRANT` / `REVOKE` |
+| | `GET / POST` | `/api/connections/{id}/admin/activity` (`/{pid}/cancel`, `/{pid}/terminate`) | Монитор активности, отмена запроса и завершение сессии |
 
 ---
 
-## Переменные окружения
+## Проверка кода (PowerShell 5.1)
 
-| Переменная | По умолчанию | Описание |
-| --- | --- | --- |
-| `BIND_ADDR` | `0.0.0.0:8080` | Адрес и порт HTTP-сервера |
-| `PRESETS_PATH` | `presets.json` (`/app/presets.json` в Docker) | Путь к JSON-файлу пресетов серверов |
-| `ALLOWED_DB_HOSTS` | *(пусто)* | SSRF allowlist (IP, CIDR, hostname, `*.domain` через запятую) |
-| `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
-| `COOKIE_SECURE` | `false` | Установить флаг `Secure` на cookie `sf_session` (включить за HTTPS-прокси) |
-| `CORS_ORIGINS` | *(пусто)* | Явный список разрешённых origin через запятую (wildcard `*` игнорируется) |
-| `RUST_LOG` | `info` | Уровень логирования (`tracing_subscriber::EnvFilter`) |
-
----
-
-## Требования к окружению для сборки
-
-| Инструмент | Версия | Примечание |
-| --- | --- | --- |
-| **Rust / Cargo** | `>= 1.90.0` | `tauri = "=2.12.7"` и `tauri-build = "=2.7.6"` зафиксированы под `rustc 1.90` |
-| **Node.js / npm** | `>= 20` (проверено на `22.12.0`) | Сборка фронтенда (`frontend/`) |
-| **Docker / Compose** | Docker `28+`, Compose v2 | Для контейнерной сборки и тестового окружения |
-| **Tauri CLI** | `2.x` (`cargo install tauri-cli`) | Только для сборки Desktop `.exe` / NSIS-установщика |
-| **WebView2 Runtime** | Встроен в Windows 10/11 | Системный движок для Windows Desktop-режима |
-
-> Системные библиотеки `libpq`, ODBC-драйверы, OpenSSL, CMake и NASM **не требуются** — TLS реализован на `rustls` + `ring`, драйверы СУБД — чистый Rust.
-
----
-
-## Запуск и сборка
-
-### Вариант 1: Docker Compose (сеть учебного заведения / продакшн)
-
-1. Скопируйте пример пресетов и настройте адреса серверов:
-   ```bash
-   cp presets.example.json presets.json
-   ```
-   При необходимости отредактируйте `volumes` в [docker-compose.yml](docker-compose.yml) (замените `./presets.example.json` на `./presets.json`).
-
-2. Соберите и запустите контейнер:
-   ```bash
-   docker compose up -d --build
-   ```
-   С ограничением разрешённых хостов (PowerShell):
-   ```powershell
-   $env:ALLOWED_DB_HOSTS="10.20.0.0/16,*.college.local"
-   docker compose up -d --build
-   ```
-   Или (Bash):
-   ```bash
-   ALLOWED_DB_HOSTS="10.20.0.0/16,*.college.local" docker compose up -d --build
-   ```
-
-3. Откройте `http://localhost:8080` в браузере (или `http://<IP-сервера>:8080` из локальной сети).
-
-4. Прямая сборка и запуск без Compose:
-   ```bash
-   docker build -t schemaforge:latest .
-   docker run -d --name schemaforge \
-     -p 8080:8080 \
-     -e PRESETS_PATH=/app/presets.json \
-     -e ALLOWED_DB_HOSTS="" \
-     -v "$(pwd)/presets.example.json:/app/presets.json:ro" \
-     schemaforge:latest
-   ```
-   *(В PowerShell вместо `$(pwd)` используйте `${PWD}`.)*
-
-5. Остановка:
-   ```bash
-   docker compose down
-   ```
-
-> **Замечание по Linux Docker-сборке:** в [Dockerfile](Dockerfile) на этапе сборки удаляется `"crates/desktop",` из `Cargo.toml`, поэтому образ не тянет WebKit2GTK/GTK. Итоговый runtime-образ на `debian:bookworm-slim` весит **~141 МБ**.
-
----
-
-### Вариант 2: Docker Compose с тестовыми СУБД (`dev`-профиль)
-
-В [docker-compose.yml](docker-compose.yml) предусмотрен профиль `dev` с тестовыми контейнерами **PostgreSQL 16** и **SQL Server 2022**:
-
-```bash
-# Запустить SchemaForge + PostgreSQL + SQL Server
-docker compose --profile dev up -d --build
-
-# Или только SchemaForge + PostgreSQL (без загрузки образа SQL Server)
-docker compose --profile dev up -d --build schemaforge postgres-dev
-```
-
-Учётные данные тестовых контейнеров:
-
-| Сервис | Хост из контейнера `schemaforge` | Хост с ПК / Desktop | Порт | БД | Логин | Пароль |
-| --- | --- | --- | --- | --- | --- | --- |
-| `postgres-dev` | `postgres-dev` | `127.0.0.1` | `5432` | `college_db` | `student` | `student_pass` |
-| `mssql-dev` | `mssql-dev` | `127.0.0.1` | `1433` | `master` | `sa` | `Student_Pass123!` |
-
-> **Важно про адреса внутри Docker:**
-> - Когда вы подключаетесь из браузера к `schemaforge` в контейнере, адрес `127.0.0.1` означает **сам контейнер `schemaforge`**, а не ваш компьютер. Для тестовых контейнеров в той же сети Compose указывайте имена сервисов `postgres-dev` / `mssql-dev` (или включите `trustServerCertificate` для MSSQL и `sslMode: "prefer"` / `"disable"` для PostgreSQL).
-> - Для подключения из контейнера к СУБД на хост-машине используйте `host.docker.internal` (Windows/macOS Docker Desktop).
-> - При запуске **Windows Desktop (`schemaforge.exe`)** или локального `cargo run -p schemaforge-server` используйте `127.0.0.1`.
-
-Остановка тестового стека:
-```bash
-docker compose --profile dev down
-```
-
----
-
-### Вариант 3: Локальная разработка (Web + Vite HMR)
-
-Запустите бэкенд и фронтенд в двух терминалах:
-
-1. **Терминал 1 — Rust backend (`http://127.0.0.1:8080`):**
-   ```bash
-   # Требуется существующий frontend/dist для rust-embed (достаточно выполнить один раз)
-   cd frontend && npm install && npm run build && cd ..
-
-   # Запуск сервера (в debug-режиме CORS автоматически разрешает http://localhost:5173)
-   cargo run -p schemaforge-server
-   ```
-
-2. **Терминал 2 — Vite dev-сервер с прокси `/api` (`http://localhost:5173`):**
-   ```bash
-   cd frontend
-   npm run dev
-   ```
-
----
-
-### Вариант 4: Standalone веб-бинарник (один файл с вшитым UI)
-
-```bash
-cd frontend
-npm ci
-npm run build
-cd ..
-
-cargo build --release -p schemaforge-server --bin schemaforge-server
-```
-
-Запуск (бинарник содержит весь собранный UI внутри через `rust-embed`):
 ```powershell
-$env:BIND_ADDR="0.0.0.0:8080"
-$env:PRESETS_PATH=".\presets.example.json"
-.\target\release\schemaforge-server.exe
-```
-
----
-
-### Вариант 5: Windows Desktop (Tauri v2, без прав администратора)
-
-1. **Режим разработки (окно WebView2 + HMR):**
-   ```bash
-   cd frontend && npm install && cd ..
-   cd crates/desktop
-   cargo tauri dev
-   ```
-
-2. **Portable `.exe` (без установки и прав админа):**
-   ```bash
-   cd frontend && npm ci && npm run build && cd ..
-   cargo build --release -p schemaforge-desktop --bin schemaforge
-   ```
-   Готовый файл: `target/release/schemaforge.exe`. Положите `presets.json` рядом с `schemaforge.exe` при необходимости.
-
-3. **Per-user NSIS-установщик (без UAC, в `%LOCALAPPDATA%`):**
-   ```bash
-   cd crates/desktop
-   cargo tauri build --bundles nsis
-   ```
-   Настройки в [crates/desktop/tauri.conf.json](crates/desktop/tauri.conf.json): `installMode: "currentUser"`, языки установщика `Russian` / `English`, готовый установщик появится в `target/release/bundle/nsis/`.
-
----
-
-## Проверка и тестирование
-
-```bash
-# 1. Сборка и проверка типов фронтенда
-cd frontend && npm run build && cd ..
-
-# 2. Проверка компиляции всего Rust workspace (db-core, server, desktop)
+npm --prefix frontend run build
 cargo check --workspace
-
-# 3. Unit- и интеграционные тесты (экранирование SQL-инъекций, ALLOWED_DB_HOSTS, изоляция сессий, lockCustomHosts, desktop token)
 cargo test --workspace
-
-# 4. Строгий линтинг
 cargo clippy --workspace --all-targets -- -D warnings
 ```
-
----
-
-## Основные API-эндпоинты (Этап 1)
-
-| Метод | Путь | Назначение |
-| --- | --- | --- |
-| `GET` | `/api/health` | Состояние сервера, версия, режим (`web` / `desktop`) |
-| `GET` | `/api/presets` | Список пресетов, `lockCustomHosts`, `allowlistActive` |
-| `GET` | `/api/session` | Статус текущей изолированной сессии |
-| `POST` | `/api/session/logout` | Закрыть все пулы сессии и сбросить cookie |
-| `POST` | `/api/connections/test` | Проверка подключения без сохранения в сессию |
-| `POST` | `/api/connections` | Создание подключения в изолированной сессии |
-| `GET` | `/api/connections` | Список подключений только текущей сессии |
-| `DELETE` | `/api/connections/{id}` | Закрыть пул и удалить подключение |
-| `POST` | `/api/connections/{id}/query` | Выполнить SQL-запрос (`maxRows`, `timeoutMs`, `queryId`) |
-| `POST` | `/api/connections/{id}/cancel` | Отменить активный запрос по `queryId` |
-| `GET` | `/api/ws` | WebSocket-каркас (ping/pong) под потоковые операции Этапов 2–4 |

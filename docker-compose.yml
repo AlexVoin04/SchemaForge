@@ -1,5 +1,6 @@
 services:
   schemaforge:
+    image: schemaforge:latest
     build:
       context: .
       dockerfile: Dockerfile

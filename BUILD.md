@@ -3,9 +3,11 @@
 **SchemaForge** — кросс-СУБД клиент (PostgreSQL и Microsoft SQL Server) на чистом Rust + React/TypeScript, не требующий установки ODBC-драйверов, `libpq` или OpenSSL. Из одной кодовой базы собираются:
 
 1. **Windows Desktop (`.exe` без прав администратора):**
-   - **Portable-версия** (`schemaforge.exe`) — единый исполняемый файл со встроенным фронтендом, запускается с флешки или из папки пользователя;
-   - **Per-user NSIS-установщик** (`installMode: "currentUser"`) — ставится в `%LOCALAPPDATA%` без запроса UAC и без прав администратора.
-2. **Web / Docker-образ** (`debian:bookworm-slim`) — единый контейнер для развёртывания в локальной сети учебного заведения с изолированными браузерными сессиями студентов.
+   - **Portable-версия** (`schemaforge.exe`) — единый автономный файл со встроенным фронтендом;
+   - **Per-user NSIS-установщик** (`installMode: "currentUser"`) — ставится в `%LOCALAPPDATA%` без UAC и прав администратора.
+2. **Web / Docker-образ** (`debian:bookworm-slim`) — единый контейнер для локальной сети учебного заведения с изолированными браузерными сессиями.
+
+> Все команды для Windows ниже написаны **строго под Windows PowerShell 5.1** (без оператора `&&`, каждая команда с новой строки).
 
 ---
 
@@ -16,11 +18,11 @@
 | Rust (`rustup`, `cargo`, `rustc`) | `1.90.0+` | Сборка `db-core`, `server`, `desktop` |
 | Node.js + `npm` | `20+` (проверено на `22.12`) | Сборка фронтенда (Vite + React + локальный Monaco) |
 | Visual Studio Build Tools (Windows) | MSVC C++ Build Tools | Линковка нативных Windows-бинарников |
-| `cargo-tauri` (опционально, для NSIS) | `2.x` (`cargo install tauri-cli`) | Генерация NSIS-установщика |
-| Microsoft Edge WebView2 Runtime | предустановлен в Windows 10/11 | Системный рендеринг окна Tauri |
+| `cargo-tauri` (для NSIS / `tauri build`) | `2.x` | Генерация NSIS-установщика |
+| Microsoft Edge WebView2 Runtime | встроен в Windows 10/11 | Системный рендеринг окна Tauri |
 | Docker Desktop / Docker Engine | `24+` | Сборка контейнера и запуск тестовых СУБД |
 
-> **Важно:** `crates/server` встраивает каталог `frontend/dist` на этапе компиляции через `rust-embed`, а `crates/desktop` использует `frontend/dist` как `frontendDist`. Поэтому перед сборкой Rust-артефактов **всегда** сначала собирайте фронтенд.
+> **Важно:** `crates/server` встраивает каталог `frontend/dist` через `rust-embed`, поэтому перед любой Rust-сборкой сначала должен существовать актуальный `frontend/dist`.
 
 ---
 
@@ -35,47 +37,46 @@ npm run build
 cd ..
 ```
 
-После выполнения появится каталог `frontend/dist` со всеми локальными ресурсами (включая воркеры Monaco Editor — выход в интернет клиенту не требуется).
-
 ---
 
-### 2.2 Вариант A — Сборка Portable `.exe` (`schemaforge.exe`)
+### 2.2 Вариант A — Portable `.exe` (`schemaforge.exe`)
 
-Portable-сборка создаёт полностью автономный бинарник `schemaforge.exe`, который не требует установки и не создаёт записей в системном реестре `HKLM`.
-
-```powershell
-cargo build --release -p schemaforge-desktop --bin schemaforge
-```
-
-Или через Tauri CLI без создания установщика:
+Для автономной portable-сборки **обязательно** передайте фичу `tauri/custom-protocol` (или используйте `cargo tauri build --no-bundle` из `crates\desktop`):
 
 ```powershell
-cargo tauri build --no-bundle --config crates/desktop/tauri.conf.json
+cargo build --release -p schemaforge-desktop --bin schemaforge --features tauri/custom-protocol
 ```
+
+Альтернатива через Tauri CLI (автоматически включает `custom-protocol` и запускает `beforeBuildCommand`):
+
+```powershell
+cd crates\desktop
+cargo tauri build --no-bundle
+```
+
+> **⚠️ Важно:** обычный `cargo build --release -p schemaforge-desktop --bin schemaforge` **без** `--features tauri/custom-protocol` собирает dev-обёртку, которая пытается подключиться к `http://localhost:5173` и при запуске выдаёт **`ERR_CONNECTION_REFUSED`**.
 
 **Готовый файл:**
 ```text
 target\release\schemaforge.exe
 ```
 
-**Как распространять в компьютерных классах (Portable):**
-1. Скопируйте `target\release\schemaforge.exe` в любую доступную студенту папку (например, `C:\Users\<student>\AppData\Local\SchemaForge\` или на сетевой диск / USB-накопитель).
-2. При необходимости положите рядом с `schemaforge.exe` файл `presets.json` (скопировав и отредактировав `presets.example.json`). Приложение автоматически подхватит `presets.json` из каталога рядом с `.exe`.
+При необходимости положите файл `presets.json` рядом с `schemaforge.exe` (на основе `presets.example.json`) — приложение автоматически подхватит его при старте.
 
 ---
 
-### 2.3 Вариант B — Сборка Per-User NSIS-установщика (без UAC и прав администратора)
+### 2.3 Вариант B — Per-user NSIS-установщик (без UAC и прав администратора)
 
-В файле [`crates/desktop/tauri.conf.json`](crates/desktop/tauri.conf.json) уже настроены:
-- `"bundle.targets": ["nsis"]`
-- `"bundle.windows.nsis.installMode": "currentUser"` — установка строго в `%LOCALAPPDATA%\SchemaForge` с регистрацией ярлыков только в `HKCU` (без запроса UAC);
-- `"bundle.windows.webviewInstallMode": { "type": "skip" }` — установщик не запускает системный бутстраппер WebView2, требующий прав администратора (в Windows 10/11 WebView2 уже присутствует).
+В [crates/desktop/tauri.conf.json](crates/desktop/tauri.conf.json) настроены:
+- `"identifier": "edu.schemaforge.ide"`;
+- `"bundle.targets": ["nsis"]`;
+- `"bundle.windows.nsis.installMode": "currentUser"` — установка в `%LOCALAPPDATA%\SchemaForge` с ярлыками только в `HKCU` (без запроса UAC);
+- `"bundle.windows.webviewInstallMode": { "type": "skip" }` — не запускает системный бутстраппер WebView2, требующий прав администратора.
 
-Установите `tauri-cli` (если ещё не установлен) и выполните сборку:
+Выполните сборку (если `tauri-cli` ещё не установлен, сначала выполните `cargo install tauri-cli --version "^2.9"`):
 
 ```powershell
-cargo install tauri-cli --version "^2.9"
-cd crates/desktop
+cd crates\desktop
 cargo tauri build
 ```
 
@@ -86,49 +87,50 @@ target\release\bundle\nsis\SchemaForge_0.1.0_x64-setup.exe
 
 ---
 
-### 2.4 Проверка работы без прав администратора (чек-лист)
+### 2.4 Проверка работы без прав администратора
 
-Чтобы убедиться, что приложение и установщик корректно работают под ограниченной студенческой учётной записью Windows:
-
-1. **Проверка манифеста UAC (без жёлто-синего щита):**
-   - В Проводнике Windows на иконке `SchemaForge_0.1.0_x64-setup.exe` и `schemaforge.exe` **не должно** быть значка щита UAC.
-   - При запуске под учётной записью с типом «Обычный пользователь» (Standard User) окно контроля учётных записей (UAC) не появляется.
-2. **Проверка пути установки NSIS:**
-   - Установщик по умолчанию предлагает каталог `%LOCALAPPDATA%\SchemaForge` (не `C:\Program Files`), доступный обычному пользователю на запись.
-3. **Проверка локального API и безопасности:**
-   - При старте `schemaforge.exe` поднимает встроенный Axum-сервер на случайном порту `127.0.0.1:0` (не требует `netsh http add urlacl` и не открывает порт во внешнюю сеть — Windows Firewall не запрашивает права администратора).
-   - Доступ к локальному API защищён одноразовым 256-битным токеном `X-SchemaForge-Token`.
-   - По умолчанию включён флаг **«Не сохранять данные на этом ПК»**, а пароли никогда не пишутся на диск.
-4. **Проверка `presets.json`:**
-   - Поместите `presets.json` рядом с `schemaforge.exe` (в `%LOCALAPPDATA%\SchemaForge\presets.json` или в папке portable-версии), перезапустите приложение и убедитесь, что список учебных серверов отображается на экране входа.
+1. На иконках `SchemaForge_0.1.0_x64-setup.exe` и `schemaforge.exe` не должно быть значка щита UAC.
+2. Под обычной учётной записью Windows (Standard User) установщик ставится в `%LOCALAPPDATA%\SchemaForge` без запроса пароля администратора.
+3. Локальный API-сервер привязывается к `127.0.0.1:0` (не открывает внешний порт и не требует правил Windows Firewall / `urlacl`).
+4. Доступ к локальному API защищён одноразовым 256-битным токеном `X-SchemaForge-Token`.
+5. По умолчанию включён флаг **«Не сохранять данные на этом ПК»**; пароли никогда не пишутся на диск.
 
 ---
 
-## 3. Сборка и развёртывание Docker-образа (локальная сеть учебного заведения)
+## 3. Сборка и запуск Docker-образа
 
-### 3.1 Сборка Docker-образа
+В [docker-compose.yml](docker-compose.yml) для сервиса `schemaforge` одновременно указаны `image: schemaforge:latest` и `build`, поэтому `docker compose` и прямой `docker build -t schemaforge:latest .` работают с одним и тем же образом.
 
-`Dockerfile` выполняет 3-этапную сборку (`node:22-alpine` → `rust:1.90-bookworm` → `debian:bookworm-slim`), запускается от непривилегированного пользователя `schemaforge` (UID `10001`) и не требует GTK/WebKit.
+### 3.1 Пересборка и перезапуск (одна команда)
 
-```bash
-docker build -t schemaforge:latest .
+```powershell
+docker compose up -d --build --force-recreate
 ```
 
-### 3.2 Поддерживаемые переменные окружения
+> **Примечание:** открывайте приложение в браузере по адресу **`http://localhost:8080`** (а не `http://0.0.0.0:8080`, который выводится в логе привязки сокета внутри контейнера). После обновления версии нажмите **`Ctrl + Shift + R`**, чтобы сбросить кэш браузера.
 
-| Переменная | Значение по умолчанию | Описание |
+Проверка статуса и здоровья сервиса:
+
+```powershell
+docker compose logs -f schemaforge
+curl.exe http://localhost:8080/api/health
+```
+
+### 3.2 Переменные окружения
+
+| Переменная | По умолчанию | Описание |
 | --- | --- | --- |
 | `BIND_ADDR` | `0.0.0.0:8080` | Адрес и порт HTTP-сервера внутри контейнера |
-| `PRESETS_PATH` | `/app/presets.json` | Путь к JSON-файлу с пресетами учебных серверов |
-| `ALLOWED_DB_HOSTS` | *(пусто — без ограничений)* | SSRF-политика: список разрешённых IP, CIDR-подсетей, хостов и масок через запятую (например, `10.10.0.0/16,192.168.50.10,*.db.college.local`). Выполняется и DNS-проверка |
-| `SESSION_TTL_SECS` | `3600` | Время жизни неактивной студенческой сессии в секундах (после истечения пулы БД автоматически закрываются) |
-| `COOKIE_SECURE` | `false` | Выставьте `true`, если SchemaForge работает за HTTPS reverse-proxy (Nginx / Caddy / Traefik) |
-| `CORS_ORIGINS` | *(пусто)* | Дополнительные разрешённые Origin через запятую (при работе на одном домене не требуется) |
-| `RUST_LOG` | `info` | Уровень логирования (`error`, `warn`, `info`, `debug`, например `info,schemaforge_server=debug`) |
+| `PRESETS_PATH` | `/app/presets.json` | Путь к JSON-файлу пресетов серверов |
+| `ALLOWED_DB_HOSTS` | *(пусто)* | SSRF-политика: IP, CIDR, хосты и маски (`*.db.college.local`) через запятую с DNS-проверкой |
+| `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
+| `COOKIE_SECURE` | `false` | Поставьте `true` за HTTPS reverse-proxy |
+| `CORS_ORIGINS` | *(пусто)* | Дополнительные разрешённые Origin через запятую |
+| `RUST_LOG` | `info` | Уровень логирования (`error`, `warn`, `info`, `debug`) |
 
 ### 3.3 Настройка `presets.json` для учебной аудитории
 
-Создайте на сервере файл `presets.json` на основе [`presets.example.json`](presets.example.json):
+Скопируйте `presets.example.json` в `presets.json` и укажите серверы лаборатории:
 
 ```json
 {
@@ -157,18 +159,14 @@ docker build -t schemaforge:latest .
 }
 ```
 
-> При `"lockCustomHosts": true` студенты не смогут указать произвольный хост/порт — сервер принудительно принимает только подключения по `presetId` и блокирует любые попытки подмены статусом `403`.
+При `"lockCustomHosts": true` студенты выбирают только пресеты из списка; попытки указать произвольный хост/порт отклоняются сервером с кодом `403 CUSTOM_HOSTS_LOCKED`.
 
-### 3.4 Пример `docker-compose.yml` для продакшена в локальной сети учебного заведения
+### 3.4 Пример `docker-compose.yml` для локальной сети учебного заведения
 
 ```yaml
 services:
   schemaforge:
     image: schemaforge:latest
-    # Или сборка из исходников:
-    # build:
-    #   context: .
-    #   dockerfile: Dockerfile
     container_name: schemaforge-lab
     restart: unless-stopped
     ports:
@@ -176,10 +174,8 @@ services:
     environment:
       BIND_ADDR: "0.0.0.0:8080"
       PRESETS_PATH: "/app/presets.json"
-      # Разрешить подключения только к учебным серверам БД в подсети лаборатории
       ALLOWED_DB_HOSTS: "10.20.0.10,10.20.0.11,10.20.0.0/24"
       SESSION_TTL_SECS: "3600"
-      # Установите "true" при публикации через HTTPS (Nginx/Caddy)
       COOKIE_SECURE: "false"
       RUST_LOG: "info"
     volumes:
@@ -191,60 +187,39 @@ services:
       - no-new-privileges:true
 ```
 
-Запуск и проверка:
-
-```bash
-docker compose up -d
-docker compose logs -f schemaforge
-# Проверка healthcheck:
-curl http://localhost:8080/api/health
-```
-
-Студенты открывают `http://<IP-сервера>:8080` в любом современном браузере. Каждый браузер получает изолированную `HttpOnly` cookie-сессию `sf_session`; по нажатию «Завершить сессию» все пулы подключений и временные файлы импорта немедленно удаляются.
-
 ---
 
-## 4. Запуск dev-окружения с тестовыми контейнерами PostgreSQL и SQL Server
+## 4. Запуск dev-окружения с тестовыми PostgreSQL и SQL Server
 
-В корневом [`docker-compose.yml`](docker-compose.yml) настроен профиль `dev`, поднимающий обе поддерживаемые СУБД с преднастроенными учётными данными:
+### 4.1 Тестовые контейнеры СУБД
 
-### 4.1 Запуск тестовых СУБД
-
-```bash
+```powershell
 docker compose --profile dev up -d postgres-dev mssql-dev
 ```
 
-Параметры подключения к тестовым контейнерам:
-
-| СУБД | Хост | Порт | БД | Логин | Пароль | Примечание |
+| СУБД | Хост из контейнера `schemaforge` | Хост с ПК / Desktop | Порт | БД | Логин | Пароль |
 | --- | --- | --- | --- | --- | --- | --- |
-| **PostgreSQL 16** | `127.0.0.1` | `5432` | `college_db` | `student` | `student_pass` | `sslMode: disable` или `prefer` |
-| **SQL Server 2022** | `127.0.0.1` | `1433` | `master` | `sa` | `Student_Pass123!` | Включить `TrustServerCertificate` |
+| **PostgreSQL 16** | `postgres-dev` | `127.0.0.1` | `5432` | `college_db` | `student` | `student_pass` |
+| **SQL Server 2022** | `mssql-dev` | `127.0.0.1` | `1433` | `master` | `sa` | `Student_Pass123!` |
 
-Остановка и очистка тестовых контейнеров:
+Остановка тестовых контейнеров:
 
-```bash
+```powershell
 docker compose --profile dev down
-# С удалением томов данных:
-docker compose --profile dev down -v
 ```
 
-### 4.2 Запуск в режиме разработки (Web: Axum + Vite HMR)
+### 4.2 Разработка в Web-режиме (два терминала PowerShell)
 
-Откройте два терминала:
-
-**Терминал 1 — Backend (`schemaforge-server`):**
+Терминал 1 — Backend:
 ```powershell
-# Сначала убедитесь, что frontend/dist существует (один раз):
 npm --prefix frontend run build
-
 $env:BIND_ADDR="127.0.0.1:8080"
 $env:PRESETS_PATH="presets.example.json"
 $env:RUST_LOG="info,schemaforge_server=debug"
 cargo run -p schemaforge-server --bin schemaforge-server
 ```
 
-**Терминал 2 — Frontend (Vite dev-сервер с прокси `/api -> 127.0.0.1:8080`):**
+Терминал 2 — Frontend (Vite HMR):
 ```powershell
 cd frontend
 npm run dev
@@ -252,32 +227,56 @@ npm run dev
 
 Откройте `http://localhost:5173`.
 
-### 4.3 Запуск в режиме разработки (Desktop Tauri v2)
+### 4.3 Разработка в Desktop-режиме (Tauri v2)
 
 ```powershell
-cd crates/desktop
+cd crates\desktop
 cargo tauri dev
 ```
 
-Tauri автоматически запустит `npm run dev` для фронтенда и встроенный локальный Axum-бэкенд на `127.0.0.1:0` с одноразовым токеном.
+---
+
+## 5. Частые проблемы и решения (Troubleshooting)
+
+### 1. `ERR_ADDRESS_INVALID` при клике на `http://0.0.0.0:8080` в логах Docker
+- **Причина:** `0.0.0.0:8080` — это адрес прослушивания всех сетевых интерфейсов внутри контейнера. Браузеры Windows не открывают `0.0.0.0` как клиентский адрес.
+- **Решение:** открывайте **`http://localhost:8080`** (или `http://<IP-сервера>:8080` с других ПК в локальной сети). После пересборки нажмите **`Ctrl + Shift + R`**.
+
+### 2. `ERR_CONNECTION_REFUSED` при запуске `schemaforge.exe`
+- **Причина:** проект был собран командой `cargo build --release` **без** фичи `tauri/custom-protocol`. Такой бинарник пытается загрузить фронтенд с dev-сервера `http://localhost:5173`.
+- **Решение:** пересоберите с фичей `tauri/custom-protocol`:
+  ```powershell
+  npm --prefix frontend run build
+  cargo build --release -p schemaforge-desktop --bin schemaforge --features tauri/custom-protocol
+  ```
+  Либо собирайте через `cargo tauri build --no-bundle` из каталога `crates\desktop`.
+
+### 3. `timed out waiting for a SQL Server connection` при подключении к локальному `SQLEXPRESS`
+- **Причина:** в SQL Server Express по умолчанию отключён протокол TCP/IP или используется динамический порт.
+- **Решение:**
+  1. Нажмите **`Win + X`** → **«Управление компьютером»** → **«Службы и приложения»** → **«Диспетчер конфигурации SQL Server»** (или нажмите **`Win + R`** и выполните **`SQLServerManager16.msc`**; для более старых версий — `15` / `14`).
+  2. Откройте **«Сетевая конфигурация SQL Server»** → **«Протоколы для SQLEXPRESS»**.
+  3. Включите **TCP/IP** (ПКМ → «Включить»).
+  4. Откройте свойства **TCP/IP** → вкладка **«IP-адреса»** → пролистайте вниз до секции **`IPAll`**:
+     - очистите поле **«Динамические TCP-порты»** (оставьте пустым);
+     - в поле **«TCP-порт»** укажите **`1433`**.
+  5. Перейдите в **«Службы SQL Server»** и перезапустите службу **`SQL Server (SQLEXPRESS)`**.
+  6. В SchemaForge укажите:
+     - **Desktop-версия (`schemaforge.exe`):** хост **`127.0.0.1`**, порт **`1433`**, включите *TrustServerCertificate*.
+     - **Docker-версия (`http://localhost:8080`):** хост **`host.docker.internal`**, порт **`1433`**, используйте **SQL-аутентификацию** (логин/пароль SQL Server) вместо Windows Integrated (SSPI), так как SSPI доступен только в Windows Desktop.
+
+### 4. Ошибка PowerShell: `Лексема "&&" не является допустимым разделителем операторов`
+- **Причина:** Windows PowerShell 5.1 не поддерживает оператор `&&` (он появился только в PowerShell 7+).
+- **Решение:** выполняйте команды **построчно** (каждая команда с новой строки) или разделяйте точкой с запятой `;`.
 
 ---
 
-## 5. Проверка качества сборки и тестов
+## 6. Проверка качества сборки и тестов (PowerShell 5.1)
 
 ```powershell
-# 1. Проверка TypeScript и production-сборка фронтенда
 npm --prefix frontend run build
-
-# 2. Проверка компиляции всего Cargo workspace (db-core, server, desktop)
 cargo check --workspace
-
-# 3. Запуск всех unit- и HTTP-тестов
 cargo test --workspace
-
-# 4. Статический анализ Clippy без предупреждений
 cargo clippy --workspace --all-targets -- -D warnings
-
-# 5. Тестовая сборка Docker-образа
-docker build -t schemaforge:test .
+docker build -t schemaforge:latest .
 ```

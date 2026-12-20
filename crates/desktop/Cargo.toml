@@ -9,6 +9,9 @@ license.workspace = true
 name = "schemaforge"
 path = "src/main.rs"
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [dependencies]
 schemaforge-db-core.workspace = true
 schemaforge-server.workspace = true
