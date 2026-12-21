@@ -16,6 +16,22 @@
       "host": "127.0.0.1",
       "port": 5432,
       "sslMode": "prefer"
+    },
+    {
+      "id": "test-mssql",
+      "name": "Для тестов SQL Server",
+      "engine": "mssql",
+      "host": "mssql-dev",
+      "port": 1433,
+      "trustServerCertificate": true
+    },
+    {
+      "id": "test-pg",
+      "name": "Для тестов PostgreSQL",
+      "engine": "postgres",
+      "host": "postgres-dev",
+      "port": 5432,
+      "sslMode": "prefer"
     }
   ]
 }
