@@ -243,11 +243,73 @@ pub struct QueryResult {
 
 // --- Stage 2 metadata models ---
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionCapabilities {
+    pub engine: DbEngine,
+    pub current_user: String,
+    pub is_admin: bool,
+    pub can_create_db: bool,
+    pub can_drop_any_db: bool,
+    pub can_manage_roles: bool,
+    pub can_view_activity: bool,
+    #[serde(default)]
+    pub owned_databases: Vec<String>,
+    #[serde(default)]
+    pub accessible_databases: Vec<String>,
+}
+
+impl ConnectionCapabilities {
+    /// Whether the Administration workspace tab should be visible.
+    /// Deliberately excludes `can_create_db` so students manage their own DBs from Object Explorer.
+    pub fn can_access_admin_panel(&self) -> bool {
+        self.is_admin || self.can_manage_roles || self.can_view_activity
+    }
+
+    /// Whether the "Databases" subtab inside Administration is visible.
+    pub fn can_view_admin_databases(&self) -> bool {
+        self.is_admin || self.can_create_db || self.can_drop_any_db
+    }
+
+    /// Whether the "Roles & Permissions" subtab inside Administration is visible.
+    pub fn can_view_admin_roles(&self) -> bool {
+        self.is_admin || self.can_manage_roles
+    }
+
+    /// Whether the "Activity Monitor" subtab inside Administration is visible.
+    pub fn can_view_admin_activity(&self) -> bool {
+        self.is_admin || self.can_view_activity
+    }
+
+    /// Whether the user can drop the given database.
+    pub fn can_drop_database(&self, db_name: &str, is_system: bool) -> bool {
+        if is_system {
+            return false;
+        }
+        self.is_admin
+            || self.can_drop_any_db
+            || self
+                .owned_databases
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(db_name))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseInfo {
     pub name: String,
     pub is_system: bool,
+    #[serde(default = "default_true")]
+    pub has_access: bool,
+    #[serde(default)]
+    pub is_owner: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

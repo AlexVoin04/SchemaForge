@@ -7,6 +7,7 @@ import {
   Database,
   KeyRound,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   Search,
@@ -14,6 +15,7 @@ import {
   Square,
   Trash2,
   Users,
+  Wand2,
   X,
   XOctagon,
 } from 'lucide-react';
@@ -30,6 +32,8 @@ import type {
   SchemaInfo,
   TableInfo,
 } from '../types/api';
+import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
+import { StudentSetupModal } from './StudentSetupModal';
 
 type AdminSubTab = 'databases' | 'roles' | 'activity';
 
@@ -44,7 +48,10 @@ export const AdminPanel: React.FC = () => {
     connections,
     activeConnectionId,
     adminTarget,
+    capabilitiesByConn,
     notifyDatabasesChanged,
+    loadCapabilities,
+    setActiveTab,
   } = useAppStore();
 
   const t = useCallback(
@@ -56,6 +63,11 @@ export const AdminPanel: React.FC = () => {
   const activeConn =
     connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
 
+  const caps = activeConn ? capabilitiesByConn[activeConn.id] : undefined;
+  const canViewDatabasesTab = Boolean(caps && (caps.isAdmin || caps.canCreateDb || caps.canDropAnyDb));
+  const canViewRolesTab = Boolean(caps && (caps.isAdmin || caps.canManageRoles));
+  const canViewActivityTab = Boolean(caps && (caps.isAdmin || caps.canViewActivity));
+
   const [subTab, setSubTab] = useState<AdminSubTab>('databases');
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
@@ -64,23 +76,12 @@ export const AdminPanel: React.FC = () => {
   const [databases, setDatabases] = useState<DatabaseInfo[]>([]);
   const [loadingDbs, setLoadingDbs] = useState(false);
 
-  // Create DB Modal
+  // Reusable Create / Drop DB Modals
   const [showCreateDb, setShowCreateDb] = useState(false);
-  const [newDbName, setNewDbName] = useState('');
-  const [newDbEncoding, setNewDbEncoding] = useState('');
-  const [newDbCollation, setNewDbCollation] = useState('');
-  const [newDbOwner, setNewDbOwner] = useState('');
-  const [createDbSql, setCreateDbSql] = useState('');
-  const [creatingDb, setCreatingDb] = useState(false);
-  const [createDbError, setCreateDbError] = useState<string | null>(null);
-
-  // Drop DB Modal
   const [dropDbTarget, setDropDbTarget] = useState<string | null>(null);
-  const [dropDbConfirm, setDropDbConfirm] = useState('');
-  const [dropDbForce, setDropDbForce] = useState(false);
-  const [dropDbSql, setDropDbSql] = useState('');
-  const [droppingDb, setDroppingDb] = useState(false);
-  const [dropDbError, setDropDbError] = useState<string | null>(null);
+
+  // Bulk Student Setup Modal
+  const [showStudentSetup, setShowStudentSetup] = useState(false);
 
   // --- Roles & Permissions state ---
   const [selectedDb, setSelectedDb] = useState<string>(activeConn?.database ?? '');
@@ -94,6 +95,9 @@ export const AdminPanel: React.FC = () => {
   const [newRoleCanLogin, setNewRoleCanLogin] = useState(true);
   const [newRoleSuperuser, setNewRoleSuperuser] = useState(false);
   const [newRoleCreateDb, setNewRoleCreateDb] = useState(false);
+  const [newRoleDbCreator, setNewRoleDbCreator] = useState(false);
+  const [newRoleDenyViewAnyDb, setNewRoleDenyViewAnyDb] = useState(false);
+  const [newRoleAddToStudentRole, setNewRoleAddToStudentRole] = useState(false);
   const [newRoleCreateRole, setNewRoleCreateRole] = useState(false);
   const [newRoleTargetDb, setNewRoleTargetDb] = useState('');
   const [createRoleSql, setCreateRoleSql] = useState('');
@@ -190,6 +194,50 @@ export const AdminPanel: React.FC = () => {
     }
   }, [activeConn, t]);
 
+  // Auto-clear banners after 5 seconds so notifications never stick
+  useEffect(() => {
+    if (!bannerSuccess && !bannerError) return;
+    const timer = window.setTimeout(() => {
+      setBannerSuccess(null);
+      setBannerError(null);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [bannerSuccess, bannerError]);
+
+  // Clear banners when switching subtabs
+  useEffect(() => {
+    setBannerError(null);
+    setBannerSuccess(null);
+  }, [subTab]);
+
+  // Ensure selected subtab is allowed by current capabilities; otherwise switch or return to SQL
+  useEffect(() => {
+    if (!caps) return;
+    const allowed: AdminSubTab[] = [];
+    if (canViewDatabasesTab) allowed.push('databases');
+    if (canViewRolesTab) allowed.push('roles');
+    if (canViewActivityTab) allowed.push('activity');
+    if (allowed.length === 0) {
+      setActiveTab('sql');
+      return;
+    }
+    if (!allowed.includes(subTab)) {
+      setSubTab(allowed[0]);
+    }
+  }, [caps, canViewDatabasesTab, canViewRolesTab, canViewActivityTab, subTab, setActiveTab]);
+
+  const studentRoleExists = useMemo(
+    () =>
+      !isPg &&
+      roles.some(
+        (r) =>
+          !r.isLogin &&
+          r.roleType.toUpperCase() === 'SERVER_ROLE' &&
+          r.name.toLowerCase() === 'student_role',
+      ),
+    [isPg, roles],
+  );
+
   // Sync active connection defaults
   useEffect(() => {
     if (!activeConn) return;
@@ -202,47 +250,54 @@ export const AdminPanel: React.FC = () => {
   // Handle jump target from ObjectExplorer (e.g. Create DB / Drop DB modal)
   useEffect(() => {
     if (!adminTarget) return;
-    setSubTab(adminTarget.subTab);
+    if (
+      (adminTarget.subTab === 'databases' && canViewDatabasesTab) ||
+      (adminTarget.subTab === 'roles' && canViewRolesTab) ||
+      (adminTarget.subTab === 'activity' && canViewActivityTab)
+    ) {
+      setSubTab(adminTarget.subTab);
+    }
     if (adminTarget.database) setSelectedDb(adminTarget.database);
-    if (adminTarget.modal === 'createDb') {
-      setNewDbName('');
-      setNewDbEncoding(activeConn?.engine === 'postgres' ? 'UTF8' : '');
-      setNewDbCollation('');
-      setNewDbOwner('');
-      setCreateDbError(null);
+    if (adminTarget.modal === 'createDb' && (caps?.isAdmin || caps?.canCreateDb)) {
       setShowCreateDb(true);
     } else if (adminTarget.modal === 'dropDb' && adminTarget.targetDb) {
       setDropDbTarget(adminTarget.targetDb);
-      setDropDbConfirm('');
-      setDropDbForce(false);
-      setDropDbError(null);
     }
-  }, [adminTarget, activeConn?.engine]);
+  }, [adminTarget, canViewDatabasesTab, canViewRolesTab, canViewActivityTab, caps?.isAdmin, caps?.canCreateDb]);
 
-  // Load tab data when switching sub-tabs
+  // Load tab data when switching sub-tabs (strictly gated by capabilities)
   useEffect(() => {
     if (!activeConn) return;
-    if (subTab === 'databases') {
+    if (subTab === 'databases' && canViewDatabasesTab) {
       void loadDatabases();
-    } else if (subTab === 'roles') {
+    } else if (subTab === 'roles' && canViewRolesTab) {
       void loadRoles();
-    } else if (subTab === 'activity') {
+    } else if (subTab === 'activity' && canViewActivityTab) {
       void loadActivity();
     }
-  }, [subTab, activeConn, loadDatabases, loadRoles, loadActivity]);
+  }, [
+    subTab,
+    activeConn,
+    canViewDatabasesTab,
+    canViewRolesTab,
+    canViewActivityTab,
+    loadDatabases,
+    loadRoles,
+    loadActivity,
+  ]);
 
   // Auto-refresh Activity Monitor
   useEffect(() => {
-    if (subTab !== 'activity' || autoRefreshSec <= 0 || !activeConn) return;
+    if (subTab !== 'activity' || !canViewActivityTab || autoRefreshSec <= 0 || !activeConn) return;
     const timer = window.setInterval(() => {
       void loadActivity();
     }, autoRefreshSec * 1000);
     return () => window.clearInterval(timer);
-  }, [subTab, autoRefreshSec, activeConn, loadActivity]);
+  }, [subTab, canViewActivityTab, autoRefreshSec, activeConn, loadActivity]);
 
   // Load schemas & tables for Permissions editor
   useEffect(() => {
-    if (!activeConn || subTab !== 'roles' || !selectedDb) return;
+    if (!activeConn || subTab !== 'roles' || !canViewRolesTab || !selectedDb) return;
     let cancelled = false;
     apiClient
       .listSchemas(activeConn.id, selectedDb)
@@ -263,10 +318,10 @@ export const AdminPanel: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeConn, subTab, selectedDb, isPg]);
+  }, [activeConn, subTab, canViewRolesTab, selectedDb, isPg]);
 
   useEffect(() => {
-    if (!activeConn || subTab !== 'roles' || !selectedDb || !permSchema) return;
+    if (!activeConn || subTab !== 'roles' || !canViewRolesTab || !selectedDb || !permSchema) return;
     let cancelled = false;
     apiClient
       .listTables(activeConn.id, permSchema, selectedDb)
@@ -284,62 +339,13 @@ export const AdminPanel: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [activeConn, subTab, selectedDb, permSchema]);
+  }, [activeConn, subTab, canViewRolesTab, selectedDb, permSchema]);
 
   useEffect(() => {
-    if (subTab === 'roles' && activeConn) {
+    if (subTab === 'roles' && canViewRolesTab && activeConn) {
       void loadPermissions();
     }
-  }, [subTab, activeConn, loadPermissions]);
-
-  // Live SQL Preview: Create DB
-  useEffect(() => {
-    if (!activeConn || !showCreateDb || !newDbName.trim()) {
-      setCreateDbSql('');
-      return;
-    }
-    let cancelled = false;
-    apiClient
-      .previewCreateDatabase(activeConn.id, {
-        name: newDbName.trim(),
-        encoding: newDbEncoding.trim() || undefined,
-        collation: newDbCollation.trim() || undefined,
-        owner: newDbOwner.trim() || undefined,
-      })
-      .then((res) => {
-        if (!cancelled) setCreateDbSql(res.sql);
-      })
-      .catch(() => {
-        if (!cancelled) setCreateDbSql('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeConn, showCreateDb, newDbName, newDbEncoding, newDbCollation, newDbOwner]);
-
-  // Live SQL Preview: Drop DB
-  useEffect(() => {
-    if (!activeConn || !dropDbTarget) {
-      setDropDbSql('');
-      return;
-    }
-    let cancelled = false;
-    apiClient
-      .previewDropDatabase(activeConn.id, {
-        name: dropDbTarget,
-        confirmName: dropDbTarget,
-        forceDisconnect: dropDbForce,
-      })
-      .then((res) => {
-        if (!cancelled) setDropDbSql(res.sql);
-      })
-      .catch(() => {
-        if (!cancelled) setDropDbSql('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeConn, dropDbTarget, dropDbForce]);
+  }, [subTab, canViewRolesTab, activeConn, loadPermissions]);
 
   // Live SQL Preview: Create Role
   useEffect(() => {
@@ -355,6 +361,9 @@ export const AdminPanel: React.FC = () => {
         canLogin: newRoleCanLogin,
         isSuperuser: newRoleSuperuser,
         canCreateDb: newRoleCreateDb,
+        isDbCreator: !isPg ? newRoleDbCreator : false,
+        denyViewAnyDb: !isPg ? newRoleDenyViewAnyDb : false,
+        addToRole: !isPg && newRoleAddToStudentRole ? 'student_role' : undefined,
         canCreateRole: newRoleCreateRole,
         database: newRoleTargetDb.trim() || undefined,
       })
@@ -369,12 +378,16 @@ export const AdminPanel: React.FC = () => {
     };
   }, [
     activeConn,
+    isPg,
     showCreateRole,
     newRoleName,
     newRolePassword,
     newRoleCanLogin,
     newRoleSuperuser,
     newRoleCreateDb,
+    newRoleDbCreator,
+    newRoleDenyViewAnyDb,
+    newRoleAddToStudentRole,
     newRoleCreateRole,
     newRoleTargetDb,
   ]);
@@ -484,51 +497,6 @@ export const AdminPanel: React.FC = () => {
   }, [sessions, showIdle, activitySearch]);
 
   // --- Action handlers ---
-  const handleCreateDb = async () => {
-    if (!activeConn || !newDbName.trim()) return;
-    setCreatingDb(true);
-    setCreateDbError(null);
-    try {
-      await apiClient.createDatabase(activeConn.id, {
-        name: newDbName.trim(),
-        encoding: newDbEncoding.trim() || undefined,
-        collation: newDbCollation.trim() || undefined,
-        owner: newDbOwner.trim() || undefined,
-      });
-      const created = newDbName.trim();
-      setShowCreateDb(false);
-      setBannerSuccess(t('admin.dbCreated', { name: created }));
-      await loadDatabases();
-      notifyDatabasesChanged(activeConn.id);
-    } catch (err) {
-      setCreateDbError(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setCreatingDb(false);
-    }
-  };
-
-  const handleDropDb = async () => {
-    if (!activeConn || !dropDbTarget || dropDbConfirm.trim() !== dropDbTarget) return;
-    setDroppingDb(true);
-    setDropDbError(null);
-    try {
-      await apiClient.dropDatabase(activeConn.id, {
-        name: dropDbTarget,
-        confirmName: dropDbConfirm.trim(),
-        forceDisconnect: dropDbForce,
-      });
-      const dropped = dropDbTarget;
-      setDropDbTarget(null);
-      setBannerSuccess(t('admin.dbDropped', { name: dropped }));
-      await loadDatabases();
-      notifyDatabasesChanged(activeConn.id);
-    } catch (err) {
-      setDropDbError(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setDroppingDb(false);
-    }
-  };
-
   const handleCreateRole = async () => {
     if (!activeConn || !newRoleName.trim()) return;
     setCreatingRole(true);
@@ -540,6 +508,9 @@ export const AdminPanel: React.FC = () => {
         canLogin: newRoleCanLogin,
         isSuperuser: newRoleSuperuser,
         canCreateDb: newRoleCreateDb,
+        isDbCreator: !isPg ? newRoleDbCreator : false,
+        denyViewAnyDb: !isPg ? newRoleDenyViewAnyDb : false,
+        addToRole: !isPg && newRoleAddToStudentRole ? 'student_role' : undefined,
         canCreateRole: newRoleCreateRole,
         database: newRoleTargetDb.trim() || undefined,
       });
@@ -639,42 +610,48 @@ export const AdminPanel: React.FC = () => {
       {/* Sub-tabs */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSubTab('databases')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'databases'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            {t('admin.tabDatabases')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('roles')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'roles'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            {t('admin.tabRoles')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('activity')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'activity'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Activity className="h-3.5 w-3.5" />
-            {t('admin.tabActivity')}
-          </button>
+          {canViewDatabasesTab && (
+            <button
+              type="button"
+              onClick={() => setSubTab('databases')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                subTab === 'databases'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Database className="h-3.5 w-3.5" />
+              {t('admin.tabDatabases')}
+            </button>
+          )}
+          {canViewRolesTab && (
+            <button
+              type="button"
+              onClick={() => setSubTab('roles')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                subTab === 'roles'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              {t('admin.tabRoles')}
+            </button>
+          )}
+          {canViewActivityTab && (
+            <button
+              type="button"
+              onClick={() => setSubTab('activity')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                subTab === 'activity'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              {t('admin.tabActivity')}
+            </button>
+          )}
         </div>
 
         <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
@@ -714,7 +691,7 @@ export const AdminPanel: React.FC = () => {
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-5">
         {/* =================== SUBTAB 1: DATABASES =================== */}
-        {subTab === 'databases' && (
+        {subTab === 'databases' && canViewDatabasesTab && (
           <div className="mx-auto max-w-4xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
@@ -729,21 +706,16 @@ export const AdminPanel: React.FC = () => {
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingDbs ? 'animate-spin' : ''}`} />
                   {t('common.refresh')}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewDbName('');
-                    setNewDbEncoding(isPg ? 'UTF8' : '');
-                    setNewDbCollation('');
-                    setNewDbOwner('');
-                    setCreateDbError(null);
-                    setShowCreateDb(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {t('admin.createDb')}
-                </button>
+                {(caps?.isAdmin || caps?.canCreateDb) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateDb(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    {t('admin.createDb')}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -752,49 +724,53 @@ export const AdminPanel: React.FC = () => {
                 <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
                   <tr>
                     <th className="px-4 py-2.5">{t('admin.dbName')}</th>
+                    <th className="px-4 py-2.5">{t('admin.dbOwner')}</th>
                     <th className="px-4 py-2.5">{t('admin.roleType')}</th>
                     <th className="px-4 py-2.5 text-right">{t('admin.colActions')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {databases.map((db) => (
-                    <tr key={db.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                      <td className="px-4 py-2.5 font-mono font-medium text-slate-800 dark:text-slate-100">
-                        <span className="inline-flex items-center gap-2">
-                          <Database className="h-3.5 w-3.5 text-indigo-500" />
-                          {db.name}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                            db.isSystem
-                              ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                              : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                          }`}
-                        >
-                          {db.isSystem ? t('admin.dbSystemBadge') : t('admin.dbUserBadge')}
-                        </span>
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        {!db.isSystem && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDropDbTarget(db.name);
-                              setDropDbConfirm('');
-                              setDropDbForce(false);
-                              setDropDbError(null);
-                            }}
-                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                  {databases.map((db) => {
+                    const canDropThisDb =
+                      !db.isSystem &&
+                      Boolean(db.isOwner || caps?.isAdmin || caps?.canDropAnyDb);
+                    return (
+                      <tr key={db.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-2.5 font-mono font-medium text-slate-800 dark:text-slate-100">
+                          <span className="inline-flex items-center gap-2">
+                            <Database className="h-3.5 w-3.5 text-indigo-500" />
+                            {db.name}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {db.ownerName || '—'}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              db.isSystem
+                                ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                                : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            }`}
                           >
-                            <Trash2 className="h-3 w-3" />
-                            {t('admin.dropDb')}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                            {db.isSystem ? t('admin.dbSystemBadge') : t('admin.dbUserBadge')}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          {canDropThisDb && (
+                            <button
+                              type="button"
+                              onClick={() => setDropDbTarget(db.name)}
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              {t('admin.dropDb')}
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -802,7 +778,7 @@ export const AdminPanel: React.FC = () => {
         )}
 
         {/* =================== SUBTAB 2: ROLES & PERMISSIONS =================== */}
-        {subTab === 'roles' && (
+        {subTab === 'roles' && canViewRolesTab && (
           <div className="mx-auto max-w-6xl space-y-6">
             {/* Roles table */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -811,7 +787,7 @@ export const AdminPanel: React.FC = () => {
                   <Users className="h-4 w-4 text-indigo-500" />
                   {t('admin.rolesTitle')}
                 </h3>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => void loadRoles()}
@@ -822,12 +798,23 @@ export const AdminPanel: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setShowStudentSetup(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                  >
+                    <Wand2 className="h-3.5 w-3.5" />
+                    {t('admin.studentSetupBtn')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setNewRoleName('');
                       setNewRolePassword('');
                       setNewRoleCanLogin(true);
                       setNewRoleSuperuser(false);
                       setNewRoleCreateDb(false);
+                      setNewRoleDbCreator(false);
+                      setNewRoleDenyViewAnyDb(false);
+                      setNewRoleAddToStudentRole(false);
                       setNewRoleCreateRole(false);
                       setNewRoleTargetDb(selectedDb);
                       setCreateRoleError(null);
@@ -853,51 +840,70 @@ export const AdminPanel: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {roles.map((r) => (
-                      <tr key={r.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="px-3 py-2 font-mono font-medium">{r.name}</td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          {r.roleType}
-                        </td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-wrap gap-1">
-                            {r.isLogin && (
-                              <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                                LOGIN
+                    {roles.map((r) => {
+                      const canDelete = r.isDeletable !== false && !r.isSystem;
+                      const hasDbCreator =
+                        r.isDbCreator === true ||
+                        r.memberOf.some((m) => m.toLowerCase() === 'dbcreator');
+                      return (
+                        <tr key={r.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="px-3 py-2 font-mono font-medium">{r.name}</td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {r.roleType}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap gap-1">
+                              {r.isLogin && (
+                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                  LOGIN
+                                </span>
+                              )}
+                              {r.isSuperuser && (
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                  {isPg ? 'SUPERUSER' : 'sysadmin'}
+                                </span>
+                              )}
+                              {hasDbCreator && (
+                                <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  dbcreator
+                                </span>
+                              )}
+                              {r.canCreateDb && !hasDbCreator && !r.isSuperuser && (
+                                <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                  {isPg ? 'CREATEDB' : 'CREATE ANY DB'}
+                                </span>
+                              )}
+                              {r.canCreateRole && !r.isSuperuser && (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  {isPg ? 'CREATEROLE' : 'securityadmin'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {r.memberOf.join(', ') || '—'}
+                          </td>
+                          <td className="px-3 py-2 text-right">
+                            {canDelete ? (
+                              <button
+                                type="button"
+                                onClick={() => setDropRoleTarget(r)}
+                                className="inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                                {t('common.delete')}
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                <Lock className="h-2.5 w-2.5" />
+                                {t('admin.protectedBadge')}
                               </span>
                             )}
-                            {r.isSuperuser && (
-                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                                SUPERUSER
-                              </span>
-                            )}
-                            {r.canCreateDb && (
-                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                                CREATEDB
-                              </span>
-                            )}
-                            {r.canCreateRole && (
-                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                                CREATEROLE
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                          {r.memberOf.join(', ') || '—'}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setDropRoleTarget(r)}
-                            className="inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            {t('common.delete')}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1152,7 +1158,7 @@ export const AdminPanel: React.FC = () => {
         )}
 
         {/* =================== SUBTAB 3: ACTIVITY MONITOR =================== */}
-        {subTab === 'activity' && (
+        {subTab === 'activity' && canViewActivityTab && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
@@ -1315,182 +1321,58 @@ export const AdminPanel: React.FC = () => {
 
       {/* =================== MODAL: CREATE DATABASE =================== */}
       {showCreateDb && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{t('admin.createDb')}</h3>
-              <button type="button" onClick={() => setShowCreateDb(false)}>
-                <X className="h-4 w-4 text-slate-400" />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block font-medium">{t('admin.dbName')} *</label>
-                <input
-                  type="text"
-                  value={newDbName}
-                  onChange={(e) => setNewDbName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              {isPg && (
-                <div>
-                  <label className="mb-1 block font-medium">{t('admin.dbEncoding')}</label>
-                  <input
-                    type="text"
-                    value={newDbEncoding}
-                    onChange={(e) => setNewDbEncoding(e.target.value)}
-                    placeholder="UTF8"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="mb-1 block font-medium">{t('admin.dbCollation')}</label>
-                <input
-                  type="text"
-                  value={newDbCollation}
-                  onChange={(e) => setNewDbCollation(e.target.value)}
-                  placeholder={isPg ? 'C.UTF-8' : 'Cyrillic_General_CI_AS'}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block font-medium">{t('admin.dbOwner')}</label>
-                <input
-                  type="text"
-                  value={newDbOwner}
-                  onChange={(e) => setNewDbOwner(e.target.value)}
-                  placeholder={t('admin.dbOptionalPlaceholder')}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block font-medium">{t('admin.sqlPreview')}</label>
-                <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-300">
-                  {createDbSql || '-- ...'}
-                </pre>
-              </div>
-
-              {createDbError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  {createDbError}
-                </div>
-              )}
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateDb(false)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                disabled={!newDbName.trim() || creatingDb}
-                onClick={() => void handleCreateDb()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-              >
-                {creatingDb && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {t('admin.createDb')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <CreateDatabaseModal
+          connection={activeConn}
+          capabilities={caps}
+          locale={locale}
+          onClose={() => setShowCreateDb(false)}
+          onSuccess={async (created) => {
+            setBannerSuccess(t('admin.dbCreated', { name: created }));
+            await loadDatabases();
+            notifyDatabasesChanged(activeConn.id);
+          }}
+        />
       )}
 
       {/* =================== MODAL: DROP DATABASE (TYPE-NAME CONFIRM) =================== */}
       {dropDbTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-5 shadow-xl dark:border-rose-900/60 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-sm font-semibold text-rose-700 dark:text-rose-300">
-                <AlertTriangle className="h-4 w-4" />
-                {t('admin.dropDbTitle', { name: dropDbTarget })}
-              </h3>
-              <button type="button" onClick={() => setDropDbTarget(null)}>
-                <X className="h-4 w-4 text-slate-400" />
-              </button>
-            </div>
+        <DropDatabaseModal
+          connection={activeConn}
+          databaseName={dropDbTarget}
+          locale={locale}
+          onClose={() => setDropDbTarget(null)}
+          onSuccess={async (dropped) => {
+            setBannerSuccess(t('admin.dbDropped', { name: dropped }));
+            await loadDatabases();
+            notifyDatabasesChanged(activeConn.id);
+          }}
+        />
+      )}
 
-            <p className="mt-3 text-xs text-slate-600 dark:text-slate-300">
-              {t('admin.dropDbWarning')}
-            </p>
-
-            <div className="mt-4 space-y-3 text-xs">
-              <div>
-                <label className="mb-1 block font-medium">
-                  {t('admin.dropDbConfirmLabel')}{' '}
-                  <code className="rounded bg-rose-100 px-1.5 py-0.5 font-mono text-rose-700 dark:bg-rose-950 dark:text-rose-300">
-                    {dropDbTarget}
-                  </code>
-                </label>
-                <input
-                  type="text"
-                  value={dropDbConfirm}
-                  onChange={(e) => setDropDbConfirm(e.target.value)}
-                  placeholder={dropDbTarget}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={dropDbForce}
-                  onChange={(e) => setDropDbForce(e.target.checked)}
-                  className="rounded accent-rose-600"
-                />
-                <span>{t('admin.dropDbForce')}</span>
-              </label>
-
-              <div>
-                <label className="mb-1 block font-medium">{t('admin.sqlPreview')}</label>
-                <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-rose-300">
-                  {dropDbSql || '-- ...'}
-                </pre>
-              </div>
-
-              {dropDbError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  {dropDbError}
-                </div>
-              )}
-            </div>
-
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDropDbTarget(null)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                disabled={dropDbConfirm.trim() !== dropDbTarget || droppingDb}
-                onClick={() => void handleDropDb()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
-              >
-                {droppingDb && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {t('admin.dropDb')}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* =================== MODAL: BULK STUDENT SETUP =================== */}
+      {showStudentSetup && (
+        <StudentSetupModal
+          connection={activeConn}
+          capabilities={caps}
+          roles={roles}
+          databases={databases}
+          locale={locale}
+          onClose={() => setShowStudentSetup(false)}
+          onApplied={async () => {
+            await Promise.all([
+              loadRoles(),
+              loadDatabases(),
+              loadCapabilities(activeConn.id),
+            ]);
+            notifyDatabasesChanged(activeConn.id);
+          }}
+        />
       )}
 
       {/* =================== MODAL: CREATE ROLE / LOGIN =================== */}
       {showCreateRole && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold">{t('admin.createRole')}</h3>
               <button type="button" onClick={() => setShowCreateRole(false)}>
@@ -1519,7 +1401,7 @@ export const AdminPanel: React.FC = () => {
                 />
               </div>
 
-              <div className="space-y-1.5 pt-1">
+              <div className="space-y-2 pt-1">
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"
@@ -1529,6 +1411,7 @@ export const AdminPanel: React.FC = () => {
                   />
                   <span>{t('admin.roleCanLogin')}</span>
                 </label>
+
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"
@@ -1538,15 +1421,74 @@ export const AdminPanel: React.FC = () => {
                   />
                   <span>{t('admin.roleSuperuser')}</span>
                 </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={newRoleCreateDb}
-                    onChange={(e) => setNewRoleCreateDb(e.target.checked)}
-                    className="rounded accent-indigo-600"
-                  />
-                  <span>{t('admin.roleCreateDb')}</span>
-                </label>
+
+                {isPg ? (
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={newRoleCreateDb}
+                      onChange={(e) => setNewRoleCreateDb(e.target.checked)}
+                      className="rounded accent-indigo-600"
+                    />
+                    <span>{t('admin.roleCreateDbPg')}</span>
+                  </label>
+                ) : (
+                  <>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={newRoleCreateDb}
+                        onChange={(e) => setNewRoleCreateDb(e.target.checked)}
+                        className="rounded accent-indigo-600"
+                      />
+                      <span>{t('admin.roleCreateDbMssql')}</span>
+                    </label>
+
+                    {studentRoleExists && (
+                      <label className="flex cursor-pointer items-center gap-2 text-emerald-700 dark:text-emerald-300">
+                        <input
+                          type="checkbox"
+                          checked={newRoleAddToStudentRole}
+                          onChange={(e) => setNewRoleAddToStudentRole(e.target.checked)}
+                          className="rounded accent-emerald-600"
+                        />
+                        <span>{t('admin.roleAddToStudentRole')}</span>
+                      </label>
+                    )}
+
+                    <div className="space-y-1">
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={newRoleDenyViewAnyDb}
+                          onChange={(e) => setNewRoleDenyViewAnyDb(e.target.checked)}
+                          className="rounded accent-indigo-600"
+                        />
+                        <span>{t('admin.roleDenyViewAnyDb')}</span>
+                      </label>
+                      <p className="ml-6 text-[11px] text-slate-500 dark:text-slate-400">
+                        {t('admin.studentSetupDenyViewHint')}
+                      </p>
+                    </div>
+
+                    <div className="rounded-lg border border-amber-300/80 bg-amber-50/80 p-2.5 dark:border-amber-800/70 dark:bg-amber-950/30">
+                      <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+                        <input
+                          type="checkbox"
+                          checked={newRoleDbCreator}
+                          onChange={(e) => setNewRoleDbCreator(e.target.checked)}
+                          className="rounded accent-amber-600"
+                        />
+                        <span>{t('admin.roleDbCreatorMssql')}</span>
+                      </label>
+                      <p className="mt-1 ml-6 flex items-start gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>{t('admin.roleDbCreatorWarning')}</span>
+                      </p>
+                    </div>
+                  </>
+                )}
+
                 <label className="flex cursor-pointer items-center gap-2">
                   <input
                     type="checkbox"

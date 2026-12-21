@@ -1,4 +1,4 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import {
   ArrowLeftRight,
   Code2,
@@ -17,7 +17,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { translate, type TranslationKey } from '../i18n';
-import { useAppStore } from '../store/useAppStore';
+import { canAccessAdminPanel, useAppStore } from '../store/useAppStore';
 import type { WorkspaceTab } from '../types/api';
 import { ConnectionScreen } from './ConnectionScreen';
 import { ObjectExplorer } from './ObjectExplorer';
@@ -49,6 +49,7 @@ export const WorkspaceShell: React.FC = () => {
     connections,
     activeConnectionId,
     activeTab,
+    capabilitiesByConn,
     showNewConnectionModal,
     loggingOut,
     toggleTheme,
@@ -56,6 +57,7 @@ export const WorkspaceShell: React.FC = () => {
     setActiveTab,
     setShowNewConnectionModal,
     endSession,
+    loadCapabilities,
   } = useAppStore();
 
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
@@ -64,13 +66,32 @@ export const WorkspaceShell: React.FC = () => {
   const activeConnection =
     connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
 
+  const activeCapabilities = activeConnection
+    ? capabilitiesByConn[activeConnection.id]
+    : undefined;
+  const canSeeAdminTab = canAccessAdminPanel(activeCapabilities);
+
+  useEffect(() => {
+    if (activeConnection && !activeCapabilities) {
+      void loadCapabilities(activeConnection.id);
+    }
+  }, [activeConnection, activeCapabilities, loadCapabilities]);
+
+  useEffect(() => {
+    if (activeTab === 'admin' && !canSeeAdminTab) {
+      setActiveTab('sql');
+    }
+  }, [activeTab, canSeeAdminTab, setActiveTab]);
+
   const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
     { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-4 w-4" /> },
     { id: 'data', label: t('tab.data'), icon: <Table2 className="h-4 w-4" /> },
     { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" /> },
     { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" /> },
     { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-4 w-4" /> },
-    { id: 'admin', label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> },
+    ...(canSeeAdminTab
+      ? [{ id: 'admin' as WorkspaceTab, label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> }]
+      : []),
   ];
 
   const tabLoadingFallback = (
@@ -195,7 +216,7 @@ export const WorkspaceShell: React.FC = () => {
               {activeTab === 'designer' && <TableDesigner />}
               {activeTab === 'erd' && <ErdEditor />}
               {activeTab === 'transfer' && <DataTransferWizard />}
-              {activeTab === 'admin' && <AdminPanel />}
+              {activeTab === 'admin' && canSeeAdminTab && <AdminPanel />}
             </Suspense>
           </div>
         </main>

@@ -14,11 +14,13 @@ import {
   Layers,
   ListTree,
   Loader2,
+  Lock,
   Network,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -32,20 +34,23 @@ import {
 import { apiClient, ApiError } from '../api/client';
 import { translate, type TranslationKey } from '../i18n';
 import {
+  canAccessAdminPanel,
   dbSchemaKey,
   tableDetailKey,
   useAppStore,
 } from '../store/useAppStore';
-import type { ConnectionSummary, ObjectKind, ScriptKind } from '../types/api';
+import type { ConnectionSummary, DatabaseInfo, ObjectKind, ScriptKind } from '../types/api';
+import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
 
 interface ContextMenuState {
   x: number;
   y: number;
   conn: ConnectionSummary;
   database: string;
+  dbInfo?: DatabaseInfo;
   schema?: string;
   name?: string;
-  objectKind?: ObjectKind | 'database' | 'schema' | 'tablesFolder';
+  objectKind?: ObjectKind | 'server' | 'database' | 'schema' | 'tablesFolder';
 }
 
 interface DangerConfirmState {
@@ -67,6 +72,7 @@ export const ObjectExplorer: React.FC = () => {
     activeConnectionId,
     sidebarCollapsed,
     metadata,
+    capabilitiesByConn,
     setSidebarCollapsed,
     setActiveConnectionId,
     disconnect,
@@ -76,6 +82,8 @@ export const ObjectExplorer: React.FC = () => {
     openErdDiagram,
     openTransfer,
     openAdmin,
+    notifyDatabasesChanged,
+    loadCapabilities,
     metadataRefreshToken,
     lastSchemaChange,
     databasesRefreshToken,
@@ -97,8 +105,14 @@ export const ObjectExplorer: React.FC = () => {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [showSystem, setShowSystem] = useState(false);
+  const [accessibleOnly, setAccessibleOnly] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   const [dangerModal, setDangerModal] = useState<DangerConfirmState | null>(null);
+  const [createDbConn, setCreateDbConn] = useState<ConnectionSummary | null>(null);
+  const [dropDbState, setDropDbState] = useState<{
+    conn: ConnectionSummary;
+    database: string;
+  } | null>(null);
 
   // Auto-expand active connection and load its databases
   useEffect(() => {
@@ -246,7 +260,15 @@ export const ObjectExplorer: React.FC = () => {
   const handleRefreshAll = async () => {
     if (!activeConnectionId) return;
     clearConnectionMetadata(activeConnectionId);
-    await loadDatabases(activeConnectionId);
+    await Promise.all([
+      loadDatabases(activeConnectionId),
+      loadCapabilities(activeConnectionId),
+    ]);
+  };
+
+  const handleRefreshConnection = async (connId: string) => {
+    clearConnectionMetadata(connId);
+    await Promise.all([loadDatabases(connId), loadCapabilities(connId)]);
   };
 
   const handleScriptAction = async (
@@ -374,9 +396,9 @@ export const ObjectExplorer: React.FC = () => {
         </div>
       </div>
 
-      {/* Filter & system toggle */}
-      <div className="flex items-center gap-1.5 border-b border-slate-200 px-2.5 py-2 dark:border-slate-800">
-        <div className="relative flex-1">
+      {/* Filter & toggles */}
+      <div className="space-y-1.5 border-b border-slate-200 px-2.5 py-2 dark:border-slate-800">
+        <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
             type="text"
@@ -386,15 +408,26 @@ export const ObjectExplorer: React.FC = () => {
             className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-7 pr-2 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
           />
         </div>
-        <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-          <input
-            type="checkbox"
-            checked={showSystem}
-            onChange={(e) => setShowSystem(e.target.checked)}
-            className="rounded border-slate-300 text-indigo-600 focus:ring-0"
-          />
-          {t('workspace.explorerShowSystem')}
-        </label>
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+            <input
+              type="checkbox"
+              checked={showSystem}
+              onChange={(e) => setShowSystem(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-0"
+            />
+            {t('workspace.explorerShowSystem')}
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+            <input
+              type="checkbox"
+              checked={accessibleOnly}
+              onChange={(e) => setAccessibleOnly(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600 focus:ring-0"
+            />
+            {t('workspace.explorerAccessibleOnly')}
+          </label>
+        </div>
       </div>
 
       {errorBanner && (
@@ -411,13 +444,25 @@ export const ObjectExplorer: React.FC = () => {
           const connMeta = metadata[conn.id];
           const isActive = activeConnectionId === conn.id;
           const databases = (connMeta?.databases ?? []).filter(
-            (db) => showSystem || !db.isSystem || db.name === conn.database,
+            (db) =>
+              (showSystem || !db.isSystem || db.name === conn.database) &&
+              (!accessibleOnly || db.hasAccess !== false),
           );
 
           return (
             <div key={conn.id} className="mb-1.5">
               {/* Connection Row */}
               <div
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setCtxMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    conn,
+                    database: conn.database,
+                    objectKind: 'server',
+                  });
+                }}
                 className={`group flex items-center gap-1 rounded-lg px-1.5 py-1.5 transition ${
                   isActive
                     ? 'bg-indigo-50/90 text-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-100'
@@ -472,14 +517,25 @@ export const ObjectExplorer: React.FC = () => {
                   )}
                   {databases.map((db) => {
                     const dbKey = `db:${conn.id}:${db.name}`;
-                    const dbOpen = !!expanded[dbKey];
+                    const hasAccess = db.hasAccess !== false;
+                    const dbOpen = hasAccess && !!expanded[dbKey];
                     const schemas = (connMeta?.schemasByDb[db.name] ?? []).filter(
                       (s) => showSystem || !s.isSystem,
                     );
 
+                    const handleToggleDb = () => {
+                      if (!hasAccess) return;
+                      void toggleNode(dbKey, async () => {
+                        if (!connMeta?.schemasByDb[db.name]) {
+                          await loadSchemas(conn.id, db.name);
+                        }
+                      });
+                    };
+
                     return (
                       <div key={db.name}>
                         <div
+                          title={!hasAccess ? t('workspace.explorerNoAccessTooltip') : undefined}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             setCtxMenu({
@@ -487,23 +543,25 @@ export const ObjectExplorer: React.FC = () => {
                               y: e.clientY,
                               conn,
                               database: db.name,
+                              dbInfo: db,
                               objectKind: 'database',
                             });
                           }}
-                          className="flex items-center gap-1 rounded-md px-1 py-1 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                          className={`flex items-center gap-1 rounded-md px-1 py-1 ${
+                            hasAccess
+                              ? 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              : 'opacity-55 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                          }`}
                         >
                           <button
                             type="button"
-                            onClick={() =>
-                              void toggleNode(dbKey, async () => {
-                                if (!connMeta?.schemasByDb[db.name]) {
-                                  await loadSchemas(conn.id, db.name);
-                                }
-                              })
-                            }
-                            className="rounded p-0.5"
+                            disabled={!hasAccess}
+                            onClick={handleToggleDb}
+                            className="rounded p-0.5 disabled:cursor-not-allowed"
                           >
-                            {loadingKeys[dbKey] ? (
+                            {!hasAccess ? (
+                              <Lock className="h-3 w-3 text-slate-400" />
+                            ) : loadingKeys[dbKey] ? (
                               <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
                             ) : dbOpen ? (
                               <ChevronDown className="h-3 w-3" />
@@ -513,22 +571,18 @@ export const ObjectExplorer: React.FC = () => {
                           </button>
                           <Database
                             className={`h-3.5 w-3.5 shrink-0 ${
-                              db.name === conn.database
-                                ? 'text-indigo-500'
-                                : 'text-slate-400 dark:text-slate-500'
+                              !hasAccess
+                                ? 'text-slate-400 dark:text-slate-600'
+                                : db.name === conn.database
+                                  ? 'text-indigo-500'
+                                  : 'text-slate-400 dark:text-slate-500'
                             }`}
                           />
                           <span
-                            onClick={() =>
-                              void toggleNode(dbKey, async () => {
-                                if (!connMeta?.schemasByDb[db.name]) {
-                                  await loadSchemas(conn.id, db.name);
-                                }
-                              })
-                            }
-                            className={`flex-1 cursor-pointer truncate ${
-                              db.name === conn.database ? 'font-medium' : ''
-                            }`}
+                            onClick={handleToggleDb}
+                            className={`flex-1 truncate ${
+                              hasAccess ? 'cursor-pointer' : 'cursor-not-allowed'
+                            } ${db.name === conn.database && hasAccess ? 'font-medium' : ''}`}
                           >
                             {db.name}
                           </span>
@@ -1037,7 +1091,19 @@ export const ObjectExplorer: React.FC = () => {
       </div>
 
       {/* Right-click Context Menu */}
-      {ctxMenu && (
+      {ctxMenu && (() => {
+        const ctxCaps = capabilitiesByConn[ctxMenu.conn.id];
+        const ctxCanCreateDb = Boolean(ctxCaps?.isAdmin || ctxCaps?.canCreateDb);
+        const ctxCanAdmin = canAccessAdminPanel(ctxCaps);
+        const ctxDb = ctxMenu.dbInfo;
+        const ctxHasAccess = ctxDb ? ctxDb.hasAccess !== false : true;
+        const ctxCanDropDb = Boolean(
+          ctxDb &&
+            !ctxDb.isSystem &&
+            (ctxDb.isOwner || ctxCaps?.isAdmin || ctxCaps?.canDropAnyDb),
+        );
+
+        return (
         <div
           style={{
             left: Math.min(ctxMenu.x, window.innerWidth - 240),
@@ -1046,11 +1112,90 @@ export const ObjectExplorer: React.FC = () => {
           onClick={(e) => e.stopPropagation()}
           className="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
-          {ctxMenu.objectKind === 'database' && (
+          {ctxMenu.objectKind === 'server' && (
             <>
               <button
                 type="button"
                 onClick={() => {
+                  const cid = ctxMenu.conn.id;
+                  setCtxMenu(null);
+                  void handleRefreshConnection(cid);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                {t('ctx.refreshDatabases')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  openSqlTab({
+                    connectionId: ctxMenu.conn.id,
+                    database: ctxMenu.conn.database,
+                  });
+                  setCtxMenu(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
+                {t('ctx.newQueryServer')}
+              </button>
+              {ctxCanCreateDb && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateDbConn(ctxMenu.conn);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                  {t('ctx.createDatabase')}
+                </button>
+              )}
+              {ctxCanAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    openAdmin({
+                      connectionId: ctxMenu.conn.id,
+                      subTab: ctxCaps?.isAdmin || ctxCaps?.canCreateDb || ctxCaps?.canDropAnyDb
+                        ? 'databases'
+                        : ctxCaps?.canManageRoles
+                          ? 'roles'
+                          : 'activity',
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Shield className="h-3.5 w-3.5 text-indigo-500" />
+                  {t('ctx.openServerAdmin')}
+                </button>
+              )}
+              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const cid = ctxMenu.conn.id;
+                  setCtxMenu(null);
+                  void disconnect(cid);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
+              >
+                <Power className="h-3.5 w-3.5" />
+                {t('common.remove')}
+              </button>
+            </>
+          )}
+
+          {ctxMenu.objectKind === 'database' && (
+            <>
+              <button
+                type="button"
+                disabled={!ctxHasAccess}
+                onClick={() => {
+                  if (!ctxHasAccess) return;
                   openSqlTab({
                     connectionId: ctxMenu.conn.id,
                     database: ctxMenu.database,
@@ -1058,14 +1203,16 @@ export const ObjectExplorer: React.FC = () => {
                   });
                   setCtxMenu(null);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-slate-800"
               >
                 <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
                 {t('ctx.newQueryHere')}
               </button>
               <button
                 type="button"
+                disabled={!ctxHasAccess}
                 onClick={() => {
+                  if (!ctxHasAccess) return;
                   openTransfer({
                     connectionId: ctxMenu.conn.id,
                     database: ctxMenu.database,
@@ -1073,72 +1220,76 @@ export const ObjectExplorer: React.FC = () => {
                   });
                   setCtxMenu(null);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-slate-800"
               >
                 <Play className="h-3.5 w-3.5 text-emerald-500" />
                 {t('ctx.runSqlFile')}
               </button>
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              <button
-                type="button"
-                onClick={() => {
-                  openAdmin({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'databases',
-                    modal: 'createDb',
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Plus className="h-3.5 w-3.5 text-emerald-500" />
-                {t('ctx.createDatabase')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openAdmin({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'databases',
-                    modal: 'dropDb',
-                    targetDb: ctxMenu.database,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t('ctx.dropDatabase')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openAdmin({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'roles',
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Shield className="h-3.5 w-3.5 text-indigo-500" />
-                {t('ctx.openAdmin')}
-              </button>
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              <button
-                type="button"
-                onClick={() => {
-                  setCtxMenu(null);
-                  void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
-                {t('common.refresh')}
-              </button>
+              {(ctxCanCreateDb || ctxCanDropDb || ctxCanAdmin) && (
+                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+              )}
+              {ctxCanCreateDb && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateDbConn(ctxMenu.conn);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
+                  {t('ctx.createDatabase')}
+                </button>
+              )}
+              {ctxCanDropDb && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDropDbState({
+                      conn: ctxMenu.conn,
+                      database: ctxMenu.database,
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t('ctx.dropDatabase')}
+                </button>
+              )}
+              {ctxCanAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    openAdmin({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      subTab: ctxCaps?.isAdmin || ctxCaps?.canManageRoles ? 'roles' : 'activity',
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <Shield className="h-3.5 w-3.5 text-indigo-500" />
+                  {t('ctx.openAdmin')}
+                </button>
+              )}
+              {ctxHasAccess && (
+                <>
+                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCtxMenu(null);
+                      void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                    {t('common.refresh')}
+                  </button>
+                </>
+              )}
             </>
           )}
 
@@ -1458,6 +1609,32 @@ export const ObjectExplorer: React.FC = () => {
               </>
             )}
         </div>
+        );
+      })()}
+
+      {/* Reusable Create / Drop Database Modals (accessible to students without Admin tab) */}
+      {createDbConn && (
+        <CreateDatabaseModal
+          connection={createDbConn}
+          capabilities={capabilitiesByConn[createDbConn.id]}
+          locale={locale}
+          onClose={() => setCreateDbConn(null)}
+          onSuccess={() => {
+            notifyDatabasesChanged(createDbConn.id);
+          }}
+        />
+      )}
+
+      {dropDbState && (
+        <DropDatabaseModal
+          connection={dropDbState.conn}
+          databaseName={dropDbState.database}
+          locale={locale}
+          onClose={() => setDropDbState(null)}
+          onSuccess={() => {
+            notifyDatabasesChanged(dropDbState.conn.id);
+          }}
+        />
       )}
 
       {/* Confirmation Modal for TRUNCATE / DROP */}

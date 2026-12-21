@@ -229,6 +229,7 @@ export const SqlIde: React.FC = () => {
     addQueryHistory,
     clearQueryHistory,
     openTransfer,
+    notifyDatabasesChanged,
   } = useAppStore();
 
   const t = useCallback(
@@ -265,7 +266,9 @@ export const SqlIde: React.FC = () => {
     if (!tabConn) return [];
     const cached = metadata[tabConn.id]?.databases;
     if (cached && cached.length > 0) {
-      return cached.map((d) => d.name);
+      const accessible = cached.filter((d) => d.hasAccess !== false);
+      const source = accessible.length > 0 ? accessible : cached;
+      return source.map((d) => d.name);
     }
     return tabConn.database ? [tabConn.database] : [];
   }, [metadata, tabConn]);
@@ -354,6 +357,11 @@ export const SqlIde: React.FC = () => {
           durationMs: res.executionTimeMs,
           rowCount: totalRows,
         });
+
+        // Auto-refresh Object Explorer databases & capabilities after CREATE/DROP DATABASE
+        if (/\b(?:create|drop)\s+database\b/i.test(sqlToRun)) {
+          notifyDatabasesChanged(tab.connectionId);
+        }
       } catch (err) {
         const durationMs = Math.round(performance.now() - startedAt);
         const cancelled = err instanceof ApiError && err.code === 'QUERY_CANCELLED';
@@ -392,7 +400,7 @@ export const SqlIde: React.FC = () => {
         setStopping(false);
       }
     },
-    [addQueryHistory, getSqlToExecute, t, updateSqlTab],
+    [addQueryHistory, getSqlToExecute, notifyDatabasesChanged, t, updateSqlTab],
   );
 
   // Support autoRun when opened via Object Explorer "Select Top 1000 Rows"

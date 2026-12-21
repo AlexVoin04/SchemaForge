@@ -3,6 +3,7 @@ import type {
   AdminActionResponse,
   ApiErrorDetails,
   ApiErrorPayload,
+  ConnectionCapabilities,
   ConnectionRequest,
   ConnectionSummary,
   CreateConnectionResponse,
@@ -36,6 +37,9 @@ import type {
   ServerInfo,
   SessionInfo,
   SqlPreviewResponse,
+  StudentSetupApplyResponse,
+  StudentSetupPreviewResponse,
+  StudentSetupRequest,
   TableDataQueryPayload,
   TableDataResponse,
   TableDefinition,
@@ -282,7 +286,12 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
-  // --- Metadata Introspection ---
+  // --- Metadata Introspection & Capabilities ---
+  getCapabilities: (id: string) =>
+    request<ConnectionCapabilities>(
+      `/api/connections/${encodeURIComponent(id)}/capabilities`,
+    ),
+
   listDatabases: (id: string) =>
     request<{ databases: DatabaseInfo[] }>(
       `/api/connections/${encodeURIComponent(id)}/databases`,
@@ -552,6 +561,18 @@ export const apiClient = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  previewStudentSetup: (id: string, payload: StudentSetupRequest) =>
+    request<StudentSetupPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/student-setup/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  applyStudentSetup: (id: string, payload: StudentSetupRequest) =>
+    request<StudentSetupApplyResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/student-setup/apply`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
 
   listPermissions: (
     id: string,

@@ -999,11 +999,14 @@ mod tests {
                     is_login: true,
                     is_superuser: false,
                     can_create_db: false,
+                    is_db_creator: false,
                     can_create_role: false,
                     is_disabled: false,
                     role_type: "LOGIN ROLE".into(),
                     member_of: vec![],
                     default_database: None,
+                    is_system: false,
+                    is_deletable: true,
                 }])
             }
 
@@ -1304,5 +1307,312 @@ mod tests {
             serde_json::from_slice(&act_res.into_body().collect().await.unwrap().to_bytes())
                 .unwrap();
         assert_eq!(act_json["sessions"][0]["pid"], 4242);
+    }
+
+    #[tokio::test]
+    async fn capabilities_and_student_setup_enforce_permissions() {
+        use async_trait::async_trait;
+        use schemaforge_db_core::{
+            ConnectionCapabilities, DatabaseDriver, DbError, DropDatabaseRequest, QueryOptions,
+            QueryResult, RoleInfo, ServerInfo, StudentSetupStepResult,
+        };
+
+        struct RbacMockDriver {
+            caps: ConnectionCapabilities,
+            roles: Vec<RoleInfo>,
+        }
+
+        #[async_trait]
+        impl DatabaseDriver for RbacMockDriver {
+            fn engine(&self) -> DbEngine {
+                self.caps.engine
+            }
+
+            async fn test_connection(&self) -> Result<ServerInfo, DbError> {
+                Ok(ServerInfo {
+                    engine: self.caps.engine,
+                    version: "MSSQL 2022 Mock".into(),
+                    database: "master".into(),
+                    current_user: self.caps.current_user.clone(),
+                    latency_ms: 1,
+                })
+            }
+
+            async fn execute_query(
+                &self,
+                _sql: &str,
+                _options: QueryOptions,
+            ) -> Result<QueryResult, DbError> {
+                Err(DbError::Unsupported("mock".into()))
+            }
+
+            async fn cancel_query(&self, _query_id: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+
+            async fn close(&self) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+                Ok(self.caps.clone())
+            }
+
+            async fn list_roles(&self, _database: Option<&str>) -> Result<Vec<RoleInfo>, DbError> {
+                Ok(self.roles.clone())
+            }
+
+            async fn drop_database(&self, req: &DropDatabaseRequest) -> Result<String, DbError> {
+                Ok(format!("DROP DATABASE [{}];", req.name))
+            }
+
+            async fn execute_admin_steps(
+                &self,
+                statements: &[String],
+            ) -> Result<Vec<StudentSetupStepResult>, DbError> {
+                Ok(statements
+                    .iter()
+                    .map(|sql| StudentSetupStepResult {
+                        sql: sql.clone(),
+                        ok: true,
+                        error: None,
+                    })
+                    .collect())
+            }
+        }
+
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let token = state.sessions.create_session().await;
+
+        let student_conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "Student MSSQL".into(),
+                None,
+                DbEngine::Mssql,
+                "127.0.0.1".into(),
+                1433,
+                "master".into(),
+                "test".into(),
+                "2022".into(),
+                Arc::new(RbacMockDriver {
+                    caps: ConnectionCapabilities {
+                        engine: DbEngine::Mssql,
+                        current_user: "test".into(),
+                        is_admin: false,
+                        can_create_db: true,
+                        can_drop_any_db: false,
+                        can_manage_roles: false,
+                        can_view_activity: false,
+                        owned_databases: vec!["test-db".into()],
+                        accessible_databases: vec!["master".into(), "test-db".into()],
+                    },
+                    roles: vec![],
+                }),
+            )
+            .await;
+
+        let admin_conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "Admin MSSQL".into(),
+                None,
+                DbEngine::Mssql,
+                "127.0.0.1".into(),
+                1433,
+                "master".into(),
+                "sa".into(),
+                "2022".into(),
+                Arc::new(RbacMockDriver {
+                    caps: ConnectionCapabilities {
+                        engine: DbEngine::Mssql,
+                        current_user: "sa".into(),
+                        is_admin: true,
+                        can_create_db: true,
+                        can_drop_any_db: true,
+                        can_manage_roles: true,
+                        can_view_activity: true,
+                        owned_databases: vec![],
+                        accessible_databases: vec!["master".into(), "test-db".into()],
+                    },
+                    roles: vec![
+                        RoleInfo {
+                            name: "sa".into(),
+                            is_login: true,
+                            is_superuser: true,
+                            can_create_db: true,
+                            is_db_creator: false,
+                            can_create_role: true,
+                            is_disabled: false,
+                            role_type: "SQL_LOGIN".into(),
+                            member_of: vec!["sysadmin".into()],
+                            default_database: Some("master".into()),
+                            is_system: true,
+                            is_deletable: false,
+                        },
+                        RoleInfo {
+                            name: "test".into(),
+                            is_login: true,
+                            is_superuser: false,
+                            can_create_db: true,
+                            is_db_creator: true,
+                            can_create_role: false,
+                            is_disabled: false,
+                            role_type: "SQL_LOGIN".into(),
+                            member_of: vec!["dbcreator".into()],
+                            default_database: Some("master".into()),
+                            is_system: false,
+                            is_deletable: true,
+                        },
+                    ],
+                }),
+            )
+            .await;
+
+        let app = build_router(state);
+
+        // 1. Capabilities endpoint works for student
+        let caps_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/capabilities", student_conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(caps_res.status(), StatusCode::OK);
+        let caps_json: serde_json::Value =
+            serde_json::from_slice(&caps_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(caps_json["isAdmin"], false);
+        assert_eq!(caps_json["canCreateDb"], true);
+        assert_eq!(caps_json["canDropAnyDb"], false);
+
+        // 2. Student cannot drop someone else's DB -> 403
+        let drop_other = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/databases/drop",
+                        student_conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        r#"{"name":"test2","confirmName":"test2","forceDisconnect":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(drop_other.status(), StatusCode::FORBIDDEN);
+
+        // 3. Student CAN drop own DB -> 200
+        let drop_own = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/databases/drop",
+                        student_conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        r#"{"name":"test-db","confirmName":"test-db","forceDisconnect":false}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(drop_own.status(), StatusCode::OK);
+
+        // 4. Student cannot access student-setup preview -> 403
+        let student_setup_denied = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/preview",
+                        student_conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(r#"{"targetLogins":["test"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(student_setup_denied.status(), StatusCode::FORBIDDEN);
+
+        // 5. Admin can preview & apply student-setup; `sa` is skipped, `test` gets dbcreator removed + added to student_role
+        let setup_body = serde_json::json!({
+            "roleName": "student_role",
+            "targetLogins": ["sa", "test"],
+            "removeDbCreator": true,
+            "grantCreateAnyDb": true,
+            "denyViewAnyDb": false
+        })
+        .to_string();
+
+        let preview_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/preview",
+                        admin_conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(setup_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_res.status(), StatusCode::OK);
+        let preview_json: serde_json::Value =
+            serde_json::from_slice(&preview_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(preview_json["affectedLogins"], serde_json::json!(["test"]));
+        assert_eq!(
+            preview_json["dbcreatorRemovals"],
+            serde_json::json!(["test"])
+        );
+        assert_eq!(preview_json["skippedLogins"].as_array().unwrap().len(), 1);
+
+        let apply_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/apply",
+                        admin_conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(setup_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(apply_res.status(), StatusCode::OK);
+        let apply_json: serde_json::Value =
+            serde_json::from_slice(&apply_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(apply_json["ok"], true);
+        assert_eq!(apply_json["failedSteps"], 0);
+        assert!(apply_json["succeededSteps"].as_u64().unwrap() >= 4);
     }
 }

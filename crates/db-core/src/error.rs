@@ -8,6 +8,9 @@ pub enum DbError {
     #[error("Authentication failed: {0}")]
     AuthenticationFailed(String),
 
+    #[error("Permission denied: {0}")]
+    PermissionDenied(String),
+
     #[error("Host is not allowed by ALLOWED_DB_HOSTS policy: {0}")]
     HostNotAllowed(String),
 
@@ -49,6 +52,7 @@ impl DbError {
         match self {
             DbError::ConnectionFailed(_) => "CONNECTION_FAILED",
             DbError::AuthenticationFailed(_) => "AUTHENTICATION_FAILED",
+            DbError::PermissionDenied(_) => "PERMISSION_DENIED",
             DbError::HostNotAllowed(_) => "HOST_NOT_ALLOWED",
             DbError::InvalidIdentifier(_) => "INVALID_IDENTIFIER",
             DbError::InvalidConfig(_) => "INVALID_CONFIG",

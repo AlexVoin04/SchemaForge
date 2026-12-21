@@ -17,8 +17,9 @@ use uuid::Uuid;
 
 use crate::admin::{
     build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
-    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
-    DropDatabaseRequest, DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+    build_permission_sql, is_role_deletable, is_system_role, ActivitySession,
+    CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest, DropRoleRequest,
+    PermissionEntry, PermissionRequest, RoleInfo, StudentSetupStepResult,
 };
 use crate::driver::{
     BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
@@ -26,11 +27,11 @@ use crate::driver::{
 use crate::ensure_crypto_provider;
 use crate::error::DbError;
 use crate::models::{
-    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
-    ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode,
-    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo,
-    SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
-    TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
+    DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel,
+    MssqlAuthMode, QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo,
+    ServerInfo, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
+    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
 use crate::sql::{
@@ -865,6 +866,100 @@ impl DatabaseDriver for MssqlDriver {
 
     // --- Stage 2: Metadata Introspection ---
 
+    async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+
+        let res = async {
+            let caps_sql = "SELECT
+                    CAST(SUSER_SNAME() AS NVARCHAR(256)) AS current_user_name,
+                    CAST(CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1 THEN 1 ELSE 0 END AS BIT) AS is_admin,
+                    CAST(CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1
+                                   OR ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0) = 1
+                                   OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'CREATE ANY DATABASE'), 0) = 1
+                              THEN 1 ELSE 0 END AS BIT) AS can_create_db,
+                    CAST(CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1
+                                   OR ISNULL(IS_SRVROLEMEMBER('dbcreator'), 0) = 1
+                                   OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE'), 0) = 1
+                              THEN 1 ELSE 0 END AS BIT) AS can_drop_any_db,
+                    CAST(CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1
+                                   OR ISNULL(IS_SRVROLEMEMBER('securityadmin'), 0) = 1
+                                   OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN'), 0) = 1
+                              THEN 1 ELSE 0 END AS BIT) AS can_manage_roles,
+                    CAST(CASE WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1
+                                   OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE'), 0) = 1
+                                   OR ISNULL(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE'), 0) = 1
+                              THEN 1 ELSE 0 END AS BIT) AS can_view_activity";
+
+            let row = conn
+                .client
+                .simple_query(caps_sql)
+                .await
+                .map_err(map_tiberius_error)?
+                .into_row()
+                .await
+                .map_err(map_tiberius_error)?
+                .ok_or_else(|| {
+                    DbError::Internal("SQL Server returned no capabilities row".to_string())
+                })?;
+
+            let current_user = row.get::<&str, _>(0).unwrap_or_default().to_string();
+            let is_admin = row.get::<bool, _>(1).unwrap_or(false);
+            let can_create_db = row.get::<bool, _>(2).unwrap_or(false);
+            let can_drop_any_db = row.get::<bool, _>(3).unwrap_or(false);
+            let can_manage_roles = row.get::<bool, _>(4).unwrap_or(false);
+            let can_view_activity = row.get::<bool, _>(5).unwrap_or(false);
+
+            let db_rows = conn
+                .client
+                .simple_query(
+                    "SELECT CAST(name AS NVARCHAR(256)),
+                            CAST(CASE WHEN owner_sid = SUSER_SID() THEN 1 ELSE 0 END AS BIT),
+                            CAST(CASE WHEN ISNULL(HAS_DBACCESS(name), 0) = 1 THEN 1 ELSE 0 END AS BIT)
+                     FROM sys.databases
+                     WHERE state = 0
+                     ORDER BY name ASC",
+                )
+                .await
+                .map_err(map_tiberius_error)?
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?;
+
+            let mut owned_databases = Vec::new();
+            let mut accessible_databases = Vec::new();
+            for r in db_rows {
+                let name = r.get::<&str, _>(0).unwrap_or_default().to_string();
+                let is_owner = r.get::<bool, _>(1).unwrap_or(false);
+                let has_access = r.get::<bool, _>(2).unwrap_or(false);
+                if is_owner {
+                    owned_databases.push(name.clone());
+                }
+                if has_access {
+                    accessible_databases.push(name);
+                }
+            }
+
+            Ok::<ConnectionCapabilities, DbError>(ConnectionCapabilities {
+                engine: DbEngine::Mssql,
+                current_user,
+                is_admin,
+                can_create_db,
+                can_drop_any_db,
+                can_manage_roles,
+                can_view_activity,
+                owned_databases,
+                accessible_databases,
+            })
+        }
+        .await;
+
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
+    }
+
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
         let pool = self.acquire_pool().await?;
         let mut conn = pool.get().await.map_err(map_bb8_error)?;
@@ -874,7 +969,10 @@ impl DatabaseDriver for MssqlDriver {
                 .client
                 .simple_query(
                     "SELECT CAST(name AS NVARCHAR(256)),
-                            CAST(CASE WHEN database_id <= 4 THEN 1 ELSE 0 END AS BIT)
+                            CAST(CASE WHEN database_id <= 4 THEN 1 ELSE 0 END AS BIT) AS is_system,
+                            CAST(CASE WHEN ISNULL(HAS_DBACCESS(name), 0) = 1 THEN 1 ELSE 0 END AS BIT) AS has_access,
+                            CAST(CASE WHEN owner_sid = SUSER_SID() THEN 1 ELSE 0 END AS BIT) AS is_owner,
+                            CAST(SUSER_SNAME(owner_sid) AS NVARCHAR(256)) AS owner_name
                      FROM sys.databases
                      WHERE state = 0
                      ORDER BY CASE WHEN database_id <= 4 THEN 1 ELSE 0 END ASC, name ASC",
@@ -888,6 +986,9 @@ impl DatabaseDriver for MssqlDriver {
                     .map(|r| DatabaseInfo {
                         name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
                         is_system: r.get::<bool, _>(1).unwrap_or(false),
+                        has_access: r.get::<bool, _>(2).unwrap_or(false),
+                        is_owner: r.get::<bool, _>(3).unwrap_or(false),
+                        owner_name: r.get::<&str, _>(4).map(str::to_string),
                     })
                     .collect(),
             )
@@ -2070,14 +2171,62 @@ impl DatabaseDriver for MssqlDriver {
         let mut conn = pool.get().await.map_err(map_bb8_error)?;
 
         let res = async {
-            // Query server logins first
-            let sql = "SELECT sp.name,
-                              sp.type_desc,
+            let mut memberships: HashMap<String, Vec<String>> = HashMap::new();
+            let mem_sql = "SELECT CAST(m.name AS NVARCHAR(256)) AS member_name,
+                                  CAST(r.name AS NVARCHAR(256)) AS role_name
+                           FROM sys.server_role_members srm
+                           JOIN sys.server_principals m ON m.principal_id = srm.member_principal_id
+                           JOIN sys.server_principals r ON r.principal_id = srm.role_principal_id
+                           ORDER BY m.name, r.name";
+            if let Ok(stream) = conn.client.simple_query(mem_sql).await {
+                if let Ok(rows) = stream.into_first_result().await {
+                    for r in rows {
+                        let member = r
+                            .try_get::<&str, _>(0)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        let role = r
+                            .try_get::<&str, _>(1)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_default()
+                            .to_string();
+                        if !member.is_empty() && !role.is_empty() {
+                            let entry = memberships.entry(member).or_default();
+                            if !entry.iter().any(|x| x.eq_ignore_ascii_case(&role)) {
+                                entry.push(role);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Query server logins and server roles
+            let sql = "SELECT CAST(sp.name AS NVARCHAR(256)),
+                              CAST(sp.type_desc AS NVARCHAR(64)),
                               CAST(sp.is_disabled AS BIT) AS is_disabled,
-                              sp.default_database_name,
+                              CAST(sp.default_database_name AS NVARCHAR(256)),
                               CAST(ISNULL(IS_SRVROLEMEMBER('sysadmin', sp.name), 0) AS BIT) AS is_sysadmin,
                               CAST(ISNULL(IS_SRVROLEMEMBER('dbcreator', sp.name), 0) AS BIT) AS is_dbcreator,
-                              CAST(ISNULL(IS_SRVROLEMEMBER('securityadmin', sp.name), 0) AS BIT) AS is_secadmin
+                              CAST(ISNULL(IS_SRVROLEMEMBER('securityadmin', sp.name), 0) AS BIT) AS is_secadmin,
+                              CAST(CASE WHEN EXISTS (
+                                  SELECT 1
+                                  FROM sys.server_permissions perm
+                                  WHERE perm.permission_name = 'CREATE ANY DATABASE'
+                                    AND perm.state IN ('G', 'W')
+                                    AND (
+                                        perm.grantee_principal_id = sp.principal_id
+                                        OR perm.grantee_principal_id IN (
+                                            SELECT srm.role_principal_id
+                                            FROM sys.server_role_members srm
+                                            WHERE srm.member_principal_id = sp.principal_id
+                                        )
+                                    )
+                              ) THEN 1 ELSE 0 END AS BIT) AS has_create_any_db,
+                              CAST(ISNULL(sp.is_fixed_role, 0) AS BIT) AS is_fixed_role,
+                              CAST(SUSER_SNAME() AS NVARCHAR(256)) AS current_login
                        FROM sys.server_principals sp
                        WHERE sp.type IN ('S', 'U', 'G', 'R')
                          AND sp.name NOT LIKE '##%'
@@ -2085,48 +2234,92 @@ impl DatabaseDriver for MssqlDriver {
                        ORDER BY CASE WHEN sp.type = 'R' THEN 1 ELSE 0 END, sp.name ASC";
 
             let mut roles = Vec::new();
-            if let Ok(stream) = conn.client.simple_query(sql).await {
-                if let Ok(rows) = stream.into_first_result().await {
-                    for r in rows {
-                        let name = r.try_get::<&str, _>(0).ok().flatten().unwrap_or_default().to_string();
-                        let type_desc = r.try_get::<&str, _>(1).ok().flatten().unwrap_or("SQL_LOGIN").to_string();
-                        let is_disabled = r.try_get::<bool, _>(2).ok().flatten().unwrap_or(false);
-                        let default_db = r.try_get::<&str, _>(3).ok().flatten().map(str::to_string);
-                        let is_sysadmin = r.try_get::<bool, _>(4).ok().flatten().unwrap_or(false);
-                        let is_dbcreator = r.try_get::<bool, _>(5).ok().flatten().unwrap_or(false);
-                        let is_secadmin = r.try_get::<bool, _>(6).ok().flatten().unwrap_or(false);
-                        let is_login = type_desc != "SERVER_ROLE";
+            let mut current_login = String::new();
+            let stream = conn
+                .client
+                .simple_query(sql)
+                .await
+                .map_err(map_tiberius_error)?;
+            let rows = stream
+                .into_first_result()
+                .await
+                .map_err(map_tiberius_error)?;
 
-                        let mut member_of = Vec::new();
-                        if is_sysadmin {
-                            member_of.push("sysadmin".to_string());
-                        }
-                        if is_dbcreator {
-                            member_of.push("dbcreator".to_string());
-                        }
-                        if is_secadmin {
-                            member_of.push("securityadmin".to_string());
-                        }
-
-                        roles.push(RoleInfo {
-                            name,
-                            is_login,
-                            is_superuser: is_sysadmin,
-                            can_create_db: is_sysadmin || is_dbcreator,
-                            can_create_role: is_sysadmin || is_secadmin,
-                            is_disabled,
-                            role_type: type_desc,
-                            member_of,
-                            default_database: default_db,
-                        });
-                    }
+            for r in rows {
+                let name = r
+                    .try_get::<&str, _>(0)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_string();
+                let type_desc = r
+                    .try_get::<&str, _>(1)
+                    .ok()
+                    .flatten()
+                    .unwrap_or("SQL_LOGIN")
+                    .to_string();
+                let is_disabled = r.try_get::<bool, _>(2).ok().flatten().unwrap_or(false);
+                let default_db = r.try_get::<&str, _>(3).ok().flatten().map(str::to_string);
+                let is_sysadmin = r.try_get::<bool, _>(4).ok().flatten().unwrap_or(false);
+                let is_dbcreator = r.try_get::<bool, _>(5).ok().flatten().unwrap_or(false);
+                let is_secadmin = r.try_get::<bool, _>(6).ok().flatten().unwrap_or(false);
+                let has_create_any_db = r.try_get::<bool, _>(7).ok().flatten().unwrap_or(false);
+                let is_fixed_role = r.try_get::<bool, _>(8).ok().flatten().unwrap_or(false);
+                if current_login.is_empty() {
+                    current_login = r
+                        .try_get::<&str, _>(9)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
+                        .to_string();
                 }
+
+                let is_login = type_desc != "SERVER_ROLE";
+                let mut member_of = memberships
+                    .remove(&name.to_ascii_lowercase())
+                    .unwrap_or_default();
+                if is_sysadmin && !member_of.iter().any(|m| m.eq_ignore_ascii_case("sysadmin")) {
+                    member_of.push("sysadmin".to_string());
+                }
+                if is_dbcreator && !member_of.iter().any(|m| m.eq_ignore_ascii_case("dbcreator")) {
+                    member_of.push("dbcreator".to_string());
+                }
+                if is_secadmin
+                    && !member_of
+                        .iter()
+                        .any(|m| m.eq_ignore_ascii_case("securityadmin"))
+                {
+                    member_of.push("securityadmin".to_string());
+                }
+
+                let is_system =
+                    is_fixed_role || is_system_role(DbEngine::Mssql, &name, &type_desc);
+                let is_deletable = !is_system
+                    && is_role_deletable(DbEngine::Mssql, &name, &type_desc, &current_login);
+
+                roles.push(RoleInfo {
+                    name,
+                    is_login,
+                    is_superuser: is_sysadmin,
+                    can_create_db: is_sysadmin || is_dbcreator || has_create_any_db,
+                    is_db_creator: is_dbcreator,
+                    can_create_role: is_sysadmin || is_secadmin,
+                    is_disabled,
+                    role_type: type_desc,
+                    member_of,
+                    default_database: default_db,
+                    is_system,
+                    is_deletable,
+                });
             }
 
-            // Also include database roles from the active database
-            if database.is_some() || !self.default_database.is_empty() {
-                let _ = self.switch_database(&mut conn, database).await;
-                let db_sql = "SELECT dp.name, dp.type_desc
+            // Also include database roles from the active database if accessible
+            if (database.is_some() || !self.default_database.is_empty())
+                && self.switch_database(&mut conn, database).await.is_ok()
+            {
+                let db_sql = "SELECT CAST(dp.name AS NVARCHAR(256)),
+                                     CAST(dp.type_desc AS NVARCHAR(64)),
+                                     CAST(ISNULL(dp.is_fixed_role, 0) AS BIT) AS is_fixed_role
                               FROM sys.database_principals dp
                               WHERE dp.type IN ('R', 'S', 'U')
                                 AND dp.principal_id > 4
@@ -2135,19 +2328,46 @@ impl DatabaseDriver for MssqlDriver {
                 if let Ok(stream) = conn.client.simple_query(db_sql).await {
                     if let Ok(rows) = stream.into_first_result().await {
                         for r in rows {
-                            let name = r.try_get::<&str, _>(0).ok().flatten().unwrap_or_default().to_string();
-                            let type_desc = r.try_get::<&str, _>(1).ok().flatten().unwrap_or("DATABASE_ROLE").to_string();
-                            if !roles.iter().any(|existing| existing.name.eq_ignore_ascii_case(&name)) {
+                            let name = r
+                                .try_get::<&str, _>(0)
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default()
+                                .to_string();
+                            let type_desc = r
+                                .try_get::<&str, _>(1)
+                                .ok()
+                                .flatten()
+                                .unwrap_or("DATABASE_ROLE")
+                                .to_string();
+                            let is_fixed =
+                                r.try_get::<bool, _>(2).ok().flatten().unwrap_or(false);
+                            if !roles
+                                .iter()
+                                .any(|existing| existing.name.eq_ignore_ascii_case(&name))
+                            {
+                                let is_system = is_fixed
+                                    || is_system_role(DbEngine::Mssql, &name, &type_desc);
+                                let is_deletable = !is_system
+                                    && is_role_deletable(
+                                        DbEngine::Mssql,
+                                        &name,
+                                        &type_desc,
+                                        &current_login,
+                                    );
                                 roles.push(RoleInfo {
                                     name,
                                     is_login: type_desc != "DATABASE_ROLE",
                                     is_superuser: false,
                                     can_create_db: false,
+                                    is_db_creator: false,
                                     can_create_role: false,
                                     is_disabled: false,
                                     role_type: type_desc,
                                     member_of: Vec::new(),
                                     default_database: database.map(str::to_string),
+                                    is_system,
+                                    is_deletable,
                                 });
                             }
                         }
@@ -2384,6 +2604,53 @@ impl DatabaseDriver for MssqlDriver {
             conn.broken = true;
         }
         res
+    }
+
+    async fn execute_admin_steps(
+        &self,
+        statements: &[String],
+    ) -> Result<Vec<StudentSetupStepResult>, DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        if let Err(e) = self.switch_database(&mut conn, Some("master")).await {
+            conn.broken = true;
+            return Err(e);
+        }
+
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in statements {
+            let step_res = match conn.client.simple_query(stmt).await {
+                Ok(stream) => stream
+                    .into_results()
+                    .await
+                    .map(|_| ())
+                    .map_err(map_tiberius_error),
+                Err(e) => Err(map_tiberius_error(e)),
+            };
+            match step_res {
+                Ok(()) => results.push(StudentSetupStepResult {
+                    sql: stmt.clone(),
+                    ok: true,
+                    error: None,
+                }),
+                Err(err) => {
+                    let is_transport = matches!(
+                        err,
+                        DbError::ConnectionFailed(_) | DbError::Timeout(_) | DbError::PoolError(_)
+                    );
+                    results.push(StudentSetupStepResult {
+                        sql: stmt.clone(),
+                        ok: false,
+                        error: Some(err.to_string()),
+                    });
+                    if is_transport {
+                        conn.broken = true;
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(results)
     }
 }
 

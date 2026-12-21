@@ -4,14 +4,14 @@ use tokio::sync::mpsc;
 
 use crate::admin::{
     ActivitySession, CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest,
-    DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+    DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo, StudentSetupStepResult,
 };
 use crate::error::DbError;
 use crate::models::{
-    CellValue, ColumnInfo, ColumnMeta, DatabaseInfo, DbEngine, ExplainOptions, ExplainResult,
-    QueryOptions, QueryResult, RoutineInfo, SchemaInfo, ServerInfo, TableDataRequest,
-    TableDataResponse, TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest,
-    TableMutationResult, ViewInfo,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, DatabaseInfo, DbEngine,
+    ExplainOptions, ExplainResult, QueryOptions, QueryResult, RoutineInfo, SchemaInfo, ServerInfo,
+    TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
+    TableMutationRequest, TableMutationResult, ViewInfo,
 };
 
 #[derive(Debug, Clone)]
@@ -58,6 +58,13 @@ pub trait DatabaseDriver: Send + Sync {
     async fn close(&self) -> Result<(), DbError>;
 
     // --- Stage 2: Metadata Introspection (lazy by levels) ---
+
+    async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+        Err(DbError::Unsupported(format!(
+            "get_capabilities is not implemented for {}",
+            self.engine()
+        )))
+    }
 
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
         Err(DbError::Unsupported(format!(
@@ -284,6 +291,18 @@ pub trait DatabaseDriver: Send + Sync {
     async fn terminate_backend_session(&self, _pid: i32) -> Result<bool, DbError> {
         Err(DbError::Unsupported(format!(
             "terminate_backend_session is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    /// Executes a sequence of administrative statements (in `master` for SQL Server,
+    /// or the default maintenance database for PostgreSQL) and returns per-step outcomes.
+    async fn execute_admin_steps(
+        &self,
+        _statements: &[String],
+    ) -> Result<Vec<StudentSetupStepResult>, DbError> {
+        Err(DbError::Unsupported(format!(
+            "execute_admin_steps is not implemented for {}",
             self.engine()
         )))
     }

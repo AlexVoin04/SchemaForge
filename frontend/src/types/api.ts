@@ -128,9 +128,24 @@ export interface QueryResult {
 
 // --- Stage 2: Metadata ---
 
+export interface ConnectionCapabilities {
+  engine: DbEngine;
+  currentUser: string;
+  isAdmin: boolean;
+  canCreateDb: boolean;
+  canDropAnyDb: boolean;
+  canManageRoles: boolean;
+  canViewActivity: boolean;
+  ownedDatabases: string[];
+  accessibleDatabases: string[];
+}
+
 export interface DatabaseInfo {
   name: string;
   isSystem: boolean;
+  hasAccess: boolean;
+  isOwner: boolean;
+  ownerName?: string;
 }
 
 export interface SchemaInfo {
@@ -620,6 +635,7 @@ export interface CreateDatabaseRequest {
   encoding?: string;
   collation?: string;
   owner?: string;
+  restrictPublicConnect?: boolean;
 }
 
 export interface DropDatabaseRequest {
@@ -633,11 +649,14 @@ export interface RoleInfo {
   isLogin: boolean;
   isSuperuser: boolean;
   canCreateDb: boolean;
+  isDbCreator?: boolean;
   canCreateRole: boolean;
   isDisabled: boolean;
   roleType: string;
   memberOf: string[];
   defaultDatabase?: string;
+  isSystem?: boolean;
+  isDeletable?: boolean;
 }
 
 export interface CreateRoleRequest {
@@ -646,8 +665,53 @@ export interface CreateRoleRequest {
   canLogin: boolean;
   isSuperuser: boolean;
   canCreateDb: boolean;
+  isDbCreator?: boolean;
+  denyViewAnyDb?: boolean;
+  addToRole?: string;
   canCreateRole: boolean;
   database?: string;
+}
+
+export interface StudentSetupRequest {
+  roleName?: string;
+  targetLogins: string[];
+  removeDbCreator: boolean;
+  grantCreateAnyDb: boolean;
+  denyViewAnyDb: boolean;
+  revokePublicConnectDatabases?: string[];
+}
+
+export interface StudentSetupSkippedLogin {
+  name: string;
+  reason: string;
+}
+
+export interface StudentSetupPreviewResponse {
+  engine: DbEngine;
+  roleName: string;
+  sql: string;
+  statements: string[];
+  affectedLogins: string[];
+  dbcreatorRemovals: string[];
+  skippedLogins: StudentSetupSkippedLogin[];
+  revokedDatabases: string[];
+}
+
+export interface StudentSetupStepResult {
+  sql: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface StudentSetupApplyResponse {
+  ok: boolean;
+  roleName: string;
+  affectedLogins: string[];
+  skippedLogins: StudentSetupSkippedLogin[];
+  succeededSteps: number;
+  failedSteps: number;
+  steps: StudentSetupStepResult[];
+  sql: string;
 }
 
 export interface DropRoleRequest {

@@ -12,9 +12,11 @@ use std::sync::{Arc, Once};
 
 pub use admin::{
     build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
-    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
+    build_permission_sql, build_student_setup_plan, is_role_deletable, is_system_role,
+    student_setup_skip_reason, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
     DropDatabaseRequest, DropRoleRequest, PermissionAction, PermissionEntry, PermissionRequest,
-    PermissionTargetKind, RoleInfo,
+    PermissionTargetKind, RoleInfo, StudentSetupApplyResponse, StudentSetupPreviewResponse,
+    StudentSetupRequest, StudentSetupSkippedLogin, StudentSetupStepResult,
 };
 pub use ddl::{
     diff_diagram, diff_table, generate_diagram_ddl, generate_full_create_ddl,
@@ -29,13 +31,13 @@ pub use driver::{
 pub use drivers::{MssqlDriver, PostgresDriver};
 pub use error::DbError;
 pub use models::{
-    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
-    ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec, ForeignKeyInfo,
-    IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions, QueryResult,
-    ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind, SecretString,
-    ServerInfo, SortDirection,
-    SortSpec, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
-    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
+    DatabaseInfo, DbEngine, ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec,
+    ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions,
+    QueryResult, ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind,
+    SecretString, ServerInfo, SortDirection, SortSpec, SslMode, TableDataRequest,
+    TableDataResponse, TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest,
+    TableMutationResult, TriggerInfo, ViewInfo,
 };
 pub use security::{quote_identifier, quote_qualified_name, AllowedHosts};
 pub use sql::{

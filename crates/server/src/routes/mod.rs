@@ -49,7 +49,11 @@ pub fn api_router(state: AppState) -> Router<AppState> {
         .route("/connections/{id}/query", post(connections::execute_query))
         .route("/connections/{id}/cancel", post(connections::cancel_query))
         .route("/connections/{id}/explain", post(connections::explain_query))
-        // Metadata introspection (lazy levels)
+        // Metadata introspection (lazy levels) & capabilities
+        .route(
+            "/connections/{id}/capabilities",
+            get(metadata::get_capabilities),
+        )
         .route(
             "/connections/{id}/databases",
             get(metadata::list_databases),
@@ -148,6 +152,14 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             post(admin::preview_drop_role),
         )
         .route("/connections/{id}/admin/roles/drop", post(admin::drop_role))
+        .route(
+            "/connections/{id}/admin/student-setup/preview",
+            post(admin::preview_student_setup),
+        )
+        .route(
+            "/connections/{id}/admin/student-setup/apply",
+            post(admin::apply_student_setup),
+        )
         .route(
             "/connections/{id}/admin/permissions",
             get(admin::list_permissions).post(admin::apply_permission),
