@@ -88,6 +88,9 @@ export interface SqlTab {
   connectionId: string;
   database: string;
   sql: string;
+  fileName?: string;
+  savedContent?: string;
+  isDirty?: boolean;
   running: boolean;
   activeQueryId: string | null;
   result: QueryResult | null;
@@ -222,15 +225,27 @@ let tabSequence = 1;
 
 function createSqlTabObj(
   conn: ConnectionSummary,
-  opts?: { title?: string; database?: string; sql?: string; autoRun?: boolean },
+  opts?: {
+    title?: string;
+    database?: string;
+    sql?: string;
+    autoRun?: boolean;
+    fileName?: string;
+    savedContent?: string;
+  },
 ): SqlTab {
   const num = tabSequence++;
+  const initialSql = opts?.sql ?? makeDefaultSql(conn);
+  const baseline = opts?.savedContent ?? initialSql;
   return {
     id: makeId(),
-    title: opts?.title ?? `SQL #${num}`,
+    title: opts?.title ?? opts?.fileName ?? `SQL #${num}`,
     connectionId: conn.id,
     database: opts?.database ?? conn.database,
-    sql: opts?.sql ?? makeDefaultSql(conn),
+    sql: initialSql,
+    fileName: opts?.fileName,
+    savedContent: baseline,
+    isDirty: initialSql !== baseline,
     running: false,
     activeQueryId: null,
     result: null,
@@ -308,6 +323,8 @@ interface AppState {
     title?: string;
     sql?: string;
     autoRun?: boolean;
+    fileName?: string;
+    savedContent?: string;
   }) => string | null;
   closeSqlTab: (tabId: string) => void;
   setActiveSqlTabId: (tabId: string) => void;
@@ -735,7 +752,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSqlTab: (tabId, patch) => {
     set((state) => ({
-      sqlTabs: state.sqlTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+      sqlTabs: state.sqlTabs.map((t) => {
+        if (t.id !== tabId) return t;
+        const next = { ...t, ...patch };
+        if ('sql' in patch || 'savedContent' in patch) {
+          const baseline = next.savedContent ?? '';
+          next.isDirty = next.sql !== baseline;
+        }
+        return next;
+      }),
     }));
   },
 

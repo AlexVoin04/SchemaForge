@@ -90,13 +90,6 @@ const minimapNodeColor = (n: ErdTableNodeType): string => {
   return '#6366f1';
 };
 
-const MARKER_VARIANTS: { name: string; color: string }[] = [
-  { name: 'default', color: '#64748b' },
-  { name: 'active', color: '#6366f1' },
-  { name: 'added', color: '#10b981' },
-  { name: 'deleted', color: '#f43f5e' },
-];
-
 function parseHandleColumn(handleId?: string | null): string | null {
   if (!handleId || !handleId.startsWith('col:')) return null;
   const withoutPrefix = handleId.slice(4);
@@ -1493,46 +1486,6 @@ const ErdCanvasInner: React.FC = () => {
             minZoom={0.15}
             maxZoom={2.5}
           >
-            {/* Crow's Foot SVG Markers */}
-            <svg style={{ position: 'absolute', width: 0, height: 0 }} aria-hidden="true">
-              <defs>
-                {MARKER_VARIANTS.map((v) => (
-                  <React.Fragment key={v.name}>
-                    <marker
-                      id={`erd-one-${v.name}`}
-                      markerWidth="14"
-                      markerHeight="14"
-                      viewBox="0 0 14 14"
-                      refX="12"
-                      refY="7"
-                      orient="auto-start-reverse"
-                    >
-                      <line x1="9" y1="2" x2="9" y2="12" stroke={v.color} strokeWidth="1.8" />
-                      <line x1="5" y1="2" x2="5" y2="12" stroke={v.color} strokeWidth="1.8" />
-                    </marker>
-                    <marker
-                      id={`erd-many-${v.name}`}
-                      markerWidth="16"
-                      markerHeight="16"
-                      viewBox="0 0 16 16"
-                      refX="2"
-                      refY="8"
-                      orient="auto-start-reverse"
-                    >
-                      <path
-                        d="M 14 2 L 2 8 L 14 14"
-                        fill="none"
-                        stroke={v.color}
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                      <line x1="14" y1="3" x2="14" y2="13" stroke={v.color} strokeWidth="1.5" />
-                    </marker>
-                  </React.Fragment>
-                ))}
-              </defs>
-            </svg>
-
             <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} />
             <Controls position="bottom-left" />
             <MiniMap

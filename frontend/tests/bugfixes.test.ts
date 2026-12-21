@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  CARDINALITY_ATTACH_OFFSET,
+  computeCardinalityGeometry,
+  getOutwardVector,
+  isCardinalityStrictlyOutside,
+  type CardinalityDirection,
+  type CardinalityKind,
+} from '../src/components/erd/erdCardinality.ts';
+import {
   parseMssqlShowPlanXml,
   parsePgExplainJson,
   SHOWPLAN_NS,
 } from '../src/utils/executionPlanParser.ts';
+import {
+  buildDefaultSqlFileName,
+  decodeSqlBytes,
+} from '../src/utils/sqlFileUtils.ts';
 import {
   containsDatabaseDdl,
   getAccessibleDatabasesForConnection,
@@ -383,4 +395,122 @@ test('getAccessibleDatabasesForConnection strictly isolates by connectionId and 
     defaultDatabase: 'postgres',
   });
   assert.deepEqual(unknownDbs, ['postgres']);
+});
+
+// ============================================================================
+// 4. ERD inline cardinality marker geometry tests (all 4 directions)
+// ============================================================================
+
+test('computeCardinalityGeometry places inline symbols strictly outside node boundary for all 4 directions', () => {
+  const directions: CardinalityDirection[] = ['left', 'right', 'top', 'bottom'];
+  const kinds: CardinalityKind[] = ['one', 'many'];
+  const anchorX = 120;
+  const anchorY = 240;
+
+  for (const dir of directions) {
+    const { dx, dy } = getOutwardVector(dir);
+    for (const kind of kinds) {
+      const geo = computeCardinalityGeometry(anchorX, anchorY, dir, kind);
+      assert.equal(geo.direction, dir);
+      assert.equal(geo.kind, kind);
+
+      // Every single point (stem, bars, crow's foot prongs, apex) must lie strictly outside the node border
+      assert.equal(
+        isCardinalityStrictlyOutside(geo),
+        true,
+        `Expected ${kind} marker on ${dir} side to lie strictly outside node boundary`,
+      );
+
+      // Connecting edge attachment point sits at exact fixed pixel offset along outward normal
+      assert.equal(geo.edgeAttach.x, anchorX + dx * CARDINALITY_ATTACH_OFFSET);
+      assert.equal(geo.edgeAttach.y, anchorY + dy * CARDINALITY_ATTACH_OFFSET);
+
+      // Verify perpendicular span matches fixed pixel geometry
+      assert.ok(geo.points.length >= 6);
+      assert.ok(geo.segments.length >= 3);
+
+      if (kind === 'one') {
+        assert.equal(geo.forkPath, '');
+      } else {
+        assert.ok(geo.forkPath.startsWith('M '));
+        assert.ok(geo.forkPath.includes(' L '));
+      }
+    }
+  }
+});
+
+// ============================================================================
+// 5. SQL file byte decoding tests (UTF-8, UTF-8 with BOM, Windows-1251)
+// ============================================================================
+
+test('decodeSqlBytes handles UTF-8, UTF-8 with BOM, and Windows-1251 Cyrillic scripts', () => {
+  const encoder = new TextEncoder();
+  const sample = "SELECT N'Привет, мир!' AS greeting;";
+
+  // Plain UTF-8
+  const utf8Bytes = encoder.encode(sample);
+  const utf8Result = decodeSqlBytes(utf8Bytes);
+  assert.equal(utf8Result.encoding, 'utf-8');
+  assert.equal(utf8Result.text, sample);
+
+  // UTF-8 with BOM (EF BB BF) — BOM must be stripped
+  const bomBytes = new Uint8Array(3 + utf8Bytes.length);
+  bomBytes.set([0xef, 0xbb, 0xbf], 0);
+  bomBytes.set(utf8Bytes, 3);
+  const bomResult = decodeSqlBytes(bomBytes);
+  assert.equal(bomResult.encoding, 'utf-8-bom');
+  assert.equal(bomResult.text, sample);
+  assert.equal(bomResult.text.startsWith('\uFEFF'), false);
+
+  // Windows-1251 bytes for "SELECT 'Привет';"
+  // П=0xCF, р=0xF0, и=0xE8, в=0xE2, е=0xE5, т=0xF2
+  const prefix = encoder.encode("SELECT '");
+  const cyrillicWin1251 = new Uint8Array([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]);
+  const suffix = encoder.encode("';");
+  const win1251Bytes = new Uint8Array(prefix.length + cyrillicWin1251.length + suffix.length);
+  win1251Bytes.set(prefix, 0);
+  win1251Bytes.set(cyrillicWin1251, prefix.length);
+  win1251Bytes.set(suffix, prefix.length + cyrillicWin1251.length);
+
+  const win1251Result = decodeSqlBytes(win1251Bytes);
+  assert.equal(win1251Result.encoding, 'windows-1251');
+  assert.equal(win1251Result.text, "SELECT 'Привет';");
+
+  // Empty file decodes as empty UTF-8
+  const emptyResult = decodeSqlBytes(new Uint8Array(0));
+  assert.equal(emptyResult.encoding, 'utf-8');
+  assert.equal(emptyResult.text, '');
+});
+
+// ============================================================================
+// 6. Default SQL filename generation tests
+// ============================================================================
+
+test('buildDefaultSqlFileName reuses existing fileName or builds query_<db>_YYYY-MM-DD.sql', () => {
+  const fixedDate = new Date(2026, 11, 21); // 2026-12-21 local
+
+  assert.equal(
+    buildDefaultSqlFileName({ fileName: 'lab04_joins.sql', database: 'ShopDB', date: fixedDate }),
+    'lab04_joins.sql',
+  );
+
+  assert.equal(
+    buildDefaultSqlFileName({ fileName: '   ', database: 'ShopDB', date: fixedDate }),
+    'query_ShopDB_2026-12-21.sql',
+  );
+
+  assert.equal(
+    buildDefaultSqlFileName({ database: 'my lab/db:01', date: fixedDate }),
+    'query_my_lab_db_01_2026-12-21.sql',
+  );
+
+  assert.equal(
+    buildDefaultSqlFileName({ database: '', date: fixedDate }),
+    'query_db_2026-12-21.sql',
+  );
+
+  assert.equal(
+    buildDefaultSqlFileName({ database: 'Учебная БД', date: new Date(2026, 0, 5) }),
+    'query_Учебная_БД_2026-01-05.sql',
+  );
 });

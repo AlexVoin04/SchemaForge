@@ -14,12 +14,16 @@ import {
   Database,
   Download,
   FileCode2,
+  FileDown,
+  FolderOpen,
   GitBranch,
   History,
   Loader2,
   MessageSquare,
+  Pencil,
   Play,
   Plus,
+  Save,
   Server,
   Square,
   Table2,
@@ -34,6 +38,11 @@ import type { CellValue, ResultSet } from '../types/api';
 import type * as MonacoTypes from 'monaco-editor';
 import { ensureMonacoSqlSetup, monaco } from '../utils/monacoSetup';
 import {
+  buildDefaultSqlFileName,
+  decodeSqlBytes,
+  type SqlFileEncoding,
+} from '../utils/sqlFileUtils';
+import {
   containsDatabaseDdl,
   getAccessibleDatabasesForConnection,
 } from '../utils/sqlHelpers';
@@ -41,6 +50,62 @@ import { CellValueModal, renderCellDisplay } from './CellRenderer';
 import { ExplainPlanViewer } from './ExplainPlanViewer';
 
 ensureMonacoSqlSetup();
+
+interface FsWritableStream {
+  write: (data: string) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface FsFileHandle {
+  name: string;
+  createWritable: () => Promise<FsWritableStream>;
+}
+
+interface SavePickerWindow extends Window {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{
+      description?: string;
+      accept: Record<string, string[]>;
+    }>;
+  }) => Promise<FsFileHandle>;
+}
+
+interface PendingOpenSqlFile {
+  name: string;
+  content: string;
+  encoding: SqlFileEncoding;
+  handle?: FsFileHandle;
+}
+
+interface TabContextMenuState {
+  tabId: string;
+  x: number;
+  y: number;
+}
+
+function downloadSqlBlob(content: string, filename: string): void {
+  const blob = new Blob([content], { type: 'application/sql;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function formatEncodingLabel(enc: SqlFileEncoding): string {
+  switch (enc) {
+    case 'utf-8-bom':
+      return 'UTF-8 BOM';
+    case 'windows-1251':
+      return 'Windows-1251';
+    default:
+      return 'UTF-8';
+  }
+}
 
 interface VirtualResultTableProps {
   resultSet: ResultSet;
@@ -245,15 +310,59 @@ export const SqlIde: React.FC = () => {
   );
 
   const editorRef = useRef<MonacoTypes.editor.IStandaloneCodeEditor | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  // Keep FileSystemFileHandle strictly in memory (never serialized to Zustand/localStorage).
+  const tabHandlesRef = useRef<Map<string, FsFileHandle>>(new Map());
+  const dragCounterRef = useRef(0);
+  const noticeTimerRef = useRef<number | null>(null);
+
   const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [showHistory, setShowHistory] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [fileNotice, setFileNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
+  const [closeConfirmTabId, setCloseConfirmTabId] = useState<string | null>(null);
+  const [pendingOpenFile, setPendingOpenFile] = useState<PendingOpenSqlFile | null>(null);
   const [inspectCell, setInspectCell] = useState<{
     col: string;
     type: string;
     value: CellValue;
   } | null>(null);
+
+  const showFileNotice = useCallback((kind: 'ok' | 'error', text: string) => {
+    setFileNotice({ kind, text });
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = window.setTimeout(() => {
+      setFileNotice(null);
+      noticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!tabContextMenu) return;
+    const handleOutside = () => setTabContextMenu(null);
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTabContextMenu(null);
+    };
+    window.addEventListener('click', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('click', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [tabContextMenu]);
 
   // Ensure at least one SQL tab exists when a connection is active
   useEffect(() => {
@@ -516,8 +625,256 @@ export const SqlIde: React.FC = () => {
     }
   };
 
-  // Ref pointing to latest executeSql for Monaco keybindings
+  const openDecodedFileInNewTab = useCallback(
+    (payload: PendingOpenSqlFile) => {
+      const targetConnId = activeTab?.connectionId ?? activeConnectionId ?? connections[0]?.id;
+      const targetDb = activeTab?.database ?? tabConn?.database;
+      const newTabId = openSqlTab({
+        connectionId: targetConnId,
+        database: targetDb,
+        title: payload.name,
+        fileName: payload.name,
+        sql: payload.content,
+        savedContent: payload.content,
+      });
+      if (newTabId && payload.handle) {
+        tabHandlesRef.current.set(newTabId, payload.handle);
+      }
+      showFileNotice(
+        'ok',
+        t('sql.fileOpened', {
+          name: payload.name,
+          encoding: formatEncodingLabel(payload.encoding),
+        }),
+      );
+    },
+    [activeConnectionId, activeTab, connections, openSqlTab, showFileNotice, t, tabConn?.database],
+  );
+
+  const replaceTabWithDecodedFile = useCallback(
+    (tabId: string, payload: PendingOpenSqlFile) => {
+      updateSqlTab(tabId, {
+        title: payload.name,
+        fileName: payload.name,
+        sql: payload.content,
+        savedContent: payload.content,
+        error: null,
+      });
+      if (payload.handle) {
+        tabHandlesRef.current.set(tabId, payload.handle);
+      } else {
+        tabHandlesRef.current.delete(tabId);
+      }
+      showFileNotice(
+        'ok',
+        t('sql.fileOpened', {
+          name: payload.name,
+          encoding: formatEncodingLabel(payload.encoding),
+        }),
+      );
+    },
+    [showFileNotice, t, updateSqlTab],
+  );
+
+  const handleIncomingSqlFile = useCallback(
+    async (file: File, handle?: FsFileHandle) => {
+      try {
+        const buffer = await file.arrayBuffer();
+        const decoded = decodeSqlBytes(buffer);
+        const payload: PendingOpenSqlFile = {
+          name: file.name,
+          content: decoded.text,
+          encoding: decoded.encoding,
+          handle,
+        };
+        if (activeTab && !activeTab.sql.trim() && !activeTab.isDirty) {
+          setPendingOpenFile(payload);
+        } else {
+          openDecodedFileInNewTab(payload);
+        }
+      } catch (err) {
+        showFileNotice(
+          'error',
+          t('sql.fileReadError', {
+            error: err instanceof Error ? err.message : t('common.error'),
+          }),
+        );
+      }
+    },
+    [activeTab, openDecodedFileInNewTab, showFileNotice, t],
+  );
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void handleIncomingSqlFile(file);
+  };
+
+  const handleEditorDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDraggingFile(true);
+  };
+
+  const handleEditorDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleEditorDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleEditorDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDraggingFile(false);
+
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+
+    // Synchronously initiate handle retrieval before event dataTransfer is cleared.
+    const item = e.dataTransfer.items?.[0] as
+      | (DataTransferItem & {
+          getAsFileSystemHandle?: () => Promise<{
+            kind?: string;
+            name?: string;
+            createWritable?: () => Promise<FsWritableStream>;
+          } | null>;
+        })
+      | undefined;
+    const handlePromise =
+      item && typeof item.getAsFileSystemHandle === 'function'
+        ? item.getAsFileSystemHandle().catch(() => null)
+        : Promise.resolve(null);
+
+    void handlePromise.then((rawHandle) => {
+      const fsHandle =
+        rawHandle &&
+        rawHandle.kind === 'file' &&
+        typeof rawHandle.createWritable === 'function' &&
+        rawHandle.name
+          ? (rawHandle as FsFileHandle)
+          : undefined;
+      return handleIncomingSqlFile(file, fsHandle);
+    });
+  };
+
+  const saveSqlTab = useCallback(
+    async (tab: SqlTab, forceSaveAs = false): Promise<boolean> => {
+      const content = tab.sql;
+      const suggestedName = buildDefaultSqlFileName({
+        fileName: tab.fileName,
+        database: tab.database,
+      });
+
+      const finalizeSaved = (savedName: string) => {
+        const shouldRenameTitle =
+          !tab.fileName || tab.title === tab.fileName || /^SQL #\d+$/.test(tab.title);
+        updateSqlTab(tab.id, {
+          fileName: savedName,
+          savedContent: content,
+          ...(shouldRenameTitle ? { title: savedName } : {}),
+        });
+        showFileNotice('ok', t('sql.fileSaved', { name: savedName }));
+      };
+
+      const existingHandle = !forceSaveAs ? tabHandlesRef.current.get(tab.id) : undefined;
+      if (existingHandle) {
+        try {
+          const writable = await existingHandle.createWritable();
+          await writable.write(content);
+          await writable.close();
+          finalizeSaved(existingHandle.name || suggestedName);
+          return true;
+        } catch {
+          // Handle may be stale or permission revoked — fall through to picker/download.
+          tabHandlesRef.current.delete(tab.id);
+        }
+      }
+
+      const pickerWin = window as SavePickerWindow;
+      if (typeof pickerWin.showSaveFilePicker === 'function') {
+        try {
+          const newHandle = await pickerWin.showSaveFilePicker({
+            suggestedName,
+            types: [
+              {
+                description: 'SQL Script',
+                accept: {
+                  'application/sql': ['.sql'],
+                  'text/plain': ['.txt'],
+                },
+              },
+            ],
+          });
+          const writable = await newHandle.createWritable();
+          await writable.write(content);
+          await writable.close();
+          tabHandlesRef.current.set(tab.id, newHandle);
+          finalizeSaved(newHandle.name || suggestedName);
+          return true;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return false;
+          }
+          // Non-abort errors (e.g. WebView2/security restriction) fall back to Blob download.
+        }
+      }
+
+      try {
+        downloadSqlBlob(content, suggestedName);
+        finalizeSaved(suggestedName);
+        return true;
+      } catch (err) {
+        showFileNotice(
+          'error',
+          t('sql.fileSaveError', {
+            error: err instanceof Error ? err.message : t('common.error'),
+          }),
+        );
+        return false;
+      }
+    },
+    [showFileNotice, t, updateSqlTab],
+  );
+
+  const performCloseTab = useCallback(
+    (tabId: string) => {
+      tabHandlesRef.current.delete(tabId);
+      closeSqlTab(tabId);
+    },
+    [closeSqlTab],
+  );
+
+  const requestCloseTab = useCallback(
+    (tab: SqlTab) => {
+      if (sqlTabs.length <= 1) return;
+      if (tab.isDirty && tab.sql.trim().length > 0) {
+        setCloseConfirmTabId(tab.id);
+        return;
+      }
+      performCloseTab(tab.id);
+    },
+    [performCloseTab, sqlTabs.length],
+  );
+
+  // Refs pointing to latest actions for Monaco keybindings
   const executeLatestRef = useRef<() => void>(() => {});
+  const saveLatestRef = useRef<() => void>(() => {});
   useEffect(() => {
     executeLatestRef.current = () => {
       if (activeTab) {
@@ -525,6 +882,13 @@ export const SqlIde: React.FC = () => {
       }
     };
   }, [activeTab, executeSql]);
+  useEffect(() => {
+    saveLatestRef.current = () => {
+      if (activeTab) {
+        void saveSqlTab(activeTab, false);
+      }
+    };
+  }, [activeTab, saveSqlTab]);
 
   const handleEditorMount: OnMount = (editor, monacoInstance) => {
     editorRef.current = editor;
@@ -535,6 +899,12 @@ export const SqlIde: React.FC = () => {
       monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.Enter,
       () => {
         executeLatestRef.current();
+      },
+    );
+    editor.addCommand(
+      monacoInstance.KeyMod.CtrlCmd | monacoInstance.KeyCode.KeyS,
+      () => {
+        saveLatestRef.current();
       },
     );
   };
@@ -548,8 +918,32 @@ export const SqlIde: React.FC = () => {
     activeTab.result?.resultSets[0] ??
     null;
 
+  const contextMenuTab = tabContextMenu
+    ? sqlTabs.find((tab) => tab.id === tabContextMenu.tabId) ?? null
+    : null;
+  const closeConfirmTab = closeConfirmTabId
+    ? sqlTabs.find((tab) => tab.id === closeConfirmTabId) ?? null
+    : null;
+
   return (
-    <div className="relative flex h-full flex-col bg-white dark:bg-slate-900">
+    <div
+      className="relative flex h-full flex-col bg-white dark:bg-slate-900"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          void saveSqlTab(activeTab, e.shiftKey);
+        }
+      }}
+    >
+      {/* Hidden cross-platform file picker for opening .sql/.txt scripts */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".sql,.txt"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
       {/* SQL Tabs Bar */}
       <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-slate-50 px-2 pt-1.5 dark:border-slate-800 dark:bg-slate-950 overflow-x-auto">
         {sqlTabs.map((tab) => {
@@ -559,13 +953,20 @@ export const SqlIde: React.FC = () => {
           const connTag = boundConn
             ? `${boundConn.username}@${boundConn.host} · ${tab.database}`
             : tab.database;
+          const fileInfo = tab.fileName ? ` [${tab.fileName}]` : '';
+          const dirtyInfo = tab.isDirty ? ` • ${t('sql.unsavedChanges')}` : '';
           const fullTooltip = boundConn
-            ? `${boundConn.username}@${boundConn.host}:${boundConn.port} / ${tab.database} — ${t('sql.renameTabPrompt')}`
-            : t('sql.renameTabPrompt');
+            ? `${boundConn.username}@${boundConn.host}:${boundConn.port} / ${tab.database}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`
+            : `${tab.title}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`;
           return (
             <div
               key={tab.id}
               onClick={() => setActiveSqlTabId(tab.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setTabContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+              }}
               onDoubleClick={() => {
                 setRenamingTabId(tab.id);
                 setRenameDraft(tab.title);
@@ -600,7 +1001,17 @@ export const SqlIde: React.FC = () => {
                   className="w-28 rounded border border-indigo-400 bg-white px-1 py-0 text-xs outline-none dark:bg-slate-950"
                 />
               ) : (
-                <span className="max-w-[140px] truncate">{tab.title}</span>
+                <span className="inline-flex max-w-[160px] items-center gap-1">
+                  {tab.isDirty && (
+                    <span
+                      title={t('sql.unsavedChanges')}
+                      className="shrink-0 font-bold text-amber-500 dark:text-amber-400"
+                    >
+                      •
+                    </span>
+                  )}
+                  <span className="truncate">{tab.title}</span>
+                </span>
               )}
               <span className="max-w-[180px] truncate rounded bg-slate-200/70 px-1.5 py-0.2 font-mono text-[9px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 {connTag}
@@ -610,7 +1021,7 @@ export const SqlIde: React.FC = () => {
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    closeSqlTab(tab.id);
+                    requestCloseTab(tab);
                   }}
                   className="rounded p-0.5 text-slate-400 opacity-60 hover:bg-slate-200 hover:text-slate-700 hover:opacity-100 dark:hover:bg-slate-700 dark:hover:text-slate-200"
                 >
@@ -631,9 +1042,9 @@ export const SqlIde: React.FC = () => {
         </button>
       </div>
 
-      {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Primary Execution Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Execute Button */}
           <button
             type="button"
@@ -720,7 +1131,7 @@ export const SqlIde: React.FC = () => {
             <span>{t('sql.exportResult')}</span>
           </button>
 
-          {/* Run .sql file shortcut */}
+          {/* Run .sql file shortcut (executes dump step-by-step in Transfer Wizard) */}
           <button
             type="button"
             disabled={!tabConn}
@@ -737,14 +1148,16 @@ export const SqlIde: React.FC = () => {
             <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
             <span>{t('sql.runScriptFile')}</span>
           </button>
+        </div>
 
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Per-tab Connection Binding & Switcher */}
           <div
             title={`${tabConn.username}@${tabConn.host}:${tabConn.port}`}
             className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30"
           >
             <Server className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden sm:inline text-emerald-800/80 dark:text-emerald-300/80">
+            <span className="hidden xl:inline text-emerald-800/80 dark:text-emerald-300/80">
               {t('sql.connectionLabel')}
             </span>
             {connections.length > 1 ? (
@@ -786,16 +1199,69 @@ export const SqlIde: React.FC = () => {
             </select>
           </div>
         </div>
+      </div>
 
-        <div className="flex items-center gap-2">
-          <span className="hidden xl:inline text-[11px] text-slate-400">{t('sql.hint')}</span>
+      {/* Compact Script File Actions, Shortcut Hint & History Strip */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-1 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title={t('sql.openFileTooltip')}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+            <span>{t('sql.openFile')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void saveSqlTab(activeTab, false)}
+            title={t('sql.saveFileTooltip')}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+              activeTab.isDirty
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950/80'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Save className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>{t('sql.saveFile')}</span>
+            {activeTab.isDirty && (
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+            )}
+          </button>
+
+          {activeTab.fileName && (
+            <span
+              title={activeTab.fileName}
+              className="hidden sm:inline-flex min-w-0 max-w-[240px] items-center gap-1 truncate rounded bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            >
+              <span className="truncate">{activeTab.fileName}</span>
+            </span>
+          )}
+
+          {fileNotice && (
+            <span
+              className={`truncate text-[11px] ${
+                fileNotice.kind === 'error'
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {fileNotice.text}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="hidden lg:inline text-[11px] text-slate-400">{t('sql.fileHint')}</span>
           <button
             type="button"
             onClick={() => setShowHistory((h) => !h)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+            className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium ${
               showHistory
                 ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300'
-                : 'border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
             <History className="h-3.5 w-3.5" />
@@ -811,8 +1277,14 @@ export const SqlIde: React.FC = () => {
 
       {/* Main Split: Monaco Editor (top) + Results/Messages/Plan (bottom) */}
       <div className="flex flex-1 flex-col min-h-0">
-        {/* Monaco Editor */}
-        <div className="h-[46%] min-h-[160px] shrink-0 border-b border-slate-200 dark:border-slate-800">
+        {/* Monaco Editor with Drag-and-Drop .sql Zone */}
+        <div
+          className="relative h-[46%] min-h-[160px] shrink-0 border-b border-slate-200 dark:border-slate-800"
+          onDragEnter={handleEditorDragEnter}
+          onDragOver={handleEditorDragOver}
+          onDragLeave={handleEditorDragLeave}
+          onDrop={handleEditorDrop}
+        >
           <Editor
             key={activeTab.id}
             height="100%"
@@ -834,6 +1306,14 @@ export const SqlIde: React.FC = () => {
               padding: { top: 8, bottom: 8 },
             }}
           />
+
+          {isDraggingFile && (
+            <div className="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-indigo-500 bg-indigo-50/85 text-indigo-700 backdrop-blur-[1px] dark:bg-indigo-950/80 dark:text-indigo-200">
+              <FolderOpen className="mb-1.5 h-7 w-7" />
+              <div className="text-sm font-semibold">{t('sql.dropOverlayTitle')}</div>
+              <div className="mt-0.5 text-[11px] opacity-80">{t('sql.dropOverlayHint')}</div>
+            </div>
+          )}
         </div>
 
         {/* Bottom Panel */}
@@ -1110,6 +1590,162 @@ export const SqlIde: React.FC = () => {
                 </button>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Tab Context Menu */}
+      {tabContextMenu && contextMenuTab && (
+        <div
+          style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = contextMenuTab;
+              setTabContextMenu(null);
+              void saveSqlTab(target, false);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Save className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>{t('sql.ctxSave')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = contextMenuTab;
+              setTabContextMenu(null);
+              void saveSqlTab(target, true);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <FileDown className="h-3.5 w-3.5 text-sky-500" />
+            <span>{t('sql.ctxSaveAs')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const target = contextMenuTab;
+              setTabContextMenu(null);
+              setRenamingTabId(target.id);
+              setRenameDraft(target.title);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Pencil className="h-3.5 w-3.5 text-slate-500" />
+            <span>{t('sql.ctxRename')}</span>
+          </button>
+          {sqlTabs.length > 1 && (
+            <>
+              <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+              <button
+                type="button"
+                onClick={() => {
+                  const target = contextMenuTab;
+                  setTabContextMenu(null);
+                  requestCloseTab(target);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>{t('sql.ctxClose')}</span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Confirm Closing Dirty Tab */}
+      {closeConfirmTab && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t('sql.closeDirtyTitle', { name: closeConfirmTab.title })}
+            </h3>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              {t('sql.closeDirtyMessage')}
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setCloseConfirmTabId(null)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = closeConfirmTab.id;
+                  setCloseConfirmTabId(null);
+                  performCloseTab(id);
+                }}
+                className="rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300"
+              >
+                {t('sql.closeWithoutSaving')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = closeConfirmTab;
+                  setCloseConfirmTabId(null);
+                  void saveSqlTab(target, false).then((saved) => {
+                    if (saved) performCloseTab(target.id);
+                  });
+                }}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
+              >
+                {t('sql.saveAndClose')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Open File Target Prompt (when current tab is empty and clean) */}
+      {pendingOpenFile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              {t('sql.openTargetTitle', { name: pendingOpenFile.name })}
+            </h3>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              {t('sql.openTargetMessage')}
+            </p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setPendingOpenFile(null)}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const payload = pendingOpenFile;
+                  setPendingOpenFile(null);
+                  replaceTabWithDecodedFile(activeTab.id, payload);
+                }}
+                className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+              >
+                {t('sql.replaceCurrentTab')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const payload = pendingOpenFile;
+                  setPendingOpenFile(null);
+                  openDecodedFileInNewTab(payload);
+                }}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
+              >
+                {t('sql.openInNewTab')}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -8,6 +8,10 @@ import {
 } from '@xyflow/react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import type { ForeignKeyAction } from '../../types/api';
+import {
+  computeCardinalityGeometry,
+  type CardinalityGeometry,
+} from './erdCardinality';
 
 export type ErdEdgeStatus = 'clean' | 'added' | 'deleted';
 
@@ -36,6 +40,63 @@ export interface ErdFkEdgeData extends Record<string, unknown> {
 
 export type ErdFkEdgeType = Edge<ErdFkEdgeData, 'erdFk'>;
 
+const CardinalitySymbol: React.FC<{
+  geometry: CardinalityGeometry;
+  color: string;
+  strokeWidth: number;
+  role: 'start' | 'end';
+}> = ({ geometry, color, strokeWidth, role }) => {
+  const stem = geometry.segments[0];
+  const extraSegments =
+    geometry.kind === 'one' ? geometry.segments.slice(1) : [geometry.segments[geometry.segments.length - 1]];
+
+  return (
+    <g
+      className="erd-cardinality-symbol"
+      data-cardinality={geometry.kind}
+      data-role={role}
+      data-direction={geometry.direction}
+      style={{ pointerEvents: 'none' }}
+    >
+      {stem && (
+        <line
+          x1={stem.x1}
+          y1={stem.y1}
+          x2={stem.x2}
+          y2={stem.y2}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+        />
+      )}
+      {geometry.forkPath && (
+        <path
+          d={geometry.forkPath}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+      {extraSegments.map((seg, idx) => (
+        <line
+          key={idx}
+          x1={seg.x1}
+          y1={seg.y1}
+          x2={seg.x2}
+          y2={seg.y2}
+          fill="none"
+          stroke={color}
+          strokeWidth={strokeWidth}
+          strokeLinecap="round"
+        />
+      ))}
+    </g>
+  );
+};
+
 const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
   id,
   sourceX,
@@ -47,12 +108,16 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
   data,
   selected,
 }) => {
+  const startKind = data?.cardinality === '1:1' ? 'one' : 'many';
+  const startGeo = computeCardinalityGeometry(sourceX, sourceY, sourcePosition, startKind);
+  const endGeo = computeCardinalityGeometry(targetX, targetY, targetPosition, 'one');
+
   const [edgePath, labelX, labelY] = getSmoothStepPath({
-    sourceX,
-    sourceY,
+    sourceX: startGeo.edgeAttach.x,
+    sourceY: startGeo.edgeAttach.y,
     sourcePosition,
-    targetX,
-    targetY,
+    targetX: endGeo.edgeAttach.x,
+    targetY: endGeo.edgeAttach.y,
     targetPosition,
     borderRadius: 10,
   });
@@ -70,26 +135,14 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
           ? '#6366f1'
           : '#64748b';
 
-  const variant =
-    data.status === 'deleted'
-      ? 'deleted'
-      : data.status === 'added'
-        ? 'added'
-        : isActive
-          ? 'active'
-          : 'default';
-
-  const markerStart =
-    data.cardinality === '1:1'
-      ? `url(#erd-one-${variant})`
-      : `url(#erd-many-${variant})`;
-  const markerEnd = `url(#erd-one-${variant})`;
+  const lineStrokeWidth = isActive ? 2.2 : 1.5;
+  const hitPath = `M ${sourceX} ${sourceY} L ${startGeo.edgeAttach.x} ${startGeo.edgeAttach.y} ${edgePath} M ${endGeo.edgeAttach.x} ${endGeo.edgeAttach.y} L ${targetX} ${targetY}`;
 
   return (
-    <>
-      {/* Wide transparent hover & click hit target */}
+    <g className="erd-fk-edge-group">
+      {/* Wide transparent hover & click hit target covering line and markers */}
       <path
-        d={edgePath}
+        d={hitPath}
         fill="none"
         stroke="transparent"
         strokeWidth={18}
@@ -106,15 +159,27 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
       <BaseEdge
         id={id}
         path={edgePath}
-        markerStart={markerStart}
-        markerEnd={markerEnd}
         style={{
           stroke: strokeColor,
-          strokeWidth: isActive ? 2.6 : 1.6,
+          strokeWidth: lineStrokeWidth,
           strokeDasharray: data.status === 'deleted' ? '6 4' : undefined,
-          transition: 'stroke 150ms, stroke-width 150ms',
+          transition: 'stroke 150ms',
           pointerEvents: 'none',
         }}
+      />
+
+      {/* Explicit inline cardinality symbols (no SVG <marker> / url(#...) references) */}
+      <CardinalitySymbol
+        geometry={startGeo}
+        color={strokeColor}
+        strokeWidth={lineStrokeWidth}
+        role="start"
+      />
+      <CardinalitySymbol
+        geometry={endGeo}
+        color={strokeColor}
+        strokeWidth={lineStrokeWidth}
+        role="end"
       />
 
       <EdgeLabelRenderer>
@@ -134,10 +199,10 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
           }}
         >
           {isActive ? (
-            <div className="flex flex-col items-center gap-1 rounded-xl border-2 border-indigo-400/90 bg-white px-2.5 py-1.5 text-[10px] shadow-2xl ring-2 ring-indigo-500/20 dark:border-indigo-500/80 dark:bg-slate-900">
-              <div className="flex items-center gap-1.5">
+            <div className="flex max-w-[280px] flex-col items-center gap-1 rounded-xl border-2 border-indigo-400/90 bg-white px-2.5 py-1.5 text-[10px] shadow-2xl ring-2 ring-indigo-500/20 dark:border-indigo-500/80 dark:bg-slate-900">
+              <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
                 <span
-                  className={`rounded px-1 py-0.2 font-mono text-[9px] font-bold ${
+                  className={`shrink-0 rounded px-1 py-0.2 font-mono text-[9px] font-bold ${
                     data.status === 'deleted'
                       ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
                       : data.status === 'added'
@@ -148,7 +213,8 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                   {data.cardinality}
                 </span>
                 <span
-                  className={`font-mono font-semibold text-slate-800 dark:text-slate-100 ${
+                  title={data.fkName}
+                  className={`min-w-0 break-all text-center font-mono font-semibold leading-tight text-slate-800 dark:text-slate-100 ${
                     data.status === 'deleted' ? 'line-through opacity-75' : ''
                   }`}
                 >
@@ -162,7 +228,7 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                       e.stopPropagation();
                       data.onRestoreFk(id);
                     }}
-                    className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60"
+                    className="shrink-0 rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60"
                   >
                     <RotateCcw className="h-3 w-3" />
                   </button>
@@ -174,14 +240,20 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                       e.stopPropagation();
                       data.onDeleteFk(id);
                     }}
-                    className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                    className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                 )}
               </div>
-              <div className="whitespace-nowrap font-mono text-[9px] text-slate-600 dark:text-slate-300">
-                {data.sourceColumn} → {data.targetColumn} · DEL: {data.onDelete} · UPD: {data.onUpdate}
+              <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center font-mono text-[9px] leading-tight text-slate-600 dark:text-slate-300">
+                <span className="break-all">
+                  {data.sourceColumn} → {data.targetColumn}
+                </span>
+                <span className="opacity-40">·</span>
+                <span className="whitespace-nowrap">DEL: {data.onDelete}</span>
+                <span className="opacity-40">·</span>
+                <span className="whitespace-nowrap">UPD: {data.onUpdate}</span>
               </div>
             </div>
           ) : (
@@ -199,7 +271,7 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
           )}
         </div>
       </EdgeLabelRenderer>
-    </>
+    </g>
   );
 };
 
