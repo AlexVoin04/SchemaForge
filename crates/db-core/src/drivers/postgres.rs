@@ -2032,6 +2032,15 @@ impl DatabaseDriver for PostgresDriver {
         }
         Ok(results)
     }
+
+    async fn execute_secret_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in statements {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(())
+    }
 }
 
 async fn execute_pg_multi_insert(

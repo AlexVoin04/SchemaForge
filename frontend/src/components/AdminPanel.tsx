@@ -58,6 +58,8 @@ import {
   type BulkConfirmItem,
   type BulkExecutionReport,
 } from './admin/BulkConfirmModal';
+import { BulkCreateRolesModal } from './admin/BulkCreateRolesModal';
+import { ResetPasswordModal } from './admin/ResetPasswordModal';
 import { IndeterminateCheckbox, SortableTableHeader } from './admin/SortableTableHeader';
 import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
 import { StudentSetupModal } from './StudentSetupModal';
@@ -154,6 +156,13 @@ export const AdminPanel: React.FC = () => {
   const [studentSetupInitialLogins, setStudentSetupInitialLogins] = useState<
     string[] | undefined
   >(undefined);
+
+  // Bulk Group Account Creation & Password Reset Modals
+  const [showBulkCreateRoles, setShowBulkCreateRoles] = useState(false);
+  const [resetPwdTarget, setResetPwdTarget] = useState<{
+    logins: string[];
+    isPrivileged: boolean;
+  } | null>(null);
 
   // --- Roles & Permissions state ---
   const [selectedDb, setSelectedDb] = useState<string>(activeConn?.database ?? '');
@@ -1657,6 +1666,14 @@ export const AdminPanel: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setShowBulkCreateRoles(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    {t('admin.bulkCreateBtn')}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setNewRoleName('');
                       setNewRolePassword('');
@@ -1697,19 +1714,36 @@ export const AdminPanel: React.FC = () => {
                 onClearSelection={() => setSelectedRoles(new Set())}
               >
                 {selectedLoginNamesForWizard.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudentSetupInitialLogins(selectedLoginNamesForWizard);
-                      setShowStudentSetup(true);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
-                  >
-                    <Wand2 className="h-3 w-3" />
-                    {t('admin.bulkConfigurePermissions', {
-                      count: selectedLoginNamesForWizard.length,
-                    })}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStudentSetupInitialLogins(selectedLoginNamesForWizard);
+                        setShowStudentSetup(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      {t('admin.bulkConfigurePermissions', {
+                        count: selectedLoginNamesForWizard.length,
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setResetPwdTarget({
+                          logins: selectedLoginNamesForWizard,
+                          isPrivileged: false,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                    >
+                      <KeyRound className="h-3 w-3" />
+                      {t('admin.bulkResetPwdBtn', {
+                        count: selectedLoginNamesForWizard.length,
+                      })}
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1848,18 +1882,38 @@ export const AdminPanel: React.FC = () => {
                             <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                               {r.memberOf.join(', ') || '—'}
                             </td>
-                            <td className="px-3 py-2 text-right">
+                            <td className="px-3 py-2 text-right whitespace-nowrap">
                               {canDelete ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setDropRoleTarget(r)}
-                                  className={`inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40 ${
-                                    selectedRoles.size > 0 ? 'opacity-50 hover:opacity-100' : ''
-                                  }`}
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                  {t('common.delete')}
-                                </button>
+                                <div className="inline-flex items-center gap-1">
+                                  {r.isLogin && (
+                                    <button
+                                      type="button"
+                                      title={t('admin.resetPwdBtn')}
+                                      onClick={() =>
+                                        setResetPwdTarget({
+                                          logins: [r.name],
+                                          isPrivileged: Boolean(r.isSuperuser || r.canCreateRole),
+                                        })
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded border border-amber-300 px-2 py-0.5 text-[11px] font-medium text-amber-700 transition hover:bg-amber-50 dark:border-amber-900/60 dark:text-amber-300 dark:hover:bg-amber-950/40 ${
+                                        selectedRoles.size > 0 ? 'opacity-50 hover:opacity-100' : ''
+                                      }`}
+                                    >
+                                      <KeyRound className="h-3 w-3" />
+                                      <span className="hidden lg:inline">{t('admin.resetPwdBtn')}</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setDropRoleTarget(r)}
+                                    className={`inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40 ${
+                                      selectedRoles.size > 0 ? 'opacity-50 hover:opacity-100' : ''
+                                    }`}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                    {t('common.delete')}
+                                  </button>
+                                </div>
                               ) : (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
                                   <Lock className="h-2.5 w-2.5" />
@@ -2685,6 +2739,30 @@ export const AdminPanel: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* =================== MODAL: BULK CREATE GROUP ACCOUNTS =================== */}
+      {showBulkCreateRoles && (
+        <BulkCreateRolesModal
+          connection={activeConn}
+          existingRoles={roles}
+          locale={locale}
+          onClose={() => setShowBulkCreateRoles(false)}
+          onCreated={async () => {
+            await loadRoles();
+          }}
+        />
+      )}
+
+      {/* =================== MODAL: RESET PASSWORD =================== */}
+      {resetPwdTarget && (
+        <ResetPasswordModal
+          connection={activeConn}
+          logins={resetPwdTarget.logins}
+          locale={locale}
+          isPrivilegedTarget={resetPwdTarget.isPrivileged}
+          onClose={() => setResetPwdTarget(null)}
+        />
       )}
 
       {/* =================== MODAL: DROP ROLE =================== */}

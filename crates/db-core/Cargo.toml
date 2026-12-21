@@ -24,6 +24,7 @@ chrono.workspace = true
 uuid.workspace = true
 rust_decimal.workspace = true
 ipnet.workspace = true
+rand.workspace = true
 
 rustls.workspace = true
 tokio-rustls.workspace = true

@@ -306,4 +306,13 @@ pub trait DatabaseDriver: Send + Sync {
             self.engine()
         )))
     }
+
+    /// Executes sensitive DDL statements (e.g. CREATE LOGIN / ALTER LOGIN / ALTER ROLE PASSWORD)
+    /// without echoing SQL text in logs, traces, or error responses.
+    async fn execute_secret_ddl(&self, _statements: &[String]) -> Result<(), DbError> {
+        Err(DbError::Unsupported(format!(
+            "execute_secret_ddl is not implemented for {}",
+            self.engine()
+        )))
+    }
 }

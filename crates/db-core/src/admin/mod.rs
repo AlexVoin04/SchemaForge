@@ -1,3 +1,7 @@
+pub mod credentials;
+
+pub use credentials::*;
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

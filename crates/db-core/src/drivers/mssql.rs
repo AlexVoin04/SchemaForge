@@ -260,6 +260,19 @@ fn map_tiberius_error_in_batch(
             let code = token.code();
             let msg = token.message().to_string();
             // 18456 = Login failed for user
+            // 18487 = Password expired, 18488 = Login requires password change (MUST_CHANGE)
+            if code == 18488 {
+                return DbError::AuthenticationFailed(
+                    "Требуется смена пароля (ошибка 18488). Временно сбросьте пароль без MUST_CHANGE или смените его через SSMS."
+                        .to_string(),
+                );
+            }
+            if code == 18487 {
+                return DbError::AuthenticationFailed(
+                    "Срок действия пароля истёк (ошибка 18487). Временно сбросьте пароль без MUST_CHANGE или смените его через SSMS."
+                        .to_string(),
+                );
+            }
             if code == 18456 || code == 18452 || code == 18470 {
                 return DbError::AuthenticationFailed(msg);
             }
@@ -2672,6 +2685,29 @@ impl DatabaseDriver for MssqlDriver {
             }
         }
         Ok(results)
+    }
+
+    async fn execute_secret_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+        let pool = self.acquire_pool().await?;
+        let mut conn = pool.get().await.map_err(map_bb8_error)?;
+        let res = async {
+            self.switch_database(&mut conn, Some("master")).await?;
+            for stmt in statements {
+                conn.client
+                    .simple_query(stmt)
+                    .await
+                    .map_err(map_tiberius_error)?
+                    .into_results()
+                    .await
+                    .map_err(map_tiberius_error)?;
+            }
+            Ok::<(), DbError>(())
+        }
+        .await;
+        if res.is_err() {
+            conn.broken = true;
+        }
+        res
     }
 }
 

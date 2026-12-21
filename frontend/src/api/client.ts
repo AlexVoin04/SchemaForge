@@ -3,6 +3,10 @@ import type {
   AdminActionResponse,
   ApiErrorDetails,
   ApiErrorPayload,
+  BulkCreateRolesRequest,
+  BulkCreateRolesResponse,
+  ChangeOwnPasswordRequest,
+  ChangeOwnPasswordResponse,
   ConnectionCapabilities,
   ConnectionRequest,
   ConnectionSummary,
@@ -19,6 +23,7 @@ import type {
   ExecuteImportRequest,
   ExplainResult,
   ExportRequest,
+  ExportCredentialsXlsxRequest,
   HealthResponse,
   ImportFormat,
   ImportPreviewResult,
@@ -28,6 +33,8 @@ import type {
   PermissionRequest,
   PresetsResponse,
   QueryResult,
+  ResetPasswordRequest,
+  ResetPasswordResponse,
   RoleInfo,
   RoutineInfo,
   RuntimeMode,
@@ -616,4 +623,38 @@ export const apiClient = {
       `/api/connections/${encodeURIComponent(id)}/admin/activity/${pid}/terminate`,
       { method: 'POST' },
     ),
+
+  bulkCreateRoles: (id: string, payload: BulkCreateRolesRequest) =>
+    request<BulkCreateRolesResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/bulk-create`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  resetPasswords: (id: string, payload: ResetPasswordRequest) =>
+    request<ResetPasswordResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/reset-password`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  changeOwnPassword: (id: string, payload: ChangeOwnPasswordRequest) =>
+    request<ChangeOwnPasswordResponse>(
+      `/api/connections/${encodeURIComponent(id)}/change-password`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  exportCredentialsXlsx: async (
+    payload: ExportCredentialsXlsxRequest,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const response = await rawFetch(
+      '/api/admin/credentials/export-xlsx',
+      { method: 'POST', body: JSON.stringify(payload) },
+      false,
+    );
+    const filename = parseFilenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      'credentials.xlsx',
+    );
+    const blob = await response.blob();
+    return { blob, filename };
+  },
 };

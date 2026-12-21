@@ -151,7 +151,26 @@ pub fn api_router(state: AppState) -> Router<AppState> {
             "/connections/{id}/admin/roles/drop/preview",
             post(admin::preview_drop_role),
         )
-        .route("/connections/{id}/admin/roles/drop", post(admin::drop_role))
+        .route(
+            "/connections/{id}/admin/roles/drop",
+            post(admin::drop_role),
+        )
+        .route(
+            "/connections/{id}/admin/roles/bulk-create",
+            post(admin::bulk_create_roles),
+        )
+        .route(
+            "/connections/{id}/admin/roles/reset-password",
+            post(admin::reset_passwords),
+        )
+        .route(
+            "/connections/{id}/change-password",
+            post(admin::change_own_password),
+        )
+        .route(
+            "/admin/credentials/export-xlsx",
+            post(admin::export_credentials_xlsx),
+        )
         .route(
             "/connections/{id}/admin/student-setup/preview",
             post(admin::preview_student_setup),
