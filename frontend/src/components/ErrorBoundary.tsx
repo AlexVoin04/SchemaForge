@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { translate, type Locale } from '../i18n';
+import { Button } from './ui';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -53,27 +54,27 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
         : translate(locale, 'errorBoundary.title');
 
       return (
-        <div className="flex h-full w-full items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
-          <div className="w-full max-w-lg rounded-2xl border border-rose-200 bg-white p-6 shadow-lg dark:border-rose-900/60 dark:bg-slate-900">
+        <div className="flex h-full w-full items-center justify-center bg-[var(--bg-canvas)] p-6">
+          <div className="wb-elevated w-full max-w-lg rounded-[var(--radius-lg)] p-5">
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600 dark:bg-rose-950/70 dark:text-rose-400">
-                <AlertTriangle className="h-5 w-5" />
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)]">
+                <AlertTriangle className="h-4 w-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <h3 className="text-sm font-semibold text-[var(--text)]">
                   {title}
                 </h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
                   {translate(locale, 'errorBoundary.description')}
                 </p>
               </div>
             </div>
 
             {error && (
-              <div className="mt-4 max-h-40 overflow-auto rounded-xl border border-rose-200/80 bg-rose-50/70 p-3 font-mono text-[11px] text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/40 dark:text-rose-200">
+              <div className="mt-4 max-h-40 overflow-auto rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-2.5 font-mono text-[11px] text-[var(--danger)]">
                 <div className="font-semibold break-words">{error.message || String(error)}</div>
                 {error.stack && (
-                  <pre className="mt-1.5 whitespace-pre-wrap break-all text-[10px] opacity-75">
+                  <pre className="mt-1.5 whitespace-pre-wrap break-all text-[10px] opacity-80">
                     {error.stack.split('\n').slice(0, 6).join('\n')}
                   </pre>
                 )}
@@ -81,14 +82,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             )}
 
             <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                onClick={this.handleReset}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white shadow-xs hover:bg-indigo-700"
-              >
+              <Button variant="primary" size="md" onClick={this.handleReset}>
                 <RotateCcw className="h-3.5 w-3.5" />
                 {translate(locale, 'errorBoundary.reloadModule')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

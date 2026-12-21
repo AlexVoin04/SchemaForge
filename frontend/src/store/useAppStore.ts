@@ -34,6 +34,13 @@ function readInitialTheme(): Theme {
   } catch {
     // ignore storage errors
   }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    } catch {
+      // ignore matchMedia errors
+    }
+  }
   return 'dark';
 }
 

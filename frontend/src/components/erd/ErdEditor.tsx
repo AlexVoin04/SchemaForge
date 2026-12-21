@@ -53,6 +53,7 @@ import {
   tableDefinitionToSpec,
   tableKey,
 } from '../../utils/tableSpec';
+import { Badge, Button, selectClasses } from '../ui';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { ErdFkEdge, type ErdFkEdgeType } from './ErdFkEdge';
 import { ErdFkModal, type PendingFkConnection } from './ErdFkModal';
@@ -84,10 +85,10 @@ const FIT_VIEW_OPTIONS = { padding: 0.16 };
 
 const minimapNodeColor = (n: ErdTableNodeType): string => {
   const st = n.data?.status;
-  if (st === 'new') return '#10b981';
-  if (st === 'modified') return '#f59e0b';
-  if (st === 'dropped') return '#f43f5e';
-  return '#6366f1';
+  if (st === 'new') return 'var(--run)';
+  if (st === 'modified') return 'var(--warning)';
+  if (st === 'dropped') return 'var(--danger)';
+  return 'var(--erd-minimap-node)';
 };
 
 function parseHandleColumn(handleId?: string | null): string | null {
@@ -1189,16 +1190,19 @@ const ErdCanvasInner: React.FC = () => {
   const availableSchemaTables =
     connMeta?.tablesByDbSchema[dbSchemaKey(selectedDb, selectedSchema)] ?? [];
 
+  const isCanvasEmpty = loadedTables.length === 0;
+  const hasPendingDiff = pendingDiffStats.total > 0;
+
   return (
-    <div className="relative flex h-full flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-900">
+    <div className="relative flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
+      {/* Top Toolbar — calm workbench hierarchy, single primary CTA */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs">
         {/* Schema Loading Group */}
         <div className="flex flex-wrap items-center gap-1.5">
           <select
             value={selectedDb}
             onChange={(e) => setSelectedDb(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            className={selectClasses('font-mono')}
           >
             {databases.map((db) => (
               <option key={db.name} value={db.name}>
@@ -1210,7 +1214,7 @@ const ErdCanvasInner: React.FC = () => {
           <select
             value={selectedSchema}
             onChange={(e) => setSelectedSchema(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+            className={selectClasses('font-mono')}
           >
             {schemaList.map((sc) => (
               <option key={sc} value={sc}>
@@ -1219,11 +1223,11 @@ const ErdCanvasInner: React.FC = () => {
             ))}
           </select>
 
-          <button
-            type="button"
+          <Button
+            variant={isCanvasEmpty ? 'primary' : 'secondary'}
+            size="sm"
             disabled={loading || !connId}
             onClick={() => void handleLoadSchema(selectedDb, selectedSchema)}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             {loading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1231,78 +1235,79 @@ const ErdCanvasInner: React.FC = () => {
               <Layers className="h-3.5 w-3.5" />
             )}
             {t('erd.loadSchema')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={loading || !connId}
             onClick={() => void openSelectTablesPicker()}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
-            <ListChecks className="h-3.5 w-3.5 text-slate-500" />
+            <ListChecks className="h-3.5 w-3.5" />
             {t('erd.selectTables')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={!connId}
             onClick={handleAddTableClick}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
           >
             <Plus className="h-3.5 w-3.5" />
             {t('erd.addTable')}
-          </button>
+          </Button>
         </div>
 
         {/* Layout, Diff Actions, Save & Export */}
         <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={rfNodes.length === 0}
             onClick={() => handleAutoLayout(layoutDir)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
-            <LayoutGrid className="h-3.5 w-3.5 text-indigo-500" />
+            <LayoutGrid className="h-3.5 w-3.5" />
             {t('erd.autoLayout')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             disabled={rfNodes.length === 0}
             onClick={() => handleAutoLayout(layoutDir === 'LR' ? 'TB' : 'LR')}
             title={t('erd.toggleDirection')}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[10px] font-semibold hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+            className="h-7 font-mono text-[10px]"
           >
             {layoutDir}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             disabled={rfNodes.length === 0}
             onClick={() => void fitView({ padding: 0.16, duration: 250 })}
             title={t('erd.fitView')}
-            className="rounded-lg border border-slate-200 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
             <Maximize2 className="h-3.5 w-3.5" />
-          </button>
+          </Button>
 
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <div className="h-4 w-px bg-[var(--border)]" />
 
-          {pendingDiffStats.total > 0 && (
-            <span className="rounded-md bg-amber-100 px-2 py-1 font-mono text-[11px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+          {hasPendingDiff && (
+            <Badge tone="warning" className="font-mono tabular-nums">
               {t('erd.pendingSummary', {
                 add: pendingDiffStats.created,
                 mod: pendingDiffStats.modified,
                 del: pendingDiffStats.dropped,
               })}
-            </span>
+            </Badge>
           )}
 
-          <button
-            type="button"
-            disabled={pendingDiffStats.total === 0 || previewLoading}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={!hasPendingDiff || previewLoading}
             onClick={() => void handlePreviewDiagramSql()}
-            className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-2.5 py-1.5 font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300"
           >
             {previewLoading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1310,13 +1315,13 @@ const ErdCanvasInner: React.FC = () => {
               <Code2 className="h-3.5 w-3.5" />
             )}
             {t('ddl.previewSql')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
-            disabled={pendingDiffStats.total === 0 || applying}
+          <Button
+            variant={hasPendingDiff ? 'primary' : 'secondary'}
+            size="sm"
+            disabled={!hasPendingDiff || applying}
             onClick={() => void handleApplyDiagramChanges()}
-            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
           >
             {applying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1324,42 +1329,42 @@ const ErdCanvasInner: React.FC = () => {
               <Play className="h-3.5 w-3.5" />
             )}
             {t('ddl.applyToDb')}
-          </button>
+          </Button>
 
-          {pendingDiffStats.total > 0 && (
-            <button
-              type="button"
+          {hasPendingDiff && (
+            <Button
+              variant="ghost"
+              size="icon"
               onClick={handleDiscardChanges}
               title={t('designer.discardChanges')}
-              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           )}
 
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-700" />
+          <div className="h-4 w-px bg-[var(--border)]" />
 
           {/* JSON Save / Load */}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={rfNodes.length === 0}
             onClick={handleSaveJson}
             title={t('erd.saveJson')}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
-            <FileJson className="h-3.5 w-3.5 text-amber-500" />
+            <FileJson className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">{t('erd.saveJsonShort')}</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => fileInputRef.current?.click()}
             title={t('erd.loadJson')}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
-            <Upload className="h-3.5 w-3.5 text-sky-500" />
+            <Upload className="h-3.5 w-3.5" />
             <span className="hidden xl:inline">{t('erd.loadJsonShort')}</span>
-          </button>
+          </Button>
           <input
             ref={fileInputRef}
             type="file"
@@ -1370,43 +1375,43 @@ const ErdCanvasInner: React.FC = () => {
 
           {/* Export Dropdown */}
           <div className="relative">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={rfNodes.length === 0}
               onClick={() => setExportMenuOpen((o) => !o)}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
             >
               <Download className="h-3.5 w-3.5" />
               {t('erd.export')}
               <ChevronDown className="h-3 w-3" />
-            </button>
+            </Button>
             {exportMenuOpen && (
               <div
                 onMouseLeave={() => setExportMenuOpen(false)}
-                className="absolute right-0 top-full z-30 mt-1 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                className="wb-popover absolute right-0 top-full z-30 mt-1 w-44 rounded-[var(--radius-md)] p-1"
               >
                 <button
                   type="button"
                   onClick={() => void handleExportImage('png')}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)]"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-sky-500" />
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   {t('erd.exportPng')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExportImage('svg')}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)]"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-violet-500" />
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   {t('erd.exportSvg')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExportFullSql()}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)]"
                 >
-                  <FileCode2 className="h-3.5 w-3.5 text-emerald-500" />
+                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   {t('erd.exportSql')}
                 </button>
               </div>
@@ -1417,52 +1422,46 @@ const ErdCanvasInner: React.FC = () => {
 
       {/* Status / Error Banners */}
       {errorMsg && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-3 py-1.5 font-mono text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--danger-border)] bg-[var(--danger-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--danger)]">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)}>
+          <button type="button" onClick={() => setErrorMsg(null)} className="hover:opacity-75">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
       {successMsg && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-200">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--run-border)] bg-[var(--run-subtle)] px-3 py-1.5 text-xs text-[var(--run)]">
           <span className="flex items-center gap-1.5">
             <CheckCircle2 className="h-3.5 w-3.5" />
             {successMsg}
           </span>
-          <button type="button" onClick={() => setSuccessMsg(null)}>
+          <button type="button" onClick={() => setSuccessMsg(null)} className="hover:opacity-75">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Canvas */}
-      <div className="relative min-h-0 flex-1">
-        {loadedTables.length === 0 && !loading ? (
+      <div className="relative min-h-0 flex-1 bg-[var(--bg-canvas)]">
+        {isCanvasEmpty && !loading ? (
           <div className="flex h-full items-center justify-center p-8">
-            <div className="max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-xs dark:border-slate-700 dark:bg-slate-900">
-              <Layers className="mx-auto mb-3 h-10 w-10 text-indigo-500" />
-              <h3 className="text-sm font-semibold">{t('erd.emptyTitle')}</h3>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                {t('erd.emptyDesc')}
-              </p>
+            <div className="max-w-md rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
+              <Layers className="mx-auto mb-2.5 h-8 w-8 text-[var(--text-muted)]" />
+              <h3 className="text-sm font-semibold text-[var(--text)]">{t('erd.emptyTitle')}</h3>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">{t('erd.emptyDesc')}</p>
               <div className="mt-4 flex justify-center gap-2">
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="md"
                   onClick={() => void handleLoadSchema(selectedDb, selectedSchema)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700"
                 >
                   <Layers className="h-3.5 w-3.5" />
                   {t('erd.loadSchema')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleAddTableClick}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
-                >
+                </Button>
+                <Button variant="secondary" size="md" onClick={handleAddTableClick}>
                   <Plus className="h-3.5 w-3.5" />
                   {t('erd.addTable')}
-                </button>
+                </Button>
               </div>
             </div>
           </div>
@@ -1485,22 +1484,33 @@ const ErdCanvasInner: React.FC = () => {
             fitViewOptions={FIT_VIEW_OPTIONS}
             minZoom={0.15}
             maxZoom={2.5}
+            style={{ backgroundColor: 'var(--bg-canvas)' }}
           >
-            <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} />
+            <Background
+              variant={BackgroundVariant.Dots}
+              gap={20}
+              size={1}
+              color="var(--erd-dot)"
+            />
             <Controls position="bottom-left" />
             <MiniMap
               position="bottom-right"
               pannable
               zoomable
               nodeColor={minimapNodeColor}
+              maskColor="var(--erd-minimap-mask)"
+              style={{ backgroundColor: 'var(--bg-surface)' }}
             />
           </ReactFlow>
         )}
 
         {loading && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/20 backdrop-blur-[1px]">
-            <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900">
-              <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+          <div
+            className="pointer-events-none absolute inset-0 flex items-center justify-center"
+            style={{ backgroundColor: 'var(--backdrop)' }}
+          >
+            <div className="wb-elevated flex items-center gap-2 rounded-[var(--radius-md)] px-4 py-2 text-xs text-[var(--text)]">
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
               {t('common.loading')}
             </div>
           </div>
@@ -1509,22 +1519,21 @@ const ErdCanvasInner: React.FC = () => {
 
       {/* Select Tables Subset Modal */}
       {selectTablesModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-              <h3 className="text-sm font-semibold">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--backdrop)' }}
+        >
+          <div className="wb-elevated flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-[var(--radius-lg)]">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+              <h3 className="text-xs font-semibold text-[var(--text)]">
                 {t('erd.selectTablesTitle', { schema: selectedSchema })}
               </h3>
-              <button
-                type="button"
-                onClick={() => setSelectTablesModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <Button variant="ghost" size="icon-xs" onClick={() => setSelectTablesModal(false)}>
+                <X className="h-3.5 w-3.5" />
+              </Button>
             </div>
 
-            <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-4 py-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => {
@@ -1532,25 +1541,25 @@ const ErdCanvasInner: React.FC = () => {
                   for (const tbl of availableSchemaTables) all[tbl.name] = true;
                   setSelectedTableFilter(all);
                 }}
-                className="text-indigo-600 hover:underline dark:text-indigo-400"
+                className="text-[var(--accent)] hover:underline"
               >
                 {t('erd.selectAll')}
               </button>
-              <span className="text-slate-300">|</span>
+              <span className="text-[var(--border-strong)]">|</span>
               <button
                 type="button"
                 onClick={() => setSelectedTableFilter({})}
-                className="text-slate-500 hover:underline"
+                className="text-[var(--text-muted)] hover:underline"
               >
                 {t('erd.selectNone')}
               </button>
             </div>
 
-            <div className="flex-1 space-y-1 overflow-y-auto p-3 text-xs">
+            <div className="flex-1 space-y-0.5 overflow-y-auto bg-[var(--bg-elevated)] p-2.5 text-xs">
               {availableSchemaTables.map((tbl) => (
                 <label
                   key={tbl.name}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-[var(--text)] hover:bg-[var(--bg-hover)]"
                 >
                   <input
                     type="checkbox"
@@ -1561,23 +1570,20 @@ const ErdCanvasInner: React.FC = () => {
                         [tbl.name]: e.target.checked,
                       }))
                     }
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-0"
+                    className="h-3.5 w-3.5 rounded-[2px]"
                   />
                   <span className="font-mono">{tbl.name}</span>
                 </label>
               ))}
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setSelectTablesModal(false)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-              >
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+              <Button variant="secondary" size="sm" onClick={() => setSelectTablesModal(false)}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 onClick={() => {
                   const chosen = Object.entries(selectedTableFilter)
                     .filter(([, checked]) => checked)
@@ -1585,10 +1591,9 @@ const ErdCanvasInner: React.FC = () => {
                   setSelectTablesModal(false);
                   void handleLoadSchema(selectedDb, selectedSchema, chosen);
                 }}
-                className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
               >
                 {t('erd.loadSelected')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

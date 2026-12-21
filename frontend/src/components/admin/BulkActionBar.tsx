@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckSquare, X } from 'lucide-react';
 import { translate, type Locale } from '../../i18n';
+import { Button } from '../ui';
 
 interface BulkActionBarProps {
   locale: Locale;
@@ -18,22 +19,18 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   if (selectedCount <= 0) return null;
 
   return (
-    <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-300 bg-indigo-50/95 px-3 py-2 text-xs shadow-sm backdrop-blur dark:border-indigo-700/80 dark:bg-indigo-950/90">
-      <div className="flex items-center gap-2 font-semibold text-indigo-900 dark:text-indigo-100">
-        <CheckSquare className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+    <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs">
+      <div className="flex items-center gap-2 font-medium text-[var(--text)] tabular-nums">
+        <CheckSquare className="h-3.5 w-3.5 text-[var(--accent)]" />
         <span>{translate(locale, 'admin.bulkSelectedCount', { count: selectedCount })}</span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         {children}
-        <button
-          type="button"
-          onClick={onClearSelection}
-          className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-        >
+        <Button variant="ghost" size="xs" onClick={onClearSelection}>
           <X className="h-3 w-3" />
           {translate(locale, 'admin.bulkClearSelection')}
-        </button>
+        </Button>
       </div>
     </div>
   );

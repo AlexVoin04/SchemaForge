@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -41,6 +41,7 @@ import {
 } from '../store/useAppStore';
 import type { ConnectionSummary, DatabaseInfo, ObjectKind, ScriptKind } from '../types/api';
 import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
+import { Button, inputClasses } from './ui';
 
 interface ContextMenuState {
   x: number;
@@ -99,6 +100,8 @@ export const ObjectExplorer: React.FC = () => {
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
+  const [sidebarWidth, setSidebarWidth] = useState(280);
+  const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingKeys, setLoadingKeys] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -112,6 +115,27 @@ export const ObjectExplorer: React.FC = () => {
     conn: ConnectionSummary;
     database: string;
   } | null>(null);
+
+  // Drag-resize sidebar width
+  const handleResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    resizingRef.current = { startX: e.clientX, startWidth: sidebarWidth };
+    const onMove = (ev: MouseEvent) => {
+      if (!resizingRef.current) return;
+      const next = Math.min(
+        480,
+        Math.max(200, resizingRef.current.startWidth + (ev.clientX - resizingRef.current.startX)),
+      );
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      resizingRef.current = null;
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   // Auto-expand active connection and load its databases
   useEffect(() => {
@@ -133,9 +157,6 @@ export const ObjectExplorer: React.FC = () => {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metadataRefreshToken]);
-
-  // Database list refreshes are handled directly by useAppStore.refreshDatabases(connId)
-  // via notifyDatabasesChanged / SQL DDL auto-refresh so Object Explorer updates even when collapsed.
 
   // Close context menu on outside click / escape
   useEffect(() => {
@@ -348,77 +369,85 @@ export const ObjectExplorer: React.FC = () => {
   const matchesFilter = (name: string) =>
     !filterNeedle || name.toLowerCase().includes(filterNeedle);
 
+  const menuItemCls =
+    'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40';
+  const menuDangerCls =
+    'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-subtle)]';
+
   if (sidebarCollapsed) {
     return (
-      <aside className="flex w-10 shrink-0 flex-col items-center border-r border-slate-200 bg-white py-2 dark:border-slate-800 dark:bg-slate-900">
-        <button
-          type="button"
+      <aside className="flex w-9 shrink-0 flex-col items-center border-r border-[var(--border)] bg-[var(--bg-sidebar)] py-1.5">
+        <Button
+          variant="ghost"
+          size="icon"
           onClick={() => setSidebarCollapsed(false)}
           title={t('workspace.explorerExpand')}
-          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
         >
-          <PanelLeftOpen className="h-4 w-4" />
-        </button>
+          <PanelLeftOpen className="h-3.5 w-3.5" />
+        </Button>
       </aside>
     );
   }
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-r border-slate-200 bg-white select-none dark:border-slate-800 dark:bg-slate-900">
+    <aside
+      style={{ width: `${sidebarWidth}px` }}
+      className="relative flex shrink-0 flex-col border-r border-[var(--border)] bg-[var(--bg-sidebar)] select-none"
+    >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-          <FolderTree className="h-3.5 w-3.5 text-indigo-500" />
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--border)] px-2.5">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+          <FolderTree className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           {t('workspace.explorerTitle')}
         </span>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
+        <div className="flex items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-xs"
             onClick={() => void handleRefreshAll()}
             title={t('common.refresh')}
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <RefreshCw className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
             onClick={() => setSidebarCollapsed(true)}
             title={t('workspace.explorerCollapse')}
-            className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
             <PanelLeftClose className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Filter & toggles */}
-      <div className="space-y-1.5 border-b border-slate-200 px-2.5 py-2 dark:border-slate-800">
+      <div className="space-y-1.5 border-b border-[var(--border)] px-2 py-1.5">
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t('workspace.explorerSearchPlaceholder')}
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-7 pr-2 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+            className={inputClasses('w-full h-6.5 py-0.5 pl-7 pr-2 text-[11px]')}
           />
         </div>
         <div className="flex items-center justify-between gap-2 px-0.5">
-          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-secondary)]">
             <input
               type="checkbox"
               checked={showSystem}
               onChange={(e) => setShowSystem(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-0"
+              className="h-3 w-3 rounded-[2px] border-[var(--border-strong)]"
             />
             {t('workspace.explorerShowSystem')}
           </label>
-          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
+          <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-secondary)]">
             <input
               type="checkbox"
               checked={accessibleOnly}
               onChange={(e) => setAccessibleOnly(e.target.checked)}
-              className="rounded border-slate-300 text-indigo-600 focus:ring-0"
+              className="h-3 w-3 rounded-[2px] border-[var(--border-strong)]"
             />
             {t('workspace.explorerAccessibleOnly')}
           </label>
@@ -426,13 +455,13 @@ export const ObjectExplorer: React.FC = () => {
       </div>
 
       {errorBanner && (
-        <div className="mx-2 mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+        <div className="mx-2 mt-1.5 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] px-2 py-1 text-[11px] text-[var(--danger)]">
           {errorBanner}
         </div>
       )}
 
-      {/* Tree */}
-      <div className="flex-1 overflow-y-auto p-2 text-xs">
+      {/* Dense IDE Tree */}
+      <div className="flex-1 overflow-y-auto px-1.5 py-1.5 text-xs">
         {connections.map((conn) => {
           const connKey = `conn:${conn.id}`;
           const connOpen = !!expanded[connKey];
@@ -445,7 +474,7 @@ export const ObjectExplorer: React.FC = () => {
           );
 
           return (
-            <div key={conn.id} className="mb-1.5">
+            <div key={conn.id} className="mb-1">
               {/* Connection Row */}
               <div
                 onContextMenu={(e) => {
@@ -458,10 +487,10 @@ export const ObjectExplorer: React.FC = () => {
                     objectKind: 'server',
                   });
                 }}
-                className={`group flex items-center gap-1 rounded-lg px-1.5 py-1.5 transition ${
+                className={`group flex h-[26px] items-center gap-1 rounded-[var(--radius-sm)] px-1 transition-colors ${
                   isActive
-                    ? 'bg-indigo-50/90 text-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-100'
-                    : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                    ? 'bg-[var(--bg-selected)] text-[var(--text)]'
+                    : 'text-[var(--text)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <button
@@ -471,24 +500,24 @@ export const ObjectExplorer: React.FC = () => {
                       if (!connMeta?.databases) await loadDatabases(conn.id);
                     })
                   }
-                  className="rounded p-0.5 hover:bg-slate-200/70 dark:hover:bg-slate-700"
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text)]"
                 >
                   {loadingKeys[connKey] ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                    <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                   ) : connOpen ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
+                    <ChevronDown className="h-3 w-3" />
                   ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
+                    <ChevronRight className="h-3 w-3" />
                   )}
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveConnectionId(conn.id)}
-                  className="flex flex-1 items-center gap-1.5 min-w-0 text-left"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
-                  <Server className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                  <span className="truncate font-semibold">{conn.name}</span>
-                  <span className="shrink-0 rounded bg-slate-200/80 px-1 py-0.2 font-mono text-[9px] uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  <Server className="h-3.5 w-3.5 shrink-0 text-[var(--run)]" />
+                  <span className="truncate font-medium">{conn.name}</span>
+                  <span className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] uppercase text-[var(--text-muted)]">
                     {conn.engine === 'postgres' ? 'PG' : 'MSSQL'}
                   </span>
                 </button>
@@ -496,7 +525,7 @@ export const ObjectExplorer: React.FC = () => {
                   type="button"
                   onClick={() => void disconnect(conn.id)}
                   title={t('workspace.disconnectTooltip')}
-                  className="rounded p-1 text-slate-400 opacity-0 hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 dark:hover:bg-rose-950/60"
+                  className="rounded p-0.5 text-[var(--text-muted)] opacity-0 hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)] group-hover:opacity-100"
                 >
                   <Trash2 className="h-3 w-3" />
                 </button>
@@ -504,9 +533,9 @@ export const ObjectExplorer: React.FC = () => {
 
               {/* Databases */}
               {connOpen && (
-                <div className="ml-3 border-l border-slate-200 pl-1.5 mt-0.5 dark:border-slate-800">
+                <div className="ml-3 mt-0.5 border-l border-[var(--border-subtle)] pl-1">
                   {databases.length === 0 && !loadingKeys[connKey] && (
-                    <div className="px-2 py-1 text-[11px] italic text-slate-400">
+                    <div className="px-2 py-0.5 text-[11px] italic text-[var(--text-muted)]">
                       {t('workspace.explorerNoItems')}
                     </div>
                   )}
@@ -542,22 +571,22 @@ export const ObjectExplorer: React.FC = () => {
                               objectKind: 'database',
                             });
                           }}
-                          className={`flex items-center gap-1 rounded-md px-1 py-1 ${
+                          className={`flex h-[24px] items-center gap-1 rounded-[var(--radius-sm)] px-1 ${
                             hasAccess
-                              ? 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                              : 'opacity-55 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                              ? 'text-[var(--text)] hover:bg-[var(--bg-hover)]'
+                              : 'cursor-not-allowed text-[var(--text-muted)] opacity-55'
                           }`}
                         >
                           <button
                             type="button"
                             disabled={!hasAccess}
                             onClick={handleToggleDb}
-                            className="rounded p-0.5 disabled:cursor-not-allowed"
+                            className="rounded p-0.5 text-[var(--text-muted)] disabled:cursor-not-allowed"
                           >
                             {!hasAccess ? (
-                              <Lock className="h-3 w-3 text-slate-400" />
+                              <Lock className="h-3 w-3" />
                             ) : loadingKeys[dbKey] ? (
-                              <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                              <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                             ) : dbOpen ? (
                               <ChevronDown className="h-3 w-3" />
                             ) : (
@@ -567,17 +596,17 @@ export const ObjectExplorer: React.FC = () => {
                           <Database
                             className={`h-3.5 w-3.5 shrink-0 ${
                               !hasAccess
-                                ? 'text-slate-400 dark:text-slate-600'
+                                ? 'text-[var(--text-muted)]'
                                 : db.name === conn.database
-                                  ? 'text-indigo-500'
-                                  : 'text-slate-400 dark:text-slate-500'
+                                  ? 'text-[var(--accent)]'
+                                  : 'text-[var(--text-secondary)]'
                             }`}
                           />
                           <span
                             onClick={handleToggleDb}
-                            className={`flex-1 truncate ${
+                            className={`flex-1 truncate font-mono text-[11.5px] ${
                               hasAccess ? 'cursor-pointer' : 'cursor-not-allowed'
-                            } ${db.name === conn.database && hasAccess ? 'font-medium' : ''}`}
+                            } ${db.name === conn.database && hasAccess ? 'font-semibold text-[var(--text)]' : ''}`}
                           >
                             {db.name}
                           </span>
@@ -585,7 +614,7 @@ export const ObjectExplorer: React.FC = () => {
 
                         {/* Schemas */}
                         {dbOpen && (
-                          <div className="ml-3 border-l border-slate-200 pl-1.5 dark:border-slate-800">
+                          <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
                             {schemas.map((sc) => {
                               const scKey = `schema:${conn.id}:${db.name}:${sc.name}`;
                               const scOpen = !!expanded[scKey];
@@ -621,19 +650,21 @@ export const ObjectExplorer: React.FC = () => {
                                         objectKind: 'schema',
                                       });
                                     }}
-                                    className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                                    className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
                                   >
                                     {scOpen ? (
-                                      <ChevronDown className="h-3 w-3 shrink-0" />
+                                      <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                                     ) : (
-                                      <ChevronRight className="h-3 w-3 shrink-0" />
+                                      <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                                     )}
-                                    <Layers className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                    <span className="truncate font-medium">{sc.name}</span>
+                                    <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                                    <span className="truncate font-mono text-[11.5px] font-medium">
+                                      {sc.name}
+                                    </span>
                                   </button>
 
                                   {scOpen && (
-                                    <div className="ml-3 border-l border-slate-200 pl-1.5 dark:border-slate-800">
+                                    <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
                                       {/* Tables Folder */}
                                       <div>
                                         <button
@@ -656,28 +687,28 @@ export const ObjectExplorer: React.FC = () => {
                                               objectKind: 'tablesFolder',
                                             });
                                           }}
-                                          className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+                                          className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                                         >
                                           {loadingKeys[tblFolderKey] ? (
-                                            <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                                            <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                                           ) : expanded[tblFolderKey] ? (
-                                            <ChevronDown className="h-3 w-3" />
+                                            <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                           ) : (
-                                            <ChevronRight className="h-3 w-3" />
+                                            <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                           )}
-                                          <Table2 className="h-3.5 w-3.5 text-sky-500" />
+                                          <Table2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                                           <span>{t('workspace.explorerTables')}</span>
                                           {connMeta?.tablesByDbSchema[dsKey] && (
-                                            <span className="ml-auto font-mono text-[10px] text-slate-400">
+                                            <span className="ml-auto font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                               {tables.length}
                                             </span>
                                           )}
                                         </button>
 
                                         {expanded[tblFolderKey] && (
-                                          <div className="ml-3 border-l border-slate-200 pl-1.5 dark:border-slate-800">
+                                          <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
                                             {tables.length === 0 && !loadingKeys[tblFolderKey] && (
-                                              <div className="px-2 py-0.5 text-[11px] italic text-slate-400">
+                                              <div className="px-2 py-0.5 text-[11px] italic text-[var(--text-muted)]">
                                                 {t('workspace.explorerNoItems')}
                                               </div>
                                             )}
@@ -719,7 +750,7 @@ export const ObjectExplorer: React.FC = () => {
                                                         table: tbl.name,
                                                       })
                                                     }
-                                                    className="flex cursor-pointer items-center gap-1 rounded-md px-1 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                                                    className="flex h-[24px] cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1 text-[var(--text)] hover:bg-[var(--bg-hover)]"
                                                   >
                                                     <button
                                                       type="button"
@@ -735,55 +766,57 @@ export const ObjectExplorer: React.FC = () => {
                                                           }
                                                         })
                                                       }
-                                                      className="rounded p-0.5"
+                                                      className="rounded p-0.5 text-[var(--text-muted)]"
                                                     >
                                                       {loadingKeys[tKey] ? (
-                                                        <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                                                        <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                                                       ) : tOpen ? (
                                                         <ChevronDown className="h-3 w-3" />
                                                       ) : (
                                                         <ChevronRight className="h-3 w-3" />
                                                       )}
                                                     </button>
-                                                    <Table2 className="h-3 w-3 shrink-0 text-sky-600 dark:text-sky-400" />
-                                                    <span className="truncate">{tbl.name}</span>
+                                                    <Table2 className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                                                    <span className="truncate font-mono text-[11.5px]">
+                                                      {tbl.name}
+                                                    </span>
                                                   </div>
 
                                                   {tOpen && def && (
-                                                    <div className="ml-3 border-l border-slate-200 pl-1.5 text-[11px] dark:border-slate-800">
+                                                    <div className="ml-3 border-l border-[var(--border-subtle)] pl-1 text-[11px]">
                                                       {/* Columns */}
                                                       <button
                                                         type="button"
                                                         onClick={() => void toggleNode(colsKey)}
-                                                        className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                                                        className="flex h-[22px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                                       >
                                                         {expanded[colsKey] ? (
-                                                          <ChevronDown className="h-3 w-3" />
+                                                          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                                         ) : (
-                                                          <ChevronRight className="h-3 w-3" />
+                                                          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                                         )}
-                                                        <Columns3 className="h-3 w-3" />
-                                                        <span>
+                                                        <Columns3 className="h-3 w-3 text-[var(--text-muted)]" />
+                                                        <span className="tabular-nums">
                                                           {t('workspace.explorerColumns')} (
                                                           {def.columns.length})
                                                         </span>
                                                       </button>
                                                       {expanded[colsKey] && (
-                                                        <div className="ml-4 space-y-0.5 py-0.5">
+                                                        <div className="ml-3.5 space-y-0.5 py-0.5">
                                                           {def.columns.map((col) => (
                                                             <div
                                                               key={col.name}
-                                                              className="flex items-center justify-between gap-1 rounded px-1 py-0.5 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                                                              className="flex h-[21px] items-center justify-between gap-1 rounded-[var(--radius-sm)] px-1 hover:bg-[var(--bg-hover)]"
                                                             >
                                                               <span className="flex items-center gap-1 truncate">
                                                                 {col.isPrimaryKey && (
-                                                                  <KeyRound className="h-2.5 w-2.5 shrink-0 text-amber-500" />
+                                                                  <KeyRound className="h-2.5 w-2.5 shrink-0 text-[var(--pk)]" />
                                                                 )}
-                                                                <span className="truncate font-mono">
+                                                                <span className="truncate font-mono text-[var(--text)]">
                                                                   {col.name}
                                                                 </span>
                                                               </span>
-                                                              <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                                                              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                                                                 {col.dataType}
                                                                 {col.isNullable ? '?' : ''}
                                                               </span>
@@ -796,15 +829,15 @@ export const ObjectExplorer: React.FC = () => {
                                                       <button
                                                         type="button"
                                                         onClick={() => void toggleNode(keysKey)}
-                                                        className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                                                        className="flex h-[22px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                                       >
                                                         {expanded[keysKey] ? (
-                                                          <ChevronDown className="h-3 w-3" />
+                                                          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                                         ) : (
-                                                          <ChevronRight className="h-3 w-3" />
+                                                          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                                         )}
-                                                        <KeyRound className="h-3 w-3 text-amber-500" />
-                                                        <span>
+                                                        <KeyRound className="h-3 w-3 text-[var(--pk)]" />
+                                                        <span className="tabular-nums">
                                                           {t('workspace.explorerKeys')} (
                                                           {def.foreignKeys.length +
                                                             def.constraints.length}
@@ -812,15 +845,15 @@ export const ObjectExplorer: React.FC = () => {
                                                         </span>
                                                       </button>
                                                       {expanded[keysKey] && (
-                                                        <div className="ml-4 space-y-0.5 py-0.5">
+                                                        <div className="ml-3.5 space-y-0.5 py-0.5">
                                                           {def.constraints.map((c) => (
                                                             <div
                                                               key={c.name}
                                                               title={c.definition ?? undefined}
-                                                              className="flex items-center justify-between gap-1 truncate px-1 py-0.5 font-mono text-[10px]"
+                                                              className="flex items-center justify-between gap-1 truncate px-1 py-0.5 font-mono text-[10px] text-[var(--text)]"
                                                             >
                                                               <span className="truncate">{c.name}</span>
-                                                              <span className="shrink-0 rounded bg-slate-100 px-1 text-[9px] text-slate-500 dark:bg-slate-800">
+                                                              <span className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-muted)]">
                                                                 {c.constraintType}
                                                               </span>
                                                             </div>
@@ -828,7 +861,7 @@ export const ObjectExplorer: React.FC = () => {
                                                           {def.foreignKeys.map((fk, idx) => (
                                                             <div
                                                               key={`${fk.name}-${idx}`}
-                                                              className="truncate px-1 py-0.5 font-mono text-[10px] text-indigo-600 dark:text-indigo-400"
+                                                              className="truncate px-1 py-0.5 font-mono text-[10px] text-[var(--accent)]"
                                                               title={`${fk.sourceColumn} -> ${fk.targetSchema}.${fk.targetTable}.${fk.targetColumn}`}
                                                             >
                                                               FK {fk.sourceColumn} →{' '}
@@ -842,29 +875,29 @@ export const ObjectExplorer: React.FC = () => {
                                                       <button
                                                         type="button"
                                                         onClick={() => void toggleNode(idxKey)}
-                                                        className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                                                        className="flex h-[22px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                                       >
                                                         {expanded[idxKey] ? (
-                                                          <ChevronDown className="h-3 w-3" />
+                                                          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                                         ) : (
-                                                          <ChevronRight className="h-3 w-3" />
+                                                          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                                         )}
-                                                        <ListTree className="h-3 w-3 text-emerald-500" />
-                                                        <span>
+                                                        <ListTree className="h-3 w-3 text-[var(--text-muted)]" />
+                                                        <span className="tabular-nums">
                                                           {t('workspace.explorerIndexes')} (
                                                           {def.indexes.length})
                                                         </span>
                                                       </button>
                                                       {expanded[idxKey] && (
-                                                        <div className="ml-4 space-y-0.5 py-0.5">
+                                                        <div className="ml-3.5 space-y-0.5 py-0.5">
                                                           {def.indexes.map((ix) => (
                                                             <div
                                                               key={ix.name}
                                                               title={ix.columns.join(', ')}
-                                                              className="flex items-center justify-between gap-1 px-1 py-0.5 font-mono text-[10px]"
+                                                              className="flex items-center justify-between gap-1 px-1 py-0.5 font-mono text-[10px] text-[var(--text)]"
                                                             >
                                                               <span className="truncate">{ix.name}</span>
-                                                              <span className="shrink-0 text-[9px] text-slate-400">
+                                                              <span className="shrink-0 text-[9px] text-[var(--text-muted)]">
                                                                 {ix.isPrimary
                                                                   ? 'PK'
                                                                   : ix.isUnique
@@ -880,25 +913,25 @@ export const ObjectExplorer: React.FC = () => {
                                                       <button
                                                         type="button"
                                                         onClick={() => void toggleNode(trigKey)}
-                                                        className="flex w-full items-center gap-1 rounded px-1 py-0.5 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                                                        className="flex h-[22px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                                                       >
                                                         {expanded[trigKey] ? (
-                                                          <ChevronDown className="h-3 w-3" />
+                                                          <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                                         ) : (
-                                                          <ChevronRight className="h-3 w-3" />
+                                                          <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                                         )}
-                                                        <Zap className="h-3 w-3 text-purple-500" />
-                                                        <span>
+                                                        <Zap className="h-3 w-3 text-[var(--text-muted)]" />
+                                                        <span className="tabular-nums">
                                                           {t('workspace.explorerTriggers')} (
                                                           {def.triggers.length})
                                                         </span>
                                                       </button>
                                                       {expanded[trigKey] && (
-                                                        <div className="ml-4 space-y-0.5 py-0.5">
+                                                        <div className="ml-3.5 space-y-0.5 py-0.5">
                                                           {def.triggers.map((tr) => (
                                                             <div
                                                               key={tr.name}
-                                                              className="truncate px-1 py-0.5 font-mono text-[10px]"
+                                                              className="truncate px-1 py-0.5 font-mono text-[10px] text-[var(--text)]"
                                                               title={tr.definition ?? undefined}
                                                             >
                                                               {tr.name} ({tr.timing}{' '}
@@ -927,28 +960,28 @@ export const ObjectExplorer: React.FC = () => {
                                               }
                                             })
                                           }
-                                          className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+                                          className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                                         >
                                           {loadingKeys[viewFolderKey] ? (
-                                            <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                                            <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                                           ) : expanded[viewFolderKey] ? (
-                                            <ChevronDown className="h-3 w-3" />
+                                            <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                           ) : (
-                                            <ChevronRight className="h-3 w-3" />
+                                            <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                           )}
-                                          <Eye className="h-3.5 w-3.5 text-teal-500" />
+                                          <Eye className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                                           <span>{t('workspace.explorerViews')}</span>
                                           {connMeta?.viewsByDbSchema[dsKey] && (
-                                            <span className="ml-auto font-mono text-[10px] text-slate-400">
+                                            <span className="ml-auto font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                               {views.length}
                                             </span>
                                           )}
                                         </button>
 
                                         {expanded[viewFolderKey] && (
-                                          <div className="ml-3 border-l border-slate-200 pl-1.5 dark:border-slate-800">
+                                          <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
                                             {views.length === 0 && !loadingKeys[viewFolderKey] && (
-                                              <div className="px-2 py-0.5 text-[11px] italic text-slate-400">
+                                              <div className="px-2 py-0.5 text-[11px] italic text-[var(--text-muted)]">
                                                 {t('workspace.explorerNoItems')}
                                               </div>
                                             )}
@@ -977,10 +1010,12 @@ export const ObjectExplorer: React.FC = () => {
                                                     'create',
                                                   )
                                                 }
-                                                className="flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                                                className="flex h-[24px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 text-[var(--text)] hover:bg-[var(--bg-hover)]"
                                               >
-                                                <Eye className="h-3 w-3 shrink-0 text-teal-500" />
-                                                <span className="truncate">{vw.name}</span>
+                                                <Eye className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                                                <span className="truncate font-mono text-[11.5px]">
+                                                  {vw.name}
+                                                </span>
                                               </div>
                                             ))}
                                           </div>
@@ -998,28 +1033,28 @@ export const ObjectExplorer: React.FC = () => {
                                               }
                                             })
                                           }
-                                          className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-left text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/70"
+                                          className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                                         >
                                           {loadingKeys[rtFolderKey] ? (
-                                            <Loader2 className="h-3 w-3 animate-spin text-indigo-500" />
+                                            <Loader2 className="h-3 w-3 animate-spin text-[var(--accent)]" />
                                           ) : expanded[rtFolderKey] ? (
-                                            <ChevronDown className="h-3 w-3" />
+                                            <ChevronDown className="h-3 w-3 text-[var(--text-muted)]" />
                                           ) : (
-                                            <ChevronRight className="h-3 w-3" />
+                                            <ChevronRight className="h-3 w-3 text-[var(--text-muted)]" />
                                           )}
-                                          <Code2 className="h-3.5 w-3.5 text-violet-500" />
+                                          <Code2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                                           <span>{t('workspace.explorerRoutines')}</span>
                                           {connMeta?.routinesByDbSchema[dsKey] && (
-                                            <span className="ml-auto font-mono text-[10px] text-slate-400">
+                                            <span className="ml-auto font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                                               {routines.length}
                                             </span>
                                           )}
                                         </button>
 
                                         {expanded[rtFolderKey] && (
-                                          <div className="ml-3 border-l border-slate-200 pl-1.5 dark:border-slate-800">
+                                          <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
                                             {routines.length === 0 && !loadingKeys[rtFolderKey] && (
-                                              <div className="px-2 py-0.5 text-[11px] italic text-slate-400">
+                                              <div className="px-2 py-0.5 text-[11px] italic text-[var(--text-muted)]">
                                                 {t('workspace.explorerNoItems')}
                                               </div>
                                             )}
@@ -1053,13 +1088,15 @@ export const ObjectExplorer: React.FC = () => {
                                                       'create',
                                                     )
                                                   }
-                                                  className="flex cursor-pointer items-center justify-between gap-1 rounded-md px-1.5 py-0.5 hover:bg-slate-100 dark:hover:bg-slate-800/70"
+                                                  className="flex h-[24px] cursor-pointer items-center justify-between gap-1 rounded-[var(--radius-sm)] px-1.5 text-[var(--text)] hover:bg-[var(--bg-hover)]"
                                                 >
                                                   <span className="flex items-center gap-1.5 truncate">
-                                                    <Code2 className="h-3 w-3 shrink-0 text-violet-500" />
-                                                    <span className="truncate">{rt.name}</span>
+                                                    <Code2 className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                                                    <span className="truncate font-mono text-[11.5px]">
+                                                      {rt.name}
+                                                    </span>
                                                   </span>
-                                                  <span className="shrink-0 rounded bg-violet-100 px-1 font-mono text-[9px] text-violet-700 dark:bg-violet-950/60 dark:text-violet-300">
+                                                  <span className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] text-[var(--text-muted)]">
                                                     {kind === 'procedure' ? 'SP' : 'FN'}
                                                   </span>
                                                 </div>
@@ -1085,6 +1122,14 @@ export const ObjectExplorer: React.FC = () => {
         })}
       </div>
 
+      {/* Right-edge resize handle */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        onMouseDown={handleResizeStart}
+        className="absolute right-0 top-0 bottom-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent)] transition-colors"
+      />
+
       {/* Right-click Context Menu */}
       {ctxMenu && (() => {
         const ctxCaps = capabilitiesByConn[ctxMenu.conn.id];
@@ -1099,198 +1144,296 @@ export const ObjectExplorer: React.FC = () => {
         );
 
         return (
-        <div
-          style={{
-            left: Math.min(ctxMenu.x, window.innerWidth - 240),
-            top: Math.min(ctxMenu.y, window.innerHeight - 320),
-          }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900"
-        >
-          {ctxMenu.objectKind === 'server' && (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  const cid = ctxMenu.conn.id;
-                  setCtxMenu(null);
-                  void handleRefreshConnection(cid);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
-                {t('ctx.refreshDatabases')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openSqlTab({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.conn.database,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
-                {t('ctx.newQueryServer')}
-              </button>
-              {ctxCanCreateDb && (
+          <div
+            style={{
+              left: Math.min(ctxMenu.x, window.innerWidth - 230),
+              top: Math.min(ctxMenu.y, window.innerHeight - 320),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="wb-popover fixed z-50 w-52 rounded-[var(--radius-md)] p-1 text-xs"
+          >
+            {ctxMenu.objectKind === 'server' && (
+              <>
                 <button
                   type="button"
                   onClick={() => {
-                    setCreateDbConn(ctxMenu.conn);
+                    const cid = ctxMenu.conn.id;
                     setCtxMenu(null);
+                    void handleRefreshConnection(cid);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
-                  {t('ctx.createDatabase')}
+                  <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.refreshDatabases')}
                 </button>
-              )}
-              {ctxCanAdmin && (
                 <button
                   type="button"
                   onClick={() => {
-                    openAdmin({
+                    openSqlTab({
                       connectionId: ctxMenu.conn.id,
-                      subTab: ctxCaps?.isAdmin || ctxCaps?.canCreateDb || ctxCaps?.canDropAnyDb
-                        ? 'databases'
-                        : ctxCaps?.canManageRoles
-                          ? 'roles'
-                          : 'activity',
+                      database: ctxMenu.conn.database,
                     });
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Shield className="h-3.5 w-3.5 text-indigo-500" />
-                  {t('ctx.openServerAdmin')}
+                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.newQueryServer')}
                 </button>
-              )}
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              <button
-                type="button"
-                onClick={() => {
-                  const cid = ctxMenu.conn.id;
-                  setCtxMenu(null);
-                  void disconnect(cid);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
-              >
-                <Power className="h-3.5 w-3.5" />
-                {t('common.remove')}
-              </button>
-            </>
-          )}
+                {ctxCanCreateDb && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateDbConn(ctxMenu.conn);
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.createDatabase')}
+                  </button>
+                )}
+                {ctxCanAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openAdmin({
+                        connectionId: ctxMenu.conn.id,
+                        subTab: ctxCaps?.isAdmin || ctxCaps?.canCreateDb || ctxCaps?.canDropAnyDb
+                          ? 'databases'
+                          : ctxCaps?.canManageRoles
+                            ? 'roles'
+                            : 'activity',
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.openServerAdmin')}
+                  </button>
+                )}
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cid = ctxMenu.conn.id;
+                    setCtxMenu(null);
+                    void disconnect(cid);
+                  }}
+                  className={menuDangerCls}
+                >
+                  <Power className="h-3.5 w-3.5" />
+                  {t('common.remove')}
+                </button>
+              </>
+            )}
 
-          {ctxMenu.objectKind === 'database' && (
-            <>
-              <button
-                type="button"
-                disabled={!ctxHasAccess}
-                onClick={() => {
-                  if (!ctxHasAccess) return;
-                  openSqlTab({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    title: `${ctxMenu.database}`,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-slate-800"
-              >
-                <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
-                {t('ctx.newQueryHere')}
-              </button>
-              <button
-                type="button"
-                disabled={!ctxHasAccess}
-                onClick={() => {
-                  if (!ctxHasAccess) return;
-                  openTransfer({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'script',
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-slate-800"
-              >
-                <Play className="h-3.5 w-3.5 text-emerald-500" />
-                {t('ctx.runSqlFile')}
-              </button>
-              {(ctxCanCreateDb || ctxCanDropDb || ctxCanAdmin) && (
-                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              )}
-              {ctxCanCreateDb && (
+            {ctxMenu.objectKind === 'database' && (
+              <>
                 <button
                   type="button"
+                  disabled={!ctxHasAccess}
                   onClick={() => {
-                    setCreateDbConn(ctxMenu.conn);
-                    setCtxMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
-                  {t('ctx.createDatabase')}
-                </button>
-              )}
-              {ctxCanDropDb && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDropDbState({
-                      conn: ctxMenu.conn,
-                      database: ctxMenu.database,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t('ctx.dropDatabase')}
-                </button>
-              )}
-              {ctxCanAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    openAdmin({
+                    if (!ctxHasAccess) return;
+                    openSqlTab({
                       connectionId: ctxMenu.conn.id,
                       database: ctxMenu.database,
-                      subTab: ctxCaps?.isAdmin || ctxCaps?.canManageRoles ? 'roles' : 'activity',
+                      title: `${ctxMenu.database}`,
                     });
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Shield className="h-3.5 w-3.5 text-indigo-500" />
-                  {t('ctx.openAdmin')}
+                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.newQueryHere')}
                 </button>
-              )}
-              {ctxHasAccess && (
+                <button
+                  type="button"
+                  disabled={!ctxHasAccess}
+                  onClick={() => {
+                    if (!ctxHasAccess) return;
+                    openTransfer({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      subTab: 'script',
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className={menuItemCls}
+                >
+                  <Play className="h-3.5 w-3.5 text-[var(--run)]" />
+                  {t('ctx.runSqlFile')}
+                </button>
+                {(ctxCanCreateDb || ctxCanDropDb || ctxCanAdmin) && (
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                )}
+                {ctxCanCreateDb && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateDbConn(ctxMenu.conn);
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.createDatabase')}
+                  </button>
+                )}
+                {ctxCanDropDb && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDropDbState({
+                        conn: ctxMenu.conn,
+                        database: ctxMenu.database,
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuDangerCls}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('ctx.dropDatabase')}
+                  </button>
+                )}
+                {ctxCanAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openAdmin({
+                        connectionId: ctxMenu.conn.id,
+                        database: ctxMenu.database,
+                        subTab: ctxCaps?.isAdmin || ctxCaps?.canManageRoles ? 'roles' : 'activity',
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.openAdmin')}
+                  </button>
+                )}
+                {ctxHasAccess && (
+                  <>
+                    <div className="my-1 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCtxMenu(null);
+                        void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
+                      }}
+                      className={menuItemCls}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                      {t('common.refresh')}
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+
+            {(ctxMenu.objectKind === 'schema' || ctxMenu.objectKind === 'tablesFolder') &&
+              ctxMenu.schema && (
                 <>
-                  <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openTableDesigner({
+                        connectionId: ctxMenu.conn.id,
+                        database: ctxMenu.database,
+                        schema: ctxMenu.schema!,
+                        isNew: true,
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.createTable')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openErdDiagram({
+                        connectionId: ctxMenu.conn.id,
+                        database: ctxMenu.database,
+                        schema: ctxMenu.schema!,
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Network className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.openErd')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openTransfer({
+                        connectionId: ctxMenu.conn.id,
+                        database: ctxMenu.database,
+                        subTab: 'export',
+                        sourceKind: 'schema',
+                        schema: ctxMenu.schema!,
+                      });
+                      setCtxMenu(null);
+                    }}
+                    className={menuItemCls}
+                  >
+                    <Download className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.exportSchema')}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
                       setCtxMenu(null);
-                      void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
+                      void loadTables(ctxMenu.conn.id, ctxMenu.database, ctxMenu.schema!);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                    className={menuItemCls}
                   >
-                    <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
+                    <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                     {t('common.refresh')}
                   </button>
                 </>
               )}
-            </>
-          )}
 
-          {(ctxMenu.objectKind === 'schema' || ctxMenu.objectKind === 'tablesFolder') &&
-            ctxMenu.schema && (
+            {ctxMenu.objectKind === 'table' && ctxMenu.schema && ctxMenu.name && (
               <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleScriptAction(
+                      ctxMenu.conn,
+                      ctxMenu.database,
+                      ctxMenu.schema!,
+                      ctxMenu.name!,
+                      'table',
+                      'select',
+                      true,
+                    )
+                  }
+                  className={menuItemCls}
+                >
+                  <Play className="h-3.5 w-3.5 text-[var(--run)]" />
+                  {t('ctx.selectTop1000')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openTableInDataGrid({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      schema: ctxMenu.schema!,
+                      table: ctxMenu.name!,
+                    });
+                    setCtxMenu(null);
+                  }}
+                  className={menuItemCls}
+                >
+                  <Table2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.openDataEditor')}
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1298,14 +1441,15 @@ export const ObjectExplorer: React.FC = () => {
                       connectionId: ctxMenu.conn.id,
                       database: ctxMenu.database,
                       schema: ctxMenu.schema!,
-                      isNew: true,
+                      table: ctxMenu.name!,
+                      isNew: false,
                     });
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Plus className="h-3.5 w-3.5 text-emerald-500" />
-                  {t('ctx.createTable')}
+                  <Wrench className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.editTableStructure')}
                 </button>
                 <button
                   type="button"
@@ -1314,12 +1458,13 @@ export const ObjectExplorer: React.FC = () => {
                       connectionId: ctxMenu.conn.id,
                       database: ctxMenu.database,
                       schema: ctxMenu.schema!,
+                      focusTable: ctxMenu.name!,
                     });
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Network className="h-3.5 w-3.5 text-indigo-500" />
+                  <Network className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   {t('ctx.openErd')}
                 </button>
                 <button
@@ -1329,142 +1474,64 @@ export const ObjectExplorer: React.FC = () => {
                       connectionId: ctxMenu.conn.id,
                       database: ctxMenu.database,
                       subTab: 'export',
-                      sourceKind: 'schema',
+                      sourceKind: 'table',
                       schema: ctxMenu.schema!,
+                      table: ctxMenu.name!,
                     });
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <Download className="h-3.5 w-3.5 text-sky-500" />
-                  {t('ctx.exportSchema')}
+                  <Download className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.exportTable')}
                 </button>
                 <button
                   type="button"
                   onClick={() => {
+                    openTransfer({
+                      connectionId: ctxMenu.conn.id,
+                      database: ctxMenu.database,
+                      subTab: 'import',
+                      schema: ctxMenu.schema!,
+                      table: ctxMenu.name!,
+                    });
                     setCtxMenu(null);
-                    void loadTables(ctxMenu.conn.id, ctxMenu.database, ctxMenu.schema!);
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className={menuItemCls}
                 >
-                  <RefreshCw className="h-3.5 w-3.5 text-slate-500" />
-                  {t('common.refresh')}
+                  <Upload className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  {t('ctx.importIntoTable')}
                 </button>
-              </>
-            )}
 
-          {ctxMenu.objectKind === 'table' && ctxMenu.schema && ctxMenu.name && (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  void handleScriptAction(
-                    ctxMenu.conn,
-                    ctxMenu.database,
-                    ctxMenu.schema!,
-                    ctxMenu.name!,
-                    'table',
-                    'select',
-                    true,
-                  )
-                }
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Play className="h-3.5 w-3.5 text-emerald-500" />
-                {t('ctx.selectTop1000')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openTableInDataGrid({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    schema: ctxMenu.schema!,
-                    table: ctxMenu.name!,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Table2 className="h-3.5 w-3.5 text-sky-500" />
-                {t('ctx.openDataEditor')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openTableDesigner({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    schema: ctxMenu.schema!,
-                    table: ctxMenu.name!,
-                    isNew: false,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Wrench className="h-3.5 w-3.5 text-amber-500" />
-                {t('ctx.editTableStructure')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openErdDiagram({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    schema: ctxMenu.schema!,
-                    focusTable: ctxMenu.name!,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Network className="h-3.5 w-3.5 text-indigo-500" />
-                {t('ctx.openErd')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openTransfer({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'export',
-                    sourceKind: 'table',
-                    schema: ctxMenu.schema!,
-                    table: ctxMenu.name!,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Download className="h-3.5 w-3.5 text-sky-500" />
-                {t('ctx.exportTable')}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  openTransfer({
-                    connectionId: ctxMenu.conn.id,
-                    database: ctxMenu.database,
-                    subTab: 'import',
-                    schema: ctxMenu.schema!,
-                    table: ctxMenu.name!,
-                  });
-                  setCtxMenu(null);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Upload className="h-3.5 w-3.5 text-emerald-500" />
-                {t('ctx.importIntoTable')}
-              </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  {t('ctx.generateScript')}
+                </div>
+                {(['create', 'select', 'insert', 'update', 'delete'] as ScriptKind[]).map((sk) => (
+                  <button
+                    key={sk}
+                    type="button"
+                    onClick={() =>
+                      void handleScriptAction(
+                        ctxMenu.conn,
+                        ctxMenu.database,
+                        ctxMenu.schema!,
+                        ctxMenu.name!,
+                        'table',
+                        sk,
+                      )
+                    }
+                    className={menuItemCls}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    {t(
+                      `ctx.script${sk.charAt(0).toUpperCase()}${sk.slice(1)}` as TranslationKey,
+                    )}
+                  </button>
+                ))}
 
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                {t('ctx.generateScript')}
-              </div>
-              {(['create', 'select', 'insert', 'update', 'delete'] as ScriptKind[]).map((sk) => (
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
                 <button
-                  key={sk}
                   type="button"
                   onClick={() =>
                     void handleScriptAction(
@@ -1473,63 +1540,60 @@ export const ObjectExplorer: React.FC = () => {
                       ctxMenu.schema!,
                       ctxMenu.name!,
                       'table',
-                      sk,
+                      'truncate',
                     )
                   }
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--warning)] hover:bg-[var(--warning-subtle)]"
                 >
-                  <FileCode2 className="h-3.5 w-3.5 text-indigo-400" />
-                  {t(
-                    `ctx.script${sk.charAt(0).toUpperCase()}${sk.slice(1)}` as TranslationKey,
-                  )}
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {t('ctx.truncate')}
                 </button>
-              ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleScriptAction(
+                      ctxMenu.conn,
+                      ctxMenu.database,
+                      ctxMenu.schema!,
+                      ctxMenu.name!,
+                      'table',
+                      'drop',
+                    )
+                  }
+                  className={menuDangerCls}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {t('ctx.drop')}
+                </button>
+              </>
+            )}
 
-              <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-              <button
-                type="button"
-                onClick={() =>
-                  void handleScriptAction(
-                    ctxMenu.conn,
-                    ctxMenu.database,
-                    ctxMenu.schema!,
-                    ctxMenu.name!,
-                    'table',
-                    'truncate',
-                  )
-                }
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/50"
-              >
-                <AlertTriangle className="h-3.5 w-3.5" />
-                {t('ctx.truncate')}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void handleScriptAction(
-                    ctxMenu.conn,
-                    ctxMenu.database,
-                    ctxMenu.schema!,
-                    ctxMenu.name!,
-                    'table',
-                    'drop',
-                  )
-                }
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                {t('ctx.drop')}
-              </button>
-            </>
-          )}
-
-          {(ctxMenu.objectKind === 'view' ||
-            ctxMenu.objectKind === 'function' ||
-            ctxMenu.objectKind === 'procedure') &&
-            ctxMenu.schema &&
-            ctxMenu.name && (
-              <>
-                {ctxMenu.objectKind === 'view' && (
+            {(ctxMenu.objectKind === 'view' ||
+              ctxMenu.objectKind === 'function' ||
+              ctxMenu.objectKind === 'procedure') &&
+              ctxMenu.schema &&
+              ctxMenu.name && (
+                <>
+                  {ctxMenu.objectKind === 'view' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleScriptAction(
+                          ctxMenu.conn,
+                          ctxMenu.database,
+                          ctxMenu.schema!,
+                          ctxMenu.name!,
+                          'view',
+                          'select',
+                          true,
+                        )
+                      }
+                      className={menuItemCls}
+                    >
+                      <Play className="h-3.5 w-3.5 text-[var(--run)]" />
+                      {t('ctx.selectTop1000')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -1538,72 +1602,53 @@ export const ObjectExplorer: React.FC = () => {
                         ctxMenu.database,
                         ctxMenu.schema!,
                         ctxMenu.name!,
-                        'view',
-                        'select',
-                        true,
+                        ctxMenu.objectKind as ObjectKind,
+                        'create',
                       )
                     }
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                    className={menuItemCls}
                   >
-                    <Play className="h-3.5 w-3.5 text-emerald-500" />
-                    {t('ctx.selectTop1000')}
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.scriptCreate')}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      ctxMenu.objectKind as ObjectKind,
-                      'create',
-                    )
-                  }
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
-                  {t('ctx.scriptCreate')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      ctxMenu.objectKind as ObjectKind,
-                      'select',
-                    )
-                  }
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-sky-500" />
-                  {t('ctx.scriptSelect')}
-                </button>
-                <div className="my-1 border-t border-slate-200 dark:border-slate-800" />
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      ctxMenu.objectKind as ObjectKind,
-                      'drop',
-                    )
-                  }
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t('ctx.drop')}
-                </button>
-              </>
-            )}
-        </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleScriptAction(
+                        ctxMenu.conn,
+                        ctxMenu.database,
+                        ctxMenu.schema!,
+                        ctxMenu.name!,
+                        ctxMenu.objectKind as ObjectKind,
+                        'select',
+                      )
+                    }
+                    className={menuItemCls}
+                  >
+                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    {t('ctx.scriptSelect')}
+                  </button>
+                  <div className="my-1 border-t border-[var(--border-subtle)]" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleScriptAction(
+                        ctxMenu.conn,
+                        ctxMenu.database,
+                        ctxMenu.schema!,
+                        ctxMenu.name!,
+                        ctxMenu.objectKind as ObjectKind,
+                        'drop',
+                      )
+                    }
+                    className={menuDangerCls}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('ctx.drop')}
+                  </button>
+                </>
+              )}
+          </div>
         );
       })()}
 
@@ -1634,13 +1679,16 @@ export const ObjectExplorer: React.FC = () => {
 
       {/* Confirmation Modal for TRUNCATE / DROP */}
       {dangerModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center gap-2.5 text-rose-600 dark:text-rose-400">
-              <AlertTriangle className="h-5 w-5 shrink-0" />
-              <h3 className="text-sm font-semibold">{t('ctx.confirmTitle')}</h3>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--backdrop)' }}
+        >
+          <div className="wb-elevated w-full max-w-md rounded-[var(--radius-lg)] p-5">
+            <div className="flex items-center gap-2 text-[var(--danger)]">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <h3 className="text-sm font-semibold text-[var(--text)]">{t('ctx.confirmTitle')}</h3>
             </div>
-            <p className="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
               {dangerModal.scriptKind === 'truncate'
                 ? t('ctx.confirmTruncate', {
                     name: `${dangerModal.schema}.${dangerModal.name}`,
@@ -1649,32 +1697,32 @@ export const ObjectExplorer: React.FC = () => {
                     name: `${dangerModal.schema}.${dangerModal.name}`,
                   })}
             </p>
-            <pre className="mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+            <pre className="mt-3 overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text)]">
               {dangerModal.sql}
             </pre>
             {dangerModal.error && (
-              <div className="mt-2.5 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+              <div className="mt-2.5 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-2 text-xs text-[var(--danger)]">
                 {dangerModal.error}
               </div>
             )}
             <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="md"
                 disabled={dangerModal.running}
                 onClick={() => setDangerModal(null)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
               >
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
+                size="md"
                 disabled={dangerModal.running}
                 onClick={() => void executeDangerAction()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {dangerModal.running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('ctx.executeDanger')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

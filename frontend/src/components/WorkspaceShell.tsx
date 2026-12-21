@@ -24,6 +24,7 @@ import { ChangeOwnPasswordModal } from './ChangeOwnPasswordModal';
 import { ConnectionScreen } from './ConnectionScreen';
 import { ErrorBoundary } from './ErrorBoundary';
 import { ObjectExplorer } from './ObjectExplorer';
+import { Badge, Button } from './ui';
 
 const SqlIde = lazy(() => import('./SqlIde').then((m) => ({ default: m.SqlIde })));
 const EditableDataGrid = lazy(() =>
@@ -89,101 +90,111 @@ export const WorkspaceShell: React.FC = () => {
   }, [activeTab, canSeeAdminTab, setActiveTab]);
 
   const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-4 w-4" /> },
-    { id: 'data', label: t('tab.data'), icon: <Table2 className="h-4 w-4" /> },
-    { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" /> },
-    { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" /> },
-    { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-4 w-4" /> },
+    { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-3.5 w-3.5" /> },
+    { id: 'data', label: t('tab.data'), icon: <Table2 className="h-3.5 w-3.5" /> },
+    { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-3.5 w-3.5" /> },
+    { id: 'erd', label: t('tab.erd'), icon: <Network className="h-3.5 w-3.5" /> },
+    { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-3.5 w-3.5" /> },
     ...(canSeeAdminTab
-      ? [{ id: 'admin' as WorkspaceTab, label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> }]
+      ? [{ id: 'admin' as WorkspaceTab, label: t('tab.admin'), icon: <Shield className="h-3.5 w-3.5" /> }]
       : []),
   ];
 
   const tabLoadingFallback = (
-    <div className="flex h-full items-center justify-center bg-slate-50 text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+    <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-muted)]">
       <div className="flex items-center gap-2 text-xs">
-        <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+        <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
         <span>{t('common.loading')}</span>
       </div>
     </div>
   );
 
   return (
-    <div className="flex h-full flex-col bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Top Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
-            <Database className="h-4 w-4" />
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
+      {/* Top Header (Classic Workbench 42px) */}
+      <header className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--accent)] text-white">
+            <Database className="h-3.5 w-3.5" />
           </div>
-          <div className="hidden sm:flex items-center gap-2">
-            <span className="text-sm font-semibold tracking-tight">{t('app.title')}</span>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-              {mode === 'desktop' ? <Monitor className="h-3 w-3" /> : <Globe className="h-3 w-3" />}
-              {mode === 'desktop' ? t('mode.desktop') : t('mode.web')}
+          <div className="hidden sm:flex items-center gap-1.5">
+            <span className="text-[13px] font-semibold tracking-tight text-[var(--text)]">
+              {t('app.title')}
             </span>
+            <Badge tone="neutral" className="text-[10px]">
+              {mode === 'desktop' ? <Monitor className="h-2.5 w-2.5" /> : <Globe className="h-2.5 w-2.5" />}
+              {mode === 'desktop' ? t('mode.desktop') : t('mode.web')}
+            </Badge>
           </div>
 
           {activeConnection && (
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div
-                title={activeConnection.serverVersion}
-                className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-xs text-emerald-900 min-w-0 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
-              >
-                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                <span className="shrink-0 font-semibold uppercase text-[10px]">
-                  {activeConnection.engine === 'postgres' ? 'PG' : 'MSSQL'}
-                </span>
-                <span className="truncate font-mono">
-                  {activeConnection.username}@{activeConnection.host}:{activeConnection.port}/
-                  {activeConnection.database}
-                </span>
+            <>
+              <span className="hidden sm:inline-block h-4 w-px bg-[var(--border)]" />
+              <div className="flex min-w-0 items-center gap-1">
+                <div
+                  title={activeConnection.serverVersion}
+                  className="flex min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text)]"
+                >
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--run)]" />
+                  <span className="shrink-0 font-mono text-[10px] font-semibold uppercase text-[var(--text-secondary)]">
+                    {activeConnection.engine === 'postgres' ? 'PG' : 'MSSQL'}
+                  </span>
+                  <span className="truncate font-mono tabular-nums text-[var(--text-secondary)]">
+                    {activeConnection.username}@{activeConnection.host}:{activeConnection.port}/
+                    <span className="text-[var(--text)]">{activeConnection.database}</span>
+                  </span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setShowChangePassword(true)}
+                  title={t('password.changeBtn')}
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span className="hidden xl:inline">{t('password.changeBtn')}</span>
+                </Button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowChangePassword(true)}
-                title={t('password.changeBtn')}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-indigo-500" />
-                <span className="hidden xl:inline">{t('password.changeBtn')}</span>
-              </button>
-            </div>
+            </>
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="xs"
             onClick={() => setShowNewConnectionModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            className="h-7 px-2"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden md:inline">{t('workspace.newConnection')}</span>
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={toggleLocale}
-            className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="h-7 px-2 font-mono text-[11px]"
           >
             {t('lang.toggle')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="icon"
             onClick={toggleTheme}
             title={theme === 'dark' ? t('theme.toLight') : t('theme.toDark')}
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </Button>
 
-          <button
-            type="button"
+          <span className="h-4 w-px bg-[var(--border)]" />
+
+          <Button
+            variant="danger-ghost"
+            size="xs"
             disabled={loggingOut}
             onClick={endSession}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
+            className="h-7 border-[var(--border)] px-2 hover:border-[var(--danger-border)]"
           >
             {loggingOut ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -191,7 +202,7 @@ export const WorkspaceShell: React.FC = () => {
               <LogOut className="h-3.5 w-3.5" />
             )}
             <span>{loggingOut ? t('workspace.endingSession') : t('workspace.endSession')}</span>
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -201,9 +212,9 @@ export const WorkspaceShell: React.FC = () => {
         <ObjectExplorer />
 
         {/* Center Pane */}
-        <main className="flex flex-1 flex-col min-w-0">
-          {/* Workspace Tabs */}
-          <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-3 dark:border-slate-800 dark:bg-slate-900 overflow-x-auto">
+        <main className="flex flex-1 flex-col min-w-0 bg-[var(--bg-canvas)]">
+          {/* Workspace Tabs — JetBrains New UI flat style */}
+          <div className="flex h-9 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-app)] px-2">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -211,13 +222,15 @@ export const WorkspaceShell: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2.5 text-xs font-medium whitespace-nowrap transition ${
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium whitespace-nowrap transition-colors ${
                     active
-                      ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-300'
-                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      ? 'border-[var(--accent)] text-[var(--text)]'
+                      : 'border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
                   }`}
                 >
-                  {tab.icon}
+                  <span className={active ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}>
+                    {tab.icon}
+                  </span>
                   <span>{tab.label}</span>
                 </button>
               );
@@ -225,7 +238,7 @@ export const WorkspaceShell: React.FC = () => {
           </div>
 
           {/* Active Workspace Content */}
-          <div className="flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-hidden bg-[var(--bg-canvas)]">
             <ErrorBoundary
               key={activeTab}
               locale={locale}
@@ -244,22 +257,22 @@ export const WorkspaceShell: React.FC = () => {
         </main>
       </div>
 
-      {/* Status Bar */}
-      <footer className="flex h-7 shrink-0 items-center justify-between border-t border-slate-200 bg-white px-4 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+      {/* Compact Status Bar (24px) */}
+      <footer className="flex h-6 shrink-0 items-center justify-between border-t border-[var(--border)] bg-[var(--bg-app)] px-3 text-[11px] text-[var(--text-muted)]">
         <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-            <ShieldCheck className="h-3.5 w-3.5" />
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
+            <ShieldCheck className="h-3 w-3 text-[var(--run)]" />
             {t('status.isolatedSession')}
           </span>
           {session && (
-            <span className="font-mono">
+            <span className="font-mono tabular-nums">
               {t('status.ttl', { min: Math.round(session.ttlSeconds / 60) })}
             </span>
           )}
         </div>
         <div className="flex items-center gap-3">
           <span className="hidden sm:inline">{t('status.noPrivacyRisk')}</span>
-          <span className="font-mono">v{version}</span>
+          <span className="font-mono tabular-nums">v{version}</span>
         </div>
       </footer>
 

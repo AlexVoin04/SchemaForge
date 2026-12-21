@@ -14,9 +14,9 @@ export const App: React.FC = () => {
 
   if (!bootstrapped) {
     return (
-      <div className="flex h-full items-center justify-center bg-slate-50 text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-        <div className="flex items-center gap-2.5 text-sm">
-          <Loader2 className="h-5 w-5 animate-spin text-indigo-600 dark:text-indigo-400" />
+      <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
+        <div className="flex items-center gap-2 text-xs">
+          <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
           <span>{translate(locale, 'common.loading')}</span>
         </div>
       </div>
@@ -25,13 +25,13 @@ export const App: React.FC = () => {
 
   if (bootstrapError) {
     return (
-      <div className="flex h-full items-center justify-center bg-slate-50 p-6 dark:bg-slate-950">
-        <div className="max-w-md rounded-2xl border border-rose-200 bg-white p-6 text-center shadow-sm dark:border-rose-900/60 dark:bg-slate-900">
-          <XCircle className="mx-auto mb-3 h-8 w-8 text-rose-500" />
-          <p className="text-sm font-medium text-rose-700 dark:text-rose-300">
+      <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] p-6">
+        <div className="wb-elevated max-w-md rounded-[var(--radius-lg)] p-6 text-center">
+          <XCircle className="mx-auto mb-3 h-7 w-7 text-[var(--danger)]" />
+          <p className="text-sm font-medium text-[var(--text)]">
             {translate(locale, 'error.network')}
           </p>
-          <p className="mt-2 font-mono text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-2 font-mono text-xs text-[var(--text-muted)]">
             {bootstrapError}
           </p>
         </div>

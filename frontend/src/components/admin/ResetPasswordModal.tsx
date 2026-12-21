@@ -27,6 +27,7 @@ import {
   triggerBlobDownload,
   type CredentialRow,
 } from '../../utils/credentials';
+import { Badge, Button, inputClasses } from '../ui';
 
 interface ResetPasswordModalProps {
   connection: ConnectionSummary;
@@ -176,44 +177,39 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        className="wb-elevated flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-lg)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-            <KeyRound className="h-4 w-4 text-amber-500" />
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
+          <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+            <KeyRound className="h-4 w-4 text-[var(--text-secondary)]" />
             <span>{t('admin.resetPwdTitle', { count: logins.length })}</span>
           </h3>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
+          <Button variant="ghost" size="icon-xs" disabled={submitting} onClick={onClose}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-elevated)] p-4 space-y-3.5 text-xs">
           {/* Target logins */}
           <div>
-            <div className="mb-1 font-medium text-slate-600 dark:text-slate-300">
+            <div className="mb-1 font-medium text-[var(--text-secondary)]">
               {t('admin.resetPwdTargets')}
             </div>
-            <div className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-950/60">
+            <div className="max-h-28 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-2 font-mono text-[11px]">
               <div className="flex flex-wrap gap-1.5">
                 {logins.map((login) => (
-                  <span
-                    key={login}
-                    className="rounded bg-white px-2 py-0.5 font-semibold text-slate-800 shadow-sm dark:bg-slate-800 dark:text-slate-100"
-                  >
+                  <Badge key={login} tone="neutral" className="font-mono text-[11px] text-[var(--text)]">
                     {login}
-                  </span>
+                  </Badge>
                 ))}
               </div>
             </div>
@@ -222,70 +218,71 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
           {!result ? (
             <>
               <div className="space-y-1.5">
-                <label className="block font-medium text-slate-700 dark:text-slate-200">
+                <label className="block font-medium text-[var(--text-secondary)]">
                   {t('admin.newPasswordLabel')}
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <div className="relative flex-1">
                     <input
                       type={showPassword ? 'text' : 'password'}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-3 pr-8 font-mono dark:border-slate-700 dark:bg-slate-800"
+                      className={inputClasses('w-full pr-8 font-mono')}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
                     >
                       {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                     </button>
                   </div>
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
                     onClick={() => void handleCopyPassword()}
                     title={t('common.copy')}
-                    className="rounded-lg border border-slate-200 p-2 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     {copiedPwd ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                      <Check className="h-3.5 w-3.5 text-[var(--run)]" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                  </button>
+                  </Button>
                 </div>
-                <div className="flex flex-wrap gap-2 pt-0.5">
-                  <button
-                    type="button"
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <Button
+                    variant="secondary"
+                    size="xs"
                     onClick={() => setNewPassword(generateClientPassword(12))}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     <RefreshCw className="h-3 w-3" />
                     {t('admin.pwdGenerateBtn')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    className="font-mono"
                     onClick={() => setNewPassword(DEFAULT_TEMP_PASSWORD)}
-                    className="rounded-md border border-slate-200 px-2 py-1 font-mono text-[11px] hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                   >
                     {t('admin.resetPwdRestoreDefault', { pwd: DEFAULT_TEMP_PASSWORD })}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
               {!isPg ? (
-                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/50">
+                <div className="space-y-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3 text-[var(--text)]">
                   <div className="space-y-1">
                     <label className="flex cursor-pointer items-center gap-2 font-medium">
                       <input
                         type="checkbox"
                         checked={mustChange}
                         onChange={(e) => setMustChange(e.target.checked)}
-                        className="rounded accent-amber-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.mustChangeLabel')}</span>
                     </label>
-                    <p className="ml-6 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    <p className="ml-6 flex items-start gap-1.5 text-[11px] text-[var(--warning)]">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                       <span>{t('admin.mustChangeWarning18488')}</span>
                     </p>
@@ -296,34 +293,34 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
                       type="checkbox"
                       checked={unlock}
                       onChange={(e) => setUnlock(e.target.checked)}
-                      className="rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                     />
                     <span>{t('admin.resetPwdUnlock')}</span>
                   </label>
                 </div>
               ) : (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-950/50 dark:text-slate-300">
+                <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 text-[11px] text-[var(--text-secondary)]">
                   {t('admin.pgNoMustChangeNote')}
                 </div>
               )}
 
               {isPrivilegedTarget && logins.length === 1 && (
-                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
+                <label className="flex cursor-pointer items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5 text-[var(--danger)]">
                   <input
                     type="checkbox"
                     checked={confirmPrivileged}
                     onChange={(e) => setConfirmPrivileged(e.target.checked)}
-                    className="mt-0.5 rounded accent-rose-600"
+                    className="mt-0.5 h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--danger)]"
                   />
                   <span>{t('admin.resetPwdConfirmPrivileged')}</span>
                 </label>
               )}
 
               <div>
-                <label className="mb-1 block font-medium text-slate-600 dark:text-slate-300">
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                   {t('admin.sqlPreview')}
                 </label>
-                <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-amber-300">
+                <pre className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] text-[var(--text)]">
                   {maskedSqlPreview}
                 </pre>
               </div>
@@ -331,18 +328,18 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
           ) : (
             <div className="space-y-3">
               <div
-                className={`flex items-center gap-2 rounded-xl border p-3 font-semibold ${
+                className={`flex items-center gap-2 rounded-[var(--radius-md)] border p-3 font-semibold text-[var(--text)] ${
                   result.failedCount === 0
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
-                    : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+                    ? 'border-[var(--run)] bg-[var(--run-subtle)]'
+                    : 'border-[var(--warning)] bg-[var(--warning-subtle)]'
                 }`}
               >
                 {result.failedCount === 0 ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 text-[var(--run)]" />
                 ) : (
-                  <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <AlertCircle className="h-4 w-4 text-[var(--warning)]" />
                 )}
-                <span>
+                <span className="tabular-nums">
                   {t('admin.bulkResultSummary', {
                     ok: result.succeededCount,
                     fail: result.failedCount,
@@ -351,24 +348,26 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
               </div>
 
               {result.note && (
-                <div className="rounded-lg border border-sky-200 bg-sky-50 p-2.5 text-[11px] text-sky-900 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200">
+                <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--accent-subtle)] p-2.5 text-[11px] text-[var(--text)]">
                   {result.note}
                 </div>
               )}
 
-              <div className="max-h-44 space-y-1 overflow-y-auto rounded-lg border border-slate-200 p-2 dark:border-slate-700">
+              <div className="max-h-44 space-y-1 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-2">
                 {result.results.map((r) => (
                   <div
                     key={r.login}
-                    className={`rounded px-2.5 py-1.5 text-[11px] ${
+                    className={`rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-[11px] ${
                       r.status === 'ok'
-                        ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
-                        : 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-200'
+                        ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text)]'
+                        : 'border-[var(--danger)] bg-[var(--danger-subtle)] text-[var(--danger)]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 font-mono font-semibold">
                       <span>{r.login}</span>
-                      <span>{r.status === 'ok' ? 'OK' : t('admin.statusError')}</span>
+                      <span className={r.status === 'ok' ? 'text-[var(--run)]' : 'text-[var(--danger)]'}>
+                        {r.status === 'ok' ? 'OK' : t('admin.statusError')}
+                      </span>
                     </div>
                     {r.error && <div className="mt-0.5 text-[10px]">{r.error}</div>}
                   </div>
@@ -376,32 +375,24 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
               </div>
 
               {succeededRows.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopyTable()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-                  >
+                <div className="flex flex-wrap gap-1.5">
+                  <Button variant="secondary" size="xs" onClick={() => void handleCopyTable()}>
                     {copiedTable ? (
-                      <Check className="h-3 w-3 text-emerald-500" />
+                      <Check className="h-3 w-3 text-[var(--run)]" />
                     ) : (
                       <ClipboardCopy className="h-3 w-3" />
                     )}
                     {copiedTable ? t('common.copied') : t('admin.exportCopyTsv')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadCsv}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-                  >
+                  </Button>
+                  <Button variant="secondary" size="xs" onClick={handleDownloadCsv}>
                     <Download className="h-3 w-3" />
                     {t('admin.exportCsv')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="xs"
                     disabled={exportingXlsx}
                     onClick={() => void handleDownloadXlsx()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
                   >
                     {exportingXlsx ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -409,14 +400,14 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
                       <FileSpreadsheet className="h-3 w-3" />
                     )}
                     {t('admin.exportXlsx')}
-                  </button>
+                  </Button>
                 </div>
               )}
             </div>
           )}
 
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5 text-[var(--danger)]">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -424,39 +415,30 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           {!result ? (
             <>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={onClose}
-                className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-              >
+              <Button variant="secondary" size="sm" disabled={submitting} onClick={onClose}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant={isPrivilegedTarget && logins.length === 1 ? 'danger' : 'primary'}
+                size="sm"
                 disabled={
                   submitting ||
                   !newPassword ||
                   (isPrivilegedTarget && logins.length === 1 && !confirmPrivileged)
                 }
                 onClick={() => void handleReset()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('admin.resetPwdSubmitBtn')}
-              </button>
+              </Button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
+            <Button variant="primary" size="sm" onClick={onClose}>
               {t('common.close')}
-            </button>
+            </Button>
           )}
         </div>
       </div>

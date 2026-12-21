@@ -32,12 +32,10 @@ export function SortableTableHeader<K extends string>({
       <button
         type="button"
         onClick={() => onSort(sortKey)}
-        className={`group inline-flex w-full items-center gap-1 uppercase tracking-wide transition hover:text-slate-900 dark:hover:text-slate-100 ${
+        className={`group inline-flex w-full items-center gap-1 uppercase tracking-wide transition-colors hover:text-[var(--text)] ${
           align === 'right' ? 'justify-end' : 'justify-start'
         } ${
-          isActive
-            ? 'font-semibold text-indigo-600 dark:text-indigo-400'
-            : 'text-slate-500 dark:text-slate-400'
+          isActive ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-muted)]'
         }`}
       >
         <span>{label}</span>
@@ -89,7 +87,7 @@ export const IndeterminateCheckbox: React.FC<IndeterminateCheckboxProps> = ({
       title={title}
       aria-label={ariaLabel}
       onChange={onChange}
-      className={`h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
+      className={`h-3.5 w-3.5 rounded-[2px] disabled:cursor-not-allowed disabled:opacity-40 ${className}`}
     />
   );
 };

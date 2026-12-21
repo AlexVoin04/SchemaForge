@@ -128,14 +128,14 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
 
   const strokeColor =
     data.status === 'deleted'
-      ? '#f43f5e'
+      ? 'var(--danger)'
       : data.status === 'added'
-        ? '#10b981'
+        ? 'var(--run)'
         : isActive
-          ? '#6366f1'
-          : '#64748b';
+          ? 'var(--accent)'
+          : 'var(--text-muted)';
 
-  const lineStrokeWidth = isActive ? 2.2 : 1.5;
+  const lineStrokeWidth = isActive ? 2.1 : 1.4;
   const hitPath = `M ${sourceX} ${sourceY} L ${startGeo.edgeAttach.x} ${startGeo.edgeAttach.y} ${edgePath} M ${endGeo.edgeAttach.x} ${endGeo.edgeAttach.y} L ${targetX} ${targetY}`;
 
   return (
@@ -199,22 +199,25 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
           }}
         >
           {isActive ? (
-            <div className="flex max-w-[280px] flex-col items-center gap-1 rounded-xl border-2 border-indigo-400/90 bg-white px-2.5 py-1.5 text-[10px] shadow-2xl ring-2 ring-indigo-500/20 dark:border-indigo-500/80 dark:bg-slate-900">
+            <div
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+              className="flex max-w-[280px] flex-col items-center gap-1 rounded-[var(--radius-md)] border border-[var(--accent)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[10px]"
+            >
               <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
                 <span
-                  className={`shrink-0 rounded px-1 py-0.2 font-mono text-[9px] font-bold ${
+                  className={`shrink-0 rounded-[var(--radius-sm)] border px-1 py-0.2 font-mono text-[9px] font-semibold ${
                     data.status === 'deleted'
-                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                      ? 'border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)]'
                       : data.status === 'added'
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
-                        : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
+                        ? 'border-[var(--run-border)] bg-[var(--run-subtle)] text-[var(--run)]'
+                        : 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[var(--accent)]'
                   }`}
                 >
                   {data.cardinality}
                 </span>
                 <span
                   title={data.fkName}
-                  className={`min-w-0 break-all text-center font-mono font-semibold leading-tight text-slate-800 dark:text-slate-100 ${
+                  className={`min-w-0 break-all text-center font-mono font-semibold leading-tight text-[var(--text)] ${
                     data.status === 'deleted' ? 'line-through opacity-75' : ''
                   }`}
                 >
@@ -228,7 +231,7 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                       e.stopPropagation();
                       data.onRestoreFk(id);
                     }}
-                    className="shrink-0 rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60"
+                    className="shrink-0 rounded p-0.5 text-[var(--run)] hover:bg-[var(--run-subtle)]"
                   >
                     <RotateCcw className="h-3 w-3" />
                   </button>
@@ -240,13 +243,13 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                       e.stopPropagation();
                       data.onDeleteFk(id);
                     }}
-                    className="shrink-0 rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
+                    className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                 )}
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center font-mono text-[9px] leading-tight text-slate-600 dark:text-slate-300">
+              <div className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-center font-mono text-[9px] leading-tight text-[var(--text-secondary)]">
                 <span className="break-all">
                   {data.sourceColumn} → {data.targetColumn}
                 </span>
@@ -258,12 +261,12 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
             </div>
           ) : (
             <div
-              className={`cursor-pointer rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold shadow-xs transition hover:border-indigo-400 hover:text-indigo-600 ${
+              className={`cursor-pointer rounded-[var(--radius-sm)] border px-1.5 py-0.2 font-mono text-[9px] font-medium transition-colors hover:border-[var(--accent)] hover:text-[var(--text)] ${
                 data.status === 'deleted'
-                  ? 'border-rose-300 bg-rose-50 text-rose-700 line-through dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-300'
+                  ? 'border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)] line-through'
                   : data.status === 'added'
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300'
-                    : 'border-slate-200 bg-white/95 text-slate-500 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-400'
+                    ? 'border-[var(--run-border)] bg-[var(--run-subtle)] text-[var(--run)]'
+                    : 'border-[var(--border)] bg-[var(--bg-elevated)] text-[var(--text-muted)]'
               }`}
             >
               {data.cardinality}

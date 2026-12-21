@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { translate, type Locale, type TranslationKey } from '../../i18n';
 import { isBulkConfirmValid } from '../../utils/adminTable';
+import { Button, inputClasses } from '../ui';
 
 export interface BulkConfirmItem {
   key: string;
@@ -91,55 +92,47 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
     progress && progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        className={`flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border bg-white shadow-2xl dark:bg-slate-900 ${
-          isDanger
-            ? 'border-rose-200 dark:border-rose-900/70'
-            : 'border-amber-200 dark:border-amber-900/70'
-        }`}
+        className="wb-elevated flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-lg)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
           <h3
-            className={`flex items-center gap-2 text-sm font-semibold ${
-              isDanger
-                ? 'text-rose-700 dark:text-rose-300'
-                : 'text-amber-700 dark:text-amber-300'
+            className={`flex items-center gap-2 text-[13px] font-semibold ${
+              isDanger ? 'text-[var(--danger)]' : 'text-[var(--warning)]'
             }`}
           >
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{title}</span>
           </h3>
-          <button
-            type="button"
-            disabled={running}
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
+          <Button variant="ghost" size="icon-xs" disabled={running} onClick={onClose}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-elevated)] p-4 space-y-3.5 text-xs">
           {!report ? (
             <>
-              <p className="text-slate-600 dark:text-slate-300">{description}</p>
+              <p className="text-[var(--text-secondary)]">{description}</p>
 
               {/* Scrollable list of exact names */}
-              <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-950/70">
+              <div className="max-h-52 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-2">
                 <ul className="space-y-1">
                   {items.map((item) => (
                     <li
                       key={item.key}
-                      className="flex items-center justify-between gap-3 rounded-md bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-800 shadow-sm dark:bg-slate-900 dark:text-slate-100"
+                      className="flex items-center justify-between gap-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 font-mono text-[11px] text-[var(--text)]"
                     >
                       <span className="truncate font-semibold">{item.label}</span>
                       {item.meta && (
-                        <span className="shrink-0 truncate max-w-[160px] text-[10px] text-slate-500 dark:text-slate-400">
+                        <span className="shrink-0 truncate max-w-[160px] text-[10px] text-[var(--text-muted)]">
                           {item.meta}
                         </span>
                       )}
@@ -149,13 +142,13 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
               </div>
 
               {optionalCheckbox && (
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-200">
+                <label className="flex cursor-pointer items-center gap-2 text-[var(--text)]">
                   <input
                     type="checkbox"
                     disabled={running}
                     checked={optionalCheckbox.checked}
                     onChange={(e) => optionalCheckbox.onChange(e.target.checked)}
-                    className={`rounded ${isDanger ? 'accent-rose-600' : 'accent-amber-600'}`}
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{optionalCheckbox.label}</span>
                 </label>
@@ -163,7 +156,7 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
 
               {needsConfirm && (
                 <div className="space-y-1.5">
-                  <label className="block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="block font-medium text-[var(--text)]">
                     {t('admin.bulkConfirmInputLabel', { count: items.length })}
                   </label>
                   <input
@@ -173,28 +166,28 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
                     value={confirmInput}
                     onChange={(e) => setConfirmInput(e.target.value)}
                     placeholder={String(items.length)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-rose-500 focus:outline-none focus:ring-1 focus:ring-rose-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    className={inputClasses('w-full font-mono tabular-nums')}
                   />
                 </div>
               )}
 
               {running && progress && (
-                <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950/60">
-                  <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text)]">
                     <span className="flex items-center gap-1.5">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                       {t('admin.bulkProgress', {
                         current: Math.min(progress.done + 1, progress.total),
                         total: progress.total,
                         name: progress.current,
                       })}
                     </span>
-                    <span className="font-mono">{progressPct}%</span>
+                    <span className="font-mono tabular-nums">{progressPct}%</span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-hover)]">
                     <div
                       className={`h-full transition-all duration-200 ${
-                        isDanger ? 'bg-rose-600' : 'bg-amber-500'
+                        isDanger ? 'bg-[var(--danger)]' : 'bg-[var(--warning)]'
                       }`}
                       style={{ width: `${progressPct}%` }}
                     />
@@ -205,26 +198,26 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
           ) : (
             <div className="space-y-3">
               <div
-                className={`flex items-start gap-2.5 rounded-xl border p-3.5 ${
+                className={`flex items-start gap-2.5 rounded-[var(--radius-md)] border p-3 ${
                   report.errors.length === 0
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
-                    : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+                    ? 'border-[var(--run)] bg-[var(--run-subtle)] text-[var(--text)]'
+                    : 'border-[var(--warning)] bg-[var(--warning-subtle)] text-[var(--text)]'
                 }`}
               >
                 {report.errors.length === 0 ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--run)]" />
                 ) : (
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
                 )}
                 <div className="space-y-0.5">
-                  <div className="font-semibold">
+                  <div className="font-semibold tabular-nums">
                     {t('admin.bulkResultSummary', {
                       ok: report.succeededKeys.length,
                       fail: report.errors.length,
                     })}
                   </div>
                   {report.errors.length > 0 && (
-                    <div className="text-[11px] opacity-85">
+                    <div className="text-[11px] text-[var(--text-secondary)]">
                       {t('admin.bulkResultFailedHint')}
                     </div>
                   )}
@@ -232,16 +225,16 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
               </div>
 
               {report.errors.length > 0 && (
-                <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-rose-200 bg-rose-50/50 p-2.5 dark:border-rose-900/60 dark:bg-rose-950/30">
+                <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5">
                   {report.errors.map((err) => (
                     <div
                       key={err.key}
-                      className="rounded-md bg-white px-2.5 py-2 text-[11px] shadow-sm dark:bg-slate-900"
+                      className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[11px]"
                     >
-                      <div className="font-mono font-semibold text-rose-700 dark:text-rose-300">
+                      <div className="font-mono font-semibold text-[var(--danger)]">
                         {err.label}
                       </div>
-                      <div className="mt-0.5 text-slate-600 dark:text-slate-300">{err.error}</div>
+                      <div className="mt-0.5 text-[var(--text-secondary)]">{err.error}</div>
                     </div>
                   ))}
                 </div>
@@ -251,39 +244,26 @@ export const BulkConfirmModal: React.FC<BulkConfirmModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           {!report ? (
             <>
-              <button
-                type="button"
-                disabled={running}
-                onClick={onClose}
-                className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
+              <Button variant="secondary" size="sm" disabled={running} onClick={onClose}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant={isDanger ? 'danger' : 'primary'}
+                size="sm"
                 disabled={!confirmOk || running}
                 onClick={() => void handleStart()}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-40 ${
-                  isDanger
-                    ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-amber-600 hover:bg-amber-700'
-                }`}
               >
                 {running && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {confirmButtonLabel}
-              </button>
+              </Button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
+            <Button variant="primary" size="sm" onClick={onClose}>
               {t('common.close')}
-            </button>
+            </Button>
           )}
         </div>
       </div>

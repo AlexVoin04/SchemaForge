@@ -4,7 +4,14 @@ import { conf as sqlConf, language as sqlLanguage } from 'monaco-editor/language
 import editorWorker from 'monaco-editor/editor/editor.worker?worker';
 import { loader } from '@monaco-editor/react';
 import type { DbEngine } from '../types/api';
-import { useAppStore } from '../store/useAppStore';
+import { type Theme, useAppStore } from '../store/useAppStore';
+
+export const MONACO_THEME_DARK = 'schemaforge-dark';
+export const MONACO_THEME_LIGHT = 'schemaforge-light';
+
+export function getMonacoTheme(theme: Theme): string {
+  return theme === 'dark' ? MONACO_THEME_DARK : MONACO_THEME_LIGHT;
+}
 
 const monaco = monacoApi as unknown as typeof MonacoTypes;
 
@@ -151,9 +158,115 @@ const MSSQL_KEYWORDS = [
 
 let completionRegistered = false;
 
+function registerWorkbenchThemes(): void {
+  monaco.editor.defineTheme(MONACO_THEME_DARK, {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: '', foreground: 'dfe1e5', background: '1e1f22' },
+      { token: 'keyword', foreground: 'cf8e6d' },
+      { token: 'keyword.sql', foreground: 'cf8e6d' },
+      { token: 'operator', foreground: 'a8adb5' },
+      { token: 'operator.sql', foreground: 'a8adb5' },
+      { token: 'string', foreground: '6aab73' },
+      { token: 'string.sql', foreground: '6aab73' },
+      { token: 'number', foreground: '2aacb8' },
+      { token: 'number.sql', foreground: '2aacb8' },
+      { token: 'comment', foreground: '7a7e85', fontStyle: 'italic' },
+      { token: 'comment.sql', foreground: '7a7e85', fontStyle: 'italic' },
+      { token: 'predefined', foreground: '56a8f5' },
+      { token: 'predefined.sql', foreground: '56a8f5' },
+      { token: 'type', foreground: '56a8f5' },
+      { token: 'identifier', foreground: 'dfe1e5' },
+      { token: 'identifier.quote', foreground: 'c77dbb' },
+      { token: 'delimiter', foreground: 'a8adb5' },
+    ],
+    colors: {
+      'editor.background': '#1e1f22',
+      'editor.foreground': '#dfe1e5',
+      'editorLineNumber.foreground': '#5c6068',
+      'editorLineNumber.activeForeground': '#a8adb5',
+      'editor.lineHighlightBackground': '#26282e',
+      'editor.lineHighlightBorder': '#26282e',
+      'editor.selectionBackground': '#2e436e',
+      'editor.inactiveSelectionBackground': '#29354d',
+      'editor.selectionHighlightBackground': '#2e436e66',
+      'editorCursor.foreground': '#dfe1e5',
+      'editorGutter.background': '#1e1f22',
+      'editorIndentGuide.background1': '#313338',
+      'editorIndentGuide.activeBackground1': '#4e5157',
+      'editorWidget.background': '#2b2d30',
+      'editorWidget.border': '#393b40',
+      'editorSuggestWidget.background': '#2b2d30',
+      'editorSuggestWidget.border': '#393b40',
+      'editorSuggestWidget.selectedBackground': '#2e436e',
+      'editorSuggestWidget.foreground': '#dfe1e5',
+      'editorSuggestWidget.highlightForeground': '#589df6',
+      'editorHoverWidget.background': '#2b2d30',
+      'editorHoverWidget.border': '#393b40',
+      'scrollbarSlider.background': '#8c919938',
+      'scrollbarSlider.hoverBackground': '#8c91995c',
+      'scrollbarSlider.activeBackground': '#8c919980',
+    },
+  });
+
+  monaco.editor.defineTheme(MONACO_THEME_LIGHT, {
+    base: 'vs',
+    inherit: true,
+    rules: [
+      { token: '', foreground: '1f2328', background: 'ffffff' },
+      { token: 'keyword', foreground: '0033b3', fontStyle: 'bold' },
+      { token: 'keyword.sql', foreground: '0033b3', fontStyle: 'bold' },
+      { token: 'operator', foreground: '4c515a' },
+      { token: 'operator.sql', foreground: '4c515a' },
+      { token: 'string', foreground: '067d17' },
+      { token: 'string.sql', foreground: '067d17' },
+      { token: 'number', foreground: '1750eb' },
+      { token: 'number.sql', foreground: '1750eb' },
+      { token: 'comment', foreground: '8c9199', fontStyle: 'italic' },
+      { token: 'comment.sql', foreground: '8c9199', fontStyle: 'italic' },
+      { token: 'predefined', foreground: '00627a' },
+      { token: 'predefined.sql', foreground: '00627a' },
+      { token: 'type', foreground: '00627a' },
+      { token: 'identifier', foreground: '1f2328' },
+      { token: 'identifier.quote', foreground: '871094' },
+      { token: 'delimiter', foreground: '4c515a' },
+    ],
+    colors: {
+      'editor.background': '#ffffff',
+      'editor.foreground': '#1f2328',
+      'editorLineNumber.foreground': '#8c9199',
+      'editorLineNumber.activeForeground': '#4c515a',
+      'editor.lineHighlightBackground': '#f5f6f8',
+      'editor.lineHighlightBorder': '#f5f6f8',
+      'editor.selectionBackground': '#d4e2ff',
+      'editor.inactiveSelectionBackground': '#e6e8ec',
+      'editor.selectionHighlightBackground': '#d4e2ff80',
+      'editorCursor.foreground': '#1f2328',
+      'editorGutter.background': '#ffffff',
+      'editorIndentGuide.background1': '#e3e5e9',
+      'editorIndentGuide.activeBackground1': '#b9bcc4',
+      'editorWidget.background': '#ffffff',
+      'editorWidget.border': '#d3d5db',
+      'editorSuggestWidget.background': '#ffffff',
+      'editorSuggestWidget.border': '#d3d5db',
+      'editorSuggestWidget.selectedBackground': '#d4e2ff',
+      'editorSuggestWidget.foreground': '#1f2328',
+      'editorSuggestWidget.highlightForeground': '#3574f0',
+      'editorHoverWidget.background': '#ffffff',
+      'editorHoverWidget.border': '#d3d5db',
+      'scrollbarSlider.background': '#63697338',
+      'scrollbarSlider.hoverBackground': '#63697360',
+      'scrollbarSlider.activeBackground': '#63697385',
+    },
+  });
+}
+
 export function ensureMonacoSqlSetup(): void {
   if (completionRegistered) return;
   completionRegistered = true;
+
+  registerWorkbenchThemes();
 
   if (!monaco.languages.getLanguages().some((l) => l.id === 'sql')) {
     monaco.languages.register({ id: 'sql', extensions: ['.sql'], aliases: ['SQL', 'sql'] });

@@ -148,7 +148,7 @@ export async function exportErdToImage(
   const imgWidth = Math.max(800, Math.ceil(bounds.width + padding * 2));
   const imgHeight = Math.max(500, Math.ceil(bounds.height + padding * 2));
   const viewport = getViewportForBounds(bounds, imgWidth, imgHeight, 0.25, 2, 0.08);
-  const bg = isDark ? '#020617' : '#f8fafc';
+  const bg = isDark ? '#1e1f22' : '#ffffff';
 
   const options = {
     backgroundColor: bg,
