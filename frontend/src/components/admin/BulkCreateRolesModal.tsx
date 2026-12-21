@@ -41,6 +41,7 @@ import {
   type CredentialServerMeta,
   type GroupNameValidationError,
 } from '../../utils/credentials';
+import { Badge, Button, inputClasses, selectClasses } from '../ui';
 
 const GROUP_NAME_ERROR_KEYS: Record<GroupNameValidationError, TranslationKey> = {
   empty: 'admin.bulkCreateErrGroupEmpty',
@@ -366,44 +367,42 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
   }, [previewLogins]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        className="wb-elevated flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-[var(--radius-lg)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <Users className="h-4 w-4" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--accent)]">
+              <Users className="h-3.5 w-3.5" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h3 className="text-[13px] font-semibold text-[var(--text)]">
                 {t('admin.bulkCreateTitle')}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-[var(--text-muted)]">
                 {result ? t('admin.bulkCreateStep2Subtitle') : t('admin.bulkCreateStep1Subtitle')}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={handleSafeClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
+          <Button variant="ghost" size="icon-xs" disabled={submitting} onClick={handleSafeClose}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 text-xs space-y-4">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-elevated)] p-4 text-xs space-y-3.5">
           {!result ? (
             <>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div className="lg:col-span-2">
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreateGroupName')} *
                   </label>
                   <input
@@ -416,25 +415,27 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                     }}
                     placeholder="24.101"
                     aria-invalid={showGroupNameError}
-                    className={`w-full rounded-lg border bg-white px-3 py-1.5 font-mono focus:outline-none focus:ring-2 dark:bg-slate-800 ${
-                      showGroupNameError
-                        ? 'border-rose-400 focus:border-rose-500 focus:ring-rose-500/20 dark:border-rose-600'
-                        : 'border-slate-200 focus:border-indigo-500 focus:ring-indigo-500/20 dark:border-slate-700'
-                    }`}
+                    className={inputClasses(
+                      `w-full font-mono ${
+                        showGroupNameError
+                          ? 'border-[var(--danger)] focus:border-[var(--danger)]'
+                          : ''
+                      }`,
+                    )}
                   />
                   {groupNameErrorText ? (
-                    <p className="mt-1 flex items-start gap-1 text-[11px] text-rose-600 dark:text-rose-400">
+                    <p className="mt-1 flex items-start gap-1 text-[11px] text-[var(--danger)]">
                       <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
                       <span>{groupNameErrorText}</span>
                     </p>
                   ) : (
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    <p className="mt-1 text-[11px] text-[var(--text-muted)]">
                       {t('admin.bulkCreateGroupHint')}
                     </p>
                   )}
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreateCount')}
                   </label>
                   <input
@@ -443,11 +444,11 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                     max={200}
                     value={count}
                     onChange={(e) => setCount(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono tabular-nums')}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreateStartNumber')}
                   </label>
                   <input
@@ -456,20 +457,20 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                     max={9999}
                     value={startNumber}
                     onChange={(e) => setStartNumber(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono tabular-nums')}
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreatePadFormat')}
                   </label>
                   <select
                     value={padMode}
                     onChange={(e) => setPadMode(e.target.value as 'auto' | '2' | '3')}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full')}
                   >
                     <option value="auto">{t('admin.bulkCreatePadAuto')}</option>
                     <option value="2">{t('admin.bulkCreatePad2')}</option>
@@ -478,13 +479,13 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreateSeparator')}
                   </label>
                   <select
                     value={separator}
                     onChange={(e) => setSeparator(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full font-mono')}
                   >
                     <option value="-">-</option>
                     <option value="_">_</option>
@@ -493,13 +494,13 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.bulkCreateConflictPolicy')}
                   </label>
                   <select
                     value={onConflict}
                     onChange={(e) => setOnConflict(e.target.value as ConflictPolicy)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full')}
                   >
                     <option value="skip">{t('admin.bulkCreateConflictSkip')}</option>
                     <option value="stop">{t('admin.bulkCreateConflictStop')}</option>
@@ -508,14 +509,14 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
               </div>
 
               {/* Password mode */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3 dark:border-slate-800 dark:bg-slate-950/50">
-                <div className="flex flex-wrap items-center gap-4">
+              <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center gap-4 text-[var(--text)]">
                   <label className="flex cursor-pointer items-center gap-2 font-medium">
                     <input
                       type="radio"
                       checked={passwordMode === 'random'}
                       onChange={() => setPasswordMode('random')}
-                      className="accent-indigo-600"
+                      className="accent-[var(--accent)]"
                     />
                     <span>{t('admin.bulkCreatePwdRandom')}</span>
                   </label>
@@ -524,15 +525,15 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                       type="radio"
                       checked={passwordMode === 'fixed'}
                       onChange={() => setPasswordMode('fixed')}
-                      className="accent-indigo-600"
+                      className="accent-[var(--accent)]"
                     />
                     <span>{t('admin.bulkCreatePwdFixed')}</span>
                   </label>
                 </div>
 
                 {passwordMode === 'random' ? (
-                  <div className="flex items-center gap-3">
-                    <label className="text-slate-600 dark:text-slate-300">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <label className="text-[var(--text-secondary)]">
                       {t('admin.bulkCreatePwdLength')}:
                     </label>
                     <input
@@ -543,51 +544,52 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                       onChange={(e) =>
                         setPasswordLength(Math.max(8, Math.min(32, Number(e.target.value) || 12)))
                       }
-                      className="w-20 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono dark:border-slate-700 dark:bg-slate-800"
+                      className={inputClasses('w-20 font-mono tabular-nums')}
                     />
-                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <span className="text-[11px] text-[var(--text-muted)]">
                       {t('admin.bulkCreatePwdHint')}
                     </span>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <div className="relative flex-1 min-w-[200px] max-w-xs">
                       <input
                         type={showFixedPwd ? 'text' : 'password'}
                         value={fixedPassword}
                         onChange={(e) => setFixedPassword(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-3 pr-8 font-mono dark:border-slate-700 dark:bg-slate-800"
+                        className={inputClasses('w-full pr-8 font-mono')}
                       />
                       <button
                         type="button"
                         onClick={() => setShowFixedPwd((v) => !v)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
                       >
                         {showFixedPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       </button>
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
                       onClick={() => setFixedPassword(generateClientPassword(passwordLength))}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
                     >
                       <RefreshCw className="h-3 w-3" />
                       {t('admin.pwdGenerateBtn')}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="font-mono"
                       onClick={() => setFixedPassword(DEFAULT_TEMP_PASSWORD)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
                     >
                       {DEFAULT_TEMP_PASSWORD}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
 
               {/* Engine-specific permissions */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5 dark:border-slate-800 dark:bg-slate-950/50">
-                <h4 className="font-semibold text-slate-800 dark:text-slate-100">
+              <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3 space-y-2 text-[var(--text)]">
+                <h4 className="font-semibold text-[var(--text)]">
                   {t('admin.bulkCreatePermsTitle')}
                 </h4>
                 {!isPg ? (
@@ -597,7 +599,7 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         type="checkbox"
                         checked={assignStudentRole}
                         onChange={(e) => setAssignStudentRole(e.target.checked)}
-                        className="rounded accent-emerald-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.bulkCreateAssignStudentRole')}</span>
                     </label>
@@ -607,7 +609,7 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                           type="checkbox"
                           checked={grantCreateAnyDb}
                           onChange={(e) => setGrantCreateAnyDb(e.target.checked)}
-                          className="rounded accent-indigo-600"
+                          className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                         />
                         <span>{t('admin.roleCreateDbMssql')}</span>
                       </label>
@@ -617,7 +619,7 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         type="checkbox"
                         checked={denyViewAnyDb}
                         onChange={(e) => setDenyViewAnyDb(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.roleDenyViewAnyDb')}</span>
                     </label>
@@ -627,7 +629,7 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         checked={checkPolicy}
                         disabled={mustChange}
                         onChange={(e) => setCheckPolicy(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.bulkCreateCheckPolicy')}</span>
                     </label>
@@ -640,11 +642,11 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                             setMustChange(e.target.checked);
                             if (e.target.checked) setCheckPolicy(true);
                           }}
-                          className="rounded accent-amber-600"
+                          className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                         />
                         <span>{t('admin.mustChangeLabel')}</span>
                       </label>
-                      <p className="ml-6 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                      <p className="ml-6 flex items-start gap-1.5 text-[11px] text-[var(--warning)]">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>{t('admin.mustChangeWarning18488')}</span>
                       </p>
@@ -657,12 +659,12 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         type="checkbox"
                         checked={canCreateDb}
                         onChange={(e) => setCanCreateDb(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.roleCreateDbPg')}</span>
                     </label>
                     <div className="flex items-center gap-2">
-                      <label className="text-slate-600 dark:text-slate-300">
+                      <label className="text-[var(--text-secondary)]">
                         {t('admin.bulkCreateConnectionLimit')}:
                       </label>
                       <input
@@ -672,10 +674,10 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         placeholder="—"
                         value={connectionLimit}
                         onChange={(e) => setConnectionLimit(e.target.value)}
-                        className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono dark:border-slate-700 dark:bg-slate-800"
+                        className={inputClasses('w-24 font-mono tabular-nums')}
                       />
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <p className="text-[11px] text-[var(--text-muted)]">
                       {t('admin.pgNoMustChangeNote')}
                     </p>
                   </>
@@ -684,103 +686,103 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
 
               {/* Live preview */}
               {previewLogins.length > 0 && (
-                <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 dark:border-indigo-900/60 dark:bg-indigo-950/30">
+                <div className="space-y-1.5 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--accent-subtle)] p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                    <span className="font-semibold text-[var(--text)] tabular-nums">
                       {t('admin.bulkCreatePreviewLogins', { count: previewLogins.length })}
                     </span>
                     {conflictCount > 0 && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                      <Badge tone="warning" className="tabular-nums">
                         <AlertTriangle className="h-3 w-3" />
                         {t('admin.bulkCreateConflictsBadge', { count: conflictCount })}
-                      </span>
+                      </Badge>
                     )}
                   </div>
-                  <div className="font-mono text-[11px] text-slate-700 dark:text-slate-200">
+                  <div className="font-mono text-[11px] text-[var(--text-secondary)]">
                     {previewSummary}
                   </div>
                 </div>
               )}
 
               <div>
-                <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                   {t('admin.sqlPreview')}
                 </label>
-                <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-300">
+                <pre className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] text-[var(--text)]">
                   {maskedSqlPreview}
                 </pre>
               </div>
             </>
           ) : (
             /* Step 2: Results & Export */
-            <div className="space-y-4">
-              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-3.5">
+              <div className="flex items-start gap-2.5 rounded-[var(--radius-md)] border border-[var(--warning)] bg-[var(--warning-subtle)] p-3 text-[var(--text)]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--warning)]" />
                 <span>{t('admin.credentialsOneTimeWarning')}</span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs">
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge tone="success" className="px-2 py-0.5 text-[11px] tabular-nums">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {t('admin.bulkCreateStatCreated', { count: result.createdCount })}
-                </span>
+                </Badge>
                 {result.skippedCount > 0 && (
-                  <span className="rounded-full bg-amber-100 px-2.5 py-1 font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                  <Badge tone="warning" className="px-2 py-0.5 text-[11px] tabular-nums">
                     {t('admin.bulkCreateStatSkipped', { count: result.skippedCount })}
-                  </span>
+                  </Badge>
                 )}
                 {result.errorCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-1 font-semibold text-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+                  <Badge tone="danger" className="px-2 py-0.5 text-[11px] tabular-nums">
                     <AlertCircle className="h-3.5 w-3.5" />
                     {t('admin.bulkCreateStatErrors', { count: result.errorCount })}
-                  </span>
+                  </Badge>
                 )}
               </div>
 
               {/* Editable export connection metadata */}
-              <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-3 dark:border-slate-800 dark:bg-slate-950/50">
+              <div className="grid grid-cols-1 gap-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                     {t('admin.exportServerName')}
                   </label>
                   <input
                     type="text"
                     value={exportServerName}
                     onChange={(e) => setExportServerName(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full')}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                     {t('admin.exportHostForStudents')}
                   </label>
                   <input
                     type="text"
                     value={exportHost}
                     onChange={(e) => setExportHost(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono')}
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                     {t('login.port')}
                   </label>
                   <input
                     type="text"
                     value={exportPort}
                     onChange={(e) => setExportPort(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono tabular-nums')}
                   />
                 </div>
               </div>
 
               {/* Export toolbar */}
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  variant="primary"
+                  size="sm"
                   disabled={createdEntries.length === 0 || exportingXlsx}
                   onClick={() => void handleExportXlsx()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
                 >
                   {exportingXlsx ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -788,80 +790,81 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                     <FileSpreadsheet className="h-3.5 w-3.5" />
                   )}
                   {t('admin.exportXlsx')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={createdEntries.length === 0}
                   onClick={handleExportCsv}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <Download className="h-3.5 w-3.5" />
                   {t('admin.exportCsv')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={createdEntries.length === 0}
                   onClick={handleExportTxt}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <FileText className="h-3.5 w-3.5" />
                   {t('admin.exportTxt')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={createdEntries.length === 0}
                   onClick={handlePrintCards}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   <Printer className="h-3.5 w-3.5" />
                   {t('admin.exportPrintCards')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={createdEntries.length === 0}
                   onClick={() => void handleCopyTsv()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
                   {copiedTsv ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    <Check className="h-3.5 w-3.5 text-[var(--run)]" />
                   ) : (
                     <ClipboardCopy className="h-3.5 w-3.5" />
                   )}
                   {copiedTsv ? t('common.copied') : t('admin.exportCopyTsv')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   onClick={() => setShowResultPasswords((v) => !v)}
-                  className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="ml-auto"
                 >
-                  {showResultPasswords ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                  {showResultPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   {showResultPasswords ? t('admin.hidePasswords') : t('admin.showPasswords')}
-                </button>
+                </Button>
               </div>
 
               {printError && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-2 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="rounded-[var(--radius-sm)] border border-[var(--warning)] bg-[var(--warning-subtle)] p-2 text-[var(--text)]">
                   {printError}
                 </div>
               )}
 
               {/* Results table */}
-              <div className="max-h-72 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
+              <div className="max-h-72 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)]">
                 <table className="w-full text-left text-xs">
-                  <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                  <thead className="sticky top-0 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
                     <tr>
-                      <th className="w-12 px-3 py-2">#</th>
-                      <th className="px-3 py-2">{t('admin.roleName')}</th>
-                      <th className="px-3 py-2">{t('admin.rolePassword')}</th>
-                      <th className="px-3 py-2">{t('admin.studentSetupStatus')}</th>
+                      <th className="w-12 px-3 py-1.5">#</th>
+                      <th className="px-3 py-1.5">{t('admin.roleName')}</th>
+                      <th className="px-3 py-1.5">{t('admin.rolePassword')}</th>
+                      <th className="px-3 py-1.5">{t('admin.studentSetupStatus')}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
                     {result.results.map((item) => (
-                      <tr key={`${item.index}-${item.login}`}>
-                        <td className="px-3 py-1.5 font-mono text-slate-500">{item.number}</td>
-                        <td className="px-3 py-1.5 font-mono font-medium">{item.login}</td>
-                        <td className="px-3 py-1.5 font-mono">
+                      <tr key={`${item.index}-${item.login}`} className="hover:bg-[var(--bg-hover)]">
+                        <td className="px-3 py-1.5 font-mono tabular-nums text-[var(--text-muted)]">{item.number}</td>
+                        <td className="px-3 py-1.5 font-mono font-medium text-[var(--text)]">{item.login}</td>
+                        <td className="px-3 py-1.5 font-mono text-[var(--text)]">
                           {item.password
                             ? showResultPasswords
                               ? item.password
@@ -870,22 +873,16 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                         </td>
                         <td className="px-3 py-1.5">
                           {item.status === 'created' && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                              {t('admin.statusCreated')}
-                            </span>
+                            <Badge tone="success">{t('admin.statusCreated')}</Badge>
                           )}
                           {item.status === 'skipped' && (
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                              {t('admin.statusSkipped')}
-                            </span>
+                            <Badge tone="warning">{t('admin.statusSkipped')}</Badge>
                           )}
                           {item.status === 'error' && (
                             <div className="space-y-0.5">
-                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                                {t('admin.statusError')}
-                              </span>
+                              <Badge tone="danger">{t('admin.statusError')}</Badge>
                               {item.error && (
-                                <div className="text-[10px] text-rose-600 dark:text-rose-300">
+                                <div className="text-[10px] text-[var(--danger)]">
                                   {item.error}
                                 </div>
                               )}
@@ -901,7 +898,7 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
           )}
 
           {error && (
-            <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5 text-[var(--danger)]">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>
@@ -909,35 +906,26 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           {!result ? (
             <>
-              <button
-                type="button"
-                disabled={submitting}
-                onClick={handleSafeClose}
-                className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-              >
+              <Button variant="secondary" size="sm" disabled={submitting} onClick={handleSafeClose}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={groupNameError !== null || count < 1 || submitting}
                 onClick={() => void handleSubmit()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('admin.bulkCreateSubmitBtn', { count: previewLogins.length })}
-              </button>
+              </Button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={handleSafeClose}
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-            >
+            <Button variant="primary" size="sm" onClick={handleSafeClose}>
               {t('common.close')}
-            </button>
+            </Button>
           )}
         </div>
       </div>

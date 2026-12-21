@@ -60,40 +60,41 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
 
   const borderClass =
     status === 'dropped'
-      ? 'border-rose-500/80 border-dashed opacity-70'
+      ? 'border border-dashed border-[var(--danger)] opacity-70'
       : status === 'new'
-        ? 'border-emerald-500'
+        ? 'border-[1.5px] border-[var(--run)]'
         : status === 'modified'
-          ? 'border-amber-500'
-          : isHighlighted
-            ? 'border-indigo-500 ring-2 ring-indigo-500/30'
-            : selected
-              ? 'border-indigo-500 ring-2 ring-indigo-400/25'
-              : 'border-slate-300 dark:border-slate-700';
+          ? 'border-[1.5px] border-[var(--warning)]'
+          : isHighlighted || selected
+            ? 'border-[1.5px] border-[var(--accent)] ring-1 ring-[var(--accent-border)]'
+            : 'border border-[var(--border)]';
 
   const headerBg =
     status === 'dropped'
-      ? 'bg-rose-50 text-rose-900 dark:bg-rose-950/60 dark:text-rose-200'
+      ? 'bg-[var(--danger-subtle)] text-[var(--text)]'
       : status === 'new'
-        ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200'
+        ? 'bg-[var(--run-subtle)] text-[var(--text)]'
         : status === 'modified'
-          ? 'bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200'
-          : 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100';
+          ? 'bg-[var(--warning-subtle)] text-[var(--text)]'
+          : 'bg-[var(--bg-surface)] text-[var(--text)]';
 
   return (
     <div
-      className={`min-w-[270px] max-w-[330px] overflow-visible rounded-xl border-2 bg-white shadow-md transition dark:bg-slate-900 ${borderClass}`}
+      style={{ boxShadow: 'var(--shadow-erd-card)' }}
+      className={`min-w-[260px] max-w-[320px] overflow-visible rounded-[var(--radius-md)] bg-[var(--bg-elevated)] transition-colors ${borderClass}`}
     >
       {/* Header */}
       <div
-        className={`flex items-center justify-between gap-2 rounded-t-[10px] border-b border-slate-200 px-2.5 py-2 dark:border-slate-700/80 ${headerBg}`}
+        className={`flex items-center justify-between gap-2 rounded-t-[5px] border-b border-[var(--border)] px-2.5 py-1.5 ${headerBg}`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <Table2 className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
+          <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           <div className="min-w-0 flex-1 leading-tight">
-            <div className="truncate font-mono text-[10px] opacity-65">{spec.schema}</div>
+            <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+              {spec.schema}
+            </div>
             <div
-              className={`truncate font-mono text-xs font-semibold ${
+              className={`truncate font-mono text-xs font-semibold text-[var(--text)] ${
                 status === 'dropped' ? 'line-through' : ''
               }`}
             >
@@ -102,12 +103,12 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
           </div>
           {status !== 'clean' && (
             <span
-              className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+              className={`shrink-0 rounded-[var(--radius-sm)] border px-1 py-0.2 font-mono text-[9px] font-semibold uppercase ${
                 status === 'new'
-                  ? 'bg-emerald-600 text-white'
+                  ? 'border-[var(--run-border)] bg-[var(--run-subtle)] text-[var(--run)]'
                   : status === 'modified'
-                    ? 'bg-amber-500 text-white'
-                    : 'bg-rose-600 text-white'
+                    ? 'border-[var(--warning-border)] bg-[var(--warning-subtle)] text-[var(--warning)]'
+                    : 'border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)]'
               }`}
             >
               {status === 'new'
@@ -127,7 +128,7 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
               e.stopPropagation();
               onEdit(tableKey);
             }}
-            className="rounded p-1 text-slate-500 hover:bg-black/10 hover:text-indigo-600 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-indigo-300"
+            className="rounded-[var(--radius-sm)] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
           >
             <Pencil className="h-3 w-3" />
           </button>
@@ -138,10 +139,10 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
               e.stopPropagation();
               onToggleDrop(tableKey);
             }}
-            className={`rounded p-1 hover:bg-black/10 dark:hover:bg-white/10 ${
+            className={`rounded-[var(--radius-sm)] p-1 ${
               status === 'dropped'
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-slate-500 hover:text-rose-600 dark:text-slate-300 dark:hover:text-rose-400'
+                ? 'text-[var(--run)] hover:bg-[var(--run-subtle)]'
+                : 'text-[var(--text-muted)] hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)]'
             }`}
           >
             {status === 'dropped' ? (
@@ -157,7 +158,7 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
               e.stopPropagation();
               onHideFromCanvas(tableKey);
             }}
-            className="rounded p-1 text-slate-400 hover:bg-black/10 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-slate-200"
+            className="rounded-[var(--radius-sm)] p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
           >
             <EyeOff className="h-3 w-3" />
           </button>
@@ -165,7 +166,7 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
       </div>
 
       {/* Columns */}
-      <div className="divide-y divide-slate-100 rounded-b-[10px] dark:divide-slate-800/70">
+      <div className="divide-y divide-[var(--border-subtle)] rounded-b-[5px]">
         {spec.columns.map((col) => {
           const isPk = col.isPrimaryKey || pkSet.has(col.name);
           const isFk = fkColSet.has(col.name);
@@ -175,10 +176,10 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
             <div
               key={col.name}
               title={labels.dragHint}
-              className={`group relative flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] transition ${
+              className={`group relative flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] transition-colors ${
                 isColHighlighted
-                  ? 'bg-indigo-100 text-indigo-950 dark:bg-indigo-950/90 dark:text-indigo-100'
-                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  ? 'bg-[var(--bg-selected)] text-[var(--text)]'
+                  : 'hover:bg-[var(--bg-hover)]'
               }`}
             >
               {/* Loose source handles on both sides so user can drag FK from any column to any column */}
@@ -186,28 +187,26 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
                 type="source"
                 position={Position.Left}
                 id={`col:${col.name}:l`}
-                className="erd-col-handle !h-2.5 !w-2.5 !-left-[6px] !border-2 !border-white !bg-indigo-500 opacity-30 transition group-hover:opacity-100 dark:!border-slate-900"
+                className="erd-col-handle !h-2.5 !w-2.5 !-left-[6px] !border-2 !border-[var(--bg-elevated)] !bg-[var(--accent)] opacity-25 transition group-hover:opacity-100"
               />
 
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <span className="flex w-7 shrink-0 items-center gap-0.5">
                   {isPk && (
                     <span title={labels.pkTitle}>
-                      <KeyRound className="h-3 w-3 text-amber-500" />
+                      <KeyRound className="h-3 w-3 text-[var(--pk)]" />
                     </span>
                   )}
                   {isFk && (
                     <span title={labels.fkTitle}>
-                      <Link2 className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+                      <Link2 className="h-3 w-3 text-[var(--accent)]" />
                     </span>
                   )}
                 </span>
 
                 <span
                   className={`truncate font-mono ${
-                    isPk
-                      ? 'font-semibold text-slate-900 dark:text-slate-100'
-                      : 'text-slate-700 dark:text-slate-200'
+                    isPk ? 'font-semibold text-[var(--text)]' : 'text-[var(--text)]'
                   }`}
                 >
                   {col.name}
@@ -216,14 +215,14 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
                 {!col.isNullable && (
                   <span
                     title={labels.notNullTitle}
-                    className="shrink-0 rounded bg-slate-200/80 px-1 py-0.2 font-mono text-[8px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                    className="shrink-0 rounded-[2px] border border-[var(--border)] bg-[var(--bg-surface)] px-1 font-mono text-[8px] font-semibold text-[var(--text-muted)]"
                   >
                     NN
                   </span>
                 )}
               </div>
 
-              <span className="shrink-0 font-mono text-[10px] text-slate-400 dark:text-slate-500">
+              <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                 {col.dataType}
               </span>
 
@@ -231,7 +230,7 @@ const ErdTableNodeComponent: React.FC<NodeProps<ErdTableNodeType>> = ({ data, se
                 type="source"
                 position={Position.Right}
                 id={`col:${col.name}:r`}
-                className="erd-col-handle !h-2.5 !w-2.5 !-right-[6px] !border-2 !border-white !bg-indigo-500 opacity-30 transition group-hover:opacity-100 dark:!border-slate-900"
+                className="erd-col-handle !h-2.5 !w-2.5 !-right-[6px] !border-2 !border-[var(--bg-elevated)] !bg-[var(--accent)] opacity-25 transition group-hover:opacity-100"
               />
             </div>
           );

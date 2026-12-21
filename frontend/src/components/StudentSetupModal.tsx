@@ -24,6 +24,7 @@ import type {
   StudentSetupApplyResponse,
   StudentSetupPreviewResponse,
 } from '../types/api';
+import { Badge, Button, inputClasses } from './ui';
 
 interface StudentSetupModalProps {
   connection: ConnectionSummary;
@@ -235,79 +236,74 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
   const effectiveRoleName = roleName.trim() || 'student_role';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4">
-      <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="wb-elevated flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-[var(--radius-lg)]"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <Wand2 className="h-4 w-4" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--accent)]">
+              <Wand2 className="h-3.5 w-3.5" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              <h3 className="text-[13px] font-semibold text-[var(--text)]">
                 {t('admin.studentSetupTitle')}
               </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              <p className="text-[11px] text-[var(--text-muted)]">
                 {t('admin.studentSetupSubtitle')}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
+          <Button variant="ghost" size="icon-xs" onClick={onClose} title={t('common.close')}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
 
         {/* Scrollable Content */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-elevated)] p-4 space-y-4 text-xs">
           {/* 1. Login Picker */}
-          <div className="space-y-2.5">
+          <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="font-semibold text-slate-800 dark:text-slate-100">
+              <h4 className="font-semibold text-[var(--text)] tabular-nums">
                 {t('admin.studentSetupSelectLogins')} ({selectedLogins.length}/
                 {selectableLogins.length})
               </h4>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="relative">
-                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder={t('common.search')}
-                    className="rounded-lg border border-slate-200 bg-white py-1 pl-7 pr-2.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('h-6 pl-7 pr-2.5 w-44')}
                   />
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedLogins(selectableLogins)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
+                <Button variant="secondary" size="xs" onClick={() => setSelectedLogins(selectableLogins)}>
                   {t('erd.selectAll')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedLogins([])}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                >
+                </Button>
+                <Button variant="secondary" size="xs" onClick={() => setSelectedLogins([])}>
                   {t('erd.selectNone')}
-                </button>
+                </Button>
               </div>
             </div>
 
-            <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
+            <div className="max-h-52 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)]">
               <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                <thead className="sticky top-0 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
                   <tr>
-                    <th className="w-9 px-3 py-2"></th>
-                    <th className="px-3 py-2">{t('admin.roleName')}</th>
-                    <th className="px-3 py-2">{t('admin.studentSetupStatus')}</th>
+                    <th className="w-9 px-3 py-1.5"></th>
+                    <th className="px-3 py-1.5">{t('admin.roleName')}</th>
+                    <th className="px-3 py-1.5">{t('admin.studentSetupStatus')}</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
                   {filteredLogins.map((r) => {
                     const protectedLogin = isProtectedFromSetup(r, currentUser, connection.engine);
                     const checked = !protectedLogin && selectedLogins.includes(r.name);
@@ -325,49 +321,51 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                         key={r.name}
                         className={
                           protectedLogin
-                            ? 'bg-slate-50/70 text-slate-400 dark:bg-slate-950/40 dark:text-slate-500'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                            : checked
+                              ? 'bg-[var(--accent-subtle)] hover:bg-[var(--bg-hover)]'
+                              : 'hover:bg-[var(--bg-hover)]'
                         }
                       >
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-1.5">
                           <input
                             type="checkbox"
                             disabled={protectedLogin}
                             checked={checked}
                             onChange={() => toggleLogin(r.name)}
-                            className="rounded accent-indigo-600 disabled:opacity-40"
+                            className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)] disabled:opacity-40"
                           />
                         </td>
-                        <td className="px-3 py-2 font-mono font-medium">{r.name}</td>
-                        <td className="px-3 py-2">
+                        <td className="px-3 py-1.5 font-mono font-medium">{r.name}</td>
+                        <td className="px-3 py-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {protectedLogin && (
-                              <span className="inline-flex items-center gap-1 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                              <Badge tone="neutral">
                                 <Lock className="h-2.5 w-2.5" />
                                 {t('admin.protectedBadge')}
-                              </span>
+                              </Badge>
                             )}
                             {r.isSuperuser && (
-                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                              <Badge tone="danger" className="font-mono">
                                 {isPg ? 'SUPERUSER' : 'sysadmin'}
-                              </span>
+                              </Badge>
                             )}
                             {hasDbCreator && (
-                              <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                              <Badge tone="warning" className="font-mono">
                                 <AlertTriangle className="h-2.5 w-2.5" />
                                 dbcreator
-                              </span>
+                              </Badge>
                             )}
                             {inStudentRole && (
-                              <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              <Badge tone="success" className="font-mono">
                                 <ShieldCheck className="h-2.5 w-2.5" />
                                 {effectiveRoleName}
-                              </span>
+                              </Badge>
                             )}
                             {r.canCreateDb && !r.isSuperuser && !hasDbCreator && !inStudentRole && (
-                              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                              <Badge tone="neutral" className="font-mono">
                                 {isPg ? 'CREATEDB' : 'CREATE ANY DB'}
-                              </span>
+                              </Badge>
                             )}
                           </div>
                         </td>
@@ -380,15 +378,15 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
           </div>
 
           {/* 2. Engine-specific Settings */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-950/50">
-            <h4 className="font-semibold text-slate-800 dark:text-slate-100">
+          <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3.5 space-y-2.5">
+            <h4 className="font-semibold text-[var(--text)]">
               {t('admin.studentSetupOptions')}
             </h4>
 
             {!isPg ? (
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <div className="max-w-xs">
-                  <label className="mb-1 block font-medium text-slate-700 dark:text-slate-200">
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t('admin.studentSetupRoleName')}
                   </label>
                   <input
@@ -396,79 +394,79 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                     value={roleName}
                     onChange={(e) => setRoleName(e.target.value)}
                     placeholder="student_role"
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono')}
                   />
                 </div>
 
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-200">
+                <label className="flex cursor-pointer items-center gap-2 text-[var(--text)]">
                   <input
                     type="checkbox"
                     checked={removeDbCreator}
                     onChange={(e) => setRemoveDbCreator(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.studentSetupRemoveDbCreator')}</span>
                 </label>
 
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-200">
+                <label className="flex cursor-pointer items-center gap-2 text-[var(--text)]">
                   <input
                     type="checkbox"
                     checked={grantCreateAnyDb}
                     onChange={(e) => setGrantCreateAnyDb(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.studentSetupGrantCreateAnyDb')}</span>
                 </label>
 
                 <div className="space-y-1">
-                  <label className="flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-200">
+                  <label className="flex cursor-pointer items-center gap-2 text-[var(--text)]">
                     <input
                       type="checkbox"
                       checked={denyViewAnyDb}
                       onChange={(e) => setDenyViewAnyDb(e.target.checked)}
-                      className="rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                     />
                     <span>{t('admin.studentSetupDenyViewAnyDb')}</span>
                   </label>
-                  <p className="ml-6 text-[11px] text-amber-700 dark:text-amber-300">
+                  <p className="ml-6 text-[11px] text-[var(--warning)]">
                     {t('admin.studentSetupDenyViewHint')}
                   </p>
                 </div>
               </div>
             ) : (
-              <div className="space-y-3">
-                <label className="flex cursor-pointer items-center gap-2 text-slate-700 dark:text-slate-200">
+              <div className="space-y-2.5">
+                <label className="flex cursor-pointer items-center gap-2 text-[var(--text)]">
                   <input
                     type="checkbox"
                     checked={grantCreateAnyDb}
                     onChange={(e) => setGrantCreateAnyDb(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.studentSetupPgGrantCreateDb')}</span>
                 </label>
 
                 {userDatabases.length > 0 && (
                   <div>
-                    <div className="mb-1.5 font-medium text-slate-700 dark:text-slate-200">
+                    <div className="mb-1.5 font-medium text-[var(--text-secondary)]">
                       {t('admin.studentSetupPgRevokePublicDbs')}
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-1.5">
                       {userDatabases.map((db) => {
                         const checked = revokeDbs.includes(db.name);
                         return (
                           <label
                             key={db.name}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] ${
+                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 font-mono text-[11px] transition-colors ${
                               checked
-                                ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                                : 'border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                                ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                                : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                             }`}
                           >
                             <input
                               type="checkbox"
                               checked={checked}
                               onChange={() => toggleRevokeDb(db.name)}
-                              className="rounded accent-indigo-600"
+                              className="h-3 w-3 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                             />
                             <span>{db.name}</span>
                           </label>
@@ -485,24 +483,24 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                <span className="font-semibold text-[var(--text)]">
                   {t('admin.sqlPreview')}
                 </span>
                 {preview && (
-                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                  <Badge tone="neutral" className="tabular-nums">
                     {t('admin.studentSetupSummary', {
                       logins: preview.affectedLogins.length,
                       removed: preview.dbcreatorRemovals.length,
                     })}
-                  </span>
+                  </Badge>
                 )}
               </div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
                   onClick={() => void fetchPreview()}
                   disabled={previewLoading}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
                   {previewLoading ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -510,25 +508,25 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                     <Eye className="h-3 w-3" />
                   )}
                   {t('admin.sqlPreview')}
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
                   disabled={!preview?.sql}
                   onClick={() => void handleCopySql()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
-                  {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                  {copied ? <Check className="h-3 w-3 text-[var(--run)]" /> : <Copy className="h-3 w-3" />}
                   {copied ? t('common.copied') : t('common.copy')}
-                </button>
+                </Button>
               </div>
             </div>
 
-            <pre className="max-h-56 overflow-auto rounded-xl border border-slate-200 bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-emerald-300 dark:border-slate-800">
+            <pre className="max-h-56 overflow-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text)]">
               {preview?.sql || '-- ...'}
             </pre>
 
             {previewError && (
-              <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+              <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5 text-[var(--danger)]">
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{previewError}</span>
               </div>
@@ -538,19 +536,19 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
           {/* 4. Apply Execution Report */}
           {applyResult && (
             <div
-              className={`rounded-xl border p-3.5 space-y-2 ${
+              className={`rounded-[var(--radius-md)] border p-3 space-y-2 ${
                 applyResult.ok
-                  ? 'border-emerald-200 bg-emerald-50/70 dark:border-emerald-900/60 dark:bg-emerald-950/30'
-                  : 'border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30'
+                  ? 'border-[var(--run)] bg-[var(--run-subtle)]'
+                  : 'border-[var(--warning)] bg-[var(--warning-subtle)]'
               }`}
             >
-              <div className="flex items-center gap-2 font-semibold">
+              <div className="flex items-center gap-2 font-semibold text-[var(--text)]">
                 {applyResult.ok ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <CheckCircle2 className="h-4 w-4 text-[var(--run)]" />
                 ) : (
-                  <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                  <AlertTriangle className="h-4 w-4 text-[var(--warning)]" />
                 )}
-                <span>
+                <span className="tabular-nums">
                   {t('admin.studentSetupAppliedSummary', {
                     ok: applyResult.succeededSteps,
                     fail: applyResult.failedSteps,
@@ -561,10 +559,10 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                 {applyResult.steps.map((step, idx) => (
                   <div
                     key={idx}
-                    className={`rounded px-2 py-1 ${
+                    className={`rounded-[var(--radius-sm)] border px-2 py-1 ${
                       step.ok
-                        ? 'bg-emerald-100/60 text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200'
-                        : 'bg-rose-100/80 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                        ? 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text)]'
+                        : 'border-[var(--danger)] bg-[var(--danger-subtle)] text-[var(--danger)]'
                     }`}
                   >
                     <div className="truncate">{step.sql}</div>
@@ -577,19 +575,15 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-5 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+          <Button variant="secondary" size="sm" onClick={onClose}>
             {t('common.close')}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
             disabled={applying || !preview || preview.statements.length === 0}
             onClick={() => void handleApply()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             {applying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -597,7 +591,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
               <Play className="h-3.5 w-3.5" />
             )}
             {t('admin.studentSetupApplyBtn')}
-          </button>
+          </Button>
         </div>
       </div>
     </div>

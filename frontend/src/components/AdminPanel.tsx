@@ -63,6 +63,7 @@ import { ResetPasswordModal } from './admin/ResetPasswordModal';
 import { IndeterminateCheckbox, SortableTableHeader } from './admin/SortableTableHeader';
 import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
 import { StudentSetupModal } from './StudentSetupModal';
+import { Badge, Button, inputClasses, selectClasses } from './ui';
 
 type AdminSubTab = 'databases' | 'roles' | 'activity';
 type DbSortKey = 'name' | 'owner' | 'type';
@@ -1356,122 +1357,123 @@ export const AdminPanel: React.FC = () => {
 
   if (!activeConn) {
     return (
-      <div className="flex h-full items-center justify-center p-8 text-sm text-slate-500 dark:text-slate-400">
+      <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] p-8 text-xs text-[var(--text-muted)]">
         {t('admin.noConnection')}
       </div>
     );
   }
 
   return (
-    <div className="flex h-full flex-col bg-slate-50 dark:bg-slate-950">
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
       {/* Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--bg-app)] px-4">
+        <div className="flex items-center gap-0.5">
           {canViewDatabasesTab && (
             <button
               type="button"
               onClick={() => setSubTab('databases')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`relative inline-flex h-9 items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
                 subTab === 'databases'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  ? 'text-[var(--text)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
               }`}
             >
               <Database className="h-3.5 w-3.5" />
               {t('admin.tabDatabases')}
+              {subTab === 'databases' && (
+                <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]" />
+              )}
             </button>
           )}
           {canViewRolesTab && (
             <button
               type="button"
               onClick={() => setSubTab('roles')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`relative inline-flex h-9 items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
                 subTab === 'roles'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  ? 'text-[var(--text)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
               }`}
             >
               <Users className="h-3.5 w-3.5" />
               {t('admin.tabRoles')}
+              {subTab === 'roles' && (
+                <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]" />
+              )}
             </button>
           )}
           {canViewActivityTab && (
             <button
               type="button"
               onClick={() => setSubTab('activity')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`relative inline-flex h-9 items-center gap-1.5 px-3 text-xs font-medium transition-colors ${
                 subTab === 'activity'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                  ? 'text-[var(--text)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
               }`}
             >
               <Activity className="h-3.5 w-3.5" />
               {t('admin.tabActivity')}
+              {subTab === 'activity' && (
+                <span className="absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]" />
+              )}
             </button>
           )}
         </div>
 
-        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-          {activeConn.engine === 'postgres' ? 'PostgreSQL' : 'SQL Server'} • {activeConn.host}:
+        <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          {activeConn.engine === 'postgres' ? 'PostgreSQL' : 'SQL Server'} · {activeConn.host}:
           {activeConn.port}
         </span>
       </div>
 
       {/* Banners */}
       {(bannerError || bannerSuccess) && (
-        <div className="space-y-2 px-5 pt-3">
+        <div className="space-y-2 px-4 pt-3">
           {bannerError && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] px-3 py-1.5 text-xs text-[var(--danger)]">
               <div className="flex items-center gap-2">
-                <AlertCircle className="h-4 w-4 shrink-0" />
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{bannerError}</span>
               </div>
-              <button type="button" onClick={() => setBannerError(null)}>
+              <Button variant="ghost" size="icon-xs" onClick={() => setBannerError(null)}>
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </div>
           )}
           {bannerSuccess && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--run)] bg-[var(--run-subtle)] px-3 py-1.5 text-xs text-[var(--text)]">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--run)]" />
                 <span>{bannerSuccess}</span>
               </div>
-              <button type="button" onClick={() => setBannerSuccess(null)}>
+              <Button variant="ghost" size="icon-xs" onClick={() => setBannerSuccess(null)}>
                 <X className="h-3.5 w-3.5" />
-              </button>
+              </Button>
             </div>
           )}
         </div>
       )}
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className="flex-1 overflow-y-auto p-4">
         {/* =================== SUBTAB 1: DATABASES =================== */}
         {subTab === 'databases' && canViewDatabasesTab && (
-          <div className="mx-auto max-w-5xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+          <div className="mx-auto max-w-5xl space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-[13px] font-semibold text-[var(--text)]">
                 {t('admin.databasesTitle')}
               </h3>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void loadDatabases()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-                >
+              <div className="flex items-center gap-1.5">
+                <Button variant="secondary" size="sm" onClick={() => void loadDatabases()}>
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingDbs ? 'animate-spin' : ''}`} />
                   {t('common.refresh')}
-                </button>
+                </Button>
                 {(caps?.isAdmin || caps?.canCreateDb) && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCreateDb(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                  >
+                  <Button variant="primary" size="sm" onClick={() => setShowCreateDb(true)}>
                     <Plus className="h-3.5 w-3.5" />
                     {t('admin.createDb')}
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>
@@ -1493,21 +1495,22 @@ export const AdminPanel: React.FC = () => {
               selectedCount={selectedDbs.size}
               onClearSelection={() => setSelectedDbs(new Set())}
             >
-              <button
-                type="button"
+              <Button
+                variant="danger-ghost"
+                size="xs"
                 onClick={openBulkDropDatabasesModal}
-                className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                className="border border-[var(--border-strong)]"
               >
                 <Trash2 className="h-3 w-3" />
                 {t('admin.bulkDeleteSelected', { count: selectedDbs.size })}
-              </button>
+              </Button>
             </BulkActionBar>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)]">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[11px] text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)]">
                   <tr>
-                    <th className="w-10 px-3 py-2.5">
+                    <th className="w-9 px-3 py-2">
                       <IndeterminateCheckbox
                         checked={dbHeaderCheck.checked}
                         indeterminate={dbHeaderCheck.indeterminate}
@@ -1526,33 +1529,33 @@ export const AdminPanel: React.FC = () => {
                       sortKey="name"
                       sort={dbSort}
                       onSort={(k) => setDbSort((prev) => toggleSort(prev, k, false))}
-                      className="px-4 py-2.5"
+                      className="px-3 py-2"
                     />
                     <SortableTableHeader
                       label={t('admin.dbOwner')}
                       sortKey="owner"
                       sort={dbSort}
                       onSort={(k) => setDbSort((prev) => toggleSort(prev, k, true))}
-                      className="px-4 py-2.5"
+                      className="px-3 py-2"
                     />
                     <SortableTableHeader
                       label={t('admin.roleType')}
                       sortKey="type"
                       sort={dbSort}
                       onSort={(k) => setDbSort((prev) => toggleSort(prev, k, true))}
-                      className="px-4 py-2.5"
+                      className="px-3 py-2"
                     />
-                    <th className="px-4 py-2.5 text-right uppercase tracking-wide">
+                    <th className="px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
                       {t('admin.colActions')}
                     </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
                   {visibleDatabases.length === 0 ? (
                     <tr>
                       <td
                         colSpan={5}
-                        className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                        className="px-4 py-8 text-center text-xs text-[var(--text-muted)]"
                       >
                         {t('admin.noMatchingDatabases')}
                       </td>
@@ -1569,13 +1572,13 @@ export const AdminPanel: React.FC = () => {
                       return (
                         <tr
                           key={db.name}
-                          className={`transition ${
+                          className={`transition-colors ${
                             checked
-                              ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              ? 'bg-[var(--accent-subtle)]'
+                              : 'hover:bg-[var(--bg-hover)]'
                           }`}
                         >
-                          <td className="px-3 py-2.5">
+                          <td className="px-3 py-1.5">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -1587,41 +1590,42 @@ export const AdminPanel: React.FC = () => {
                                 if (!canDropThisDb) return;
                                 handleDbRowCheck(db.name, e.shiftKey);
                               }}
-                              className="h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-40"
+                              className="h-3.5 w-3.5 rounded-[var(--radius-sm)] border-[var(--border-strong)] accent-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
                             />
                           </td>
-                          <td className="px-4 py-2.5 font-mono font-medium text-slate-800 dark:text-slate-100">
+                          <td className="px-3 py-1.5 font-mono font-medium text-[var(--text)]">
                             <span className="inline-flex items-center gap-2">
-                              <Database className="h-3.5 w-3.5 text-indigo-500" />
+                              <Database className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                               {db.name}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
                             {db.ownerName || '—'}
                           </td>
-                          <td className="px-4 py-2.5">
+                          <td className="px-3 py-1.5">
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              className={`inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium ${
                                 db.isSystem
-                                  ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                                  : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  ? 'text-[var(--text-muted)]'
+                                  : 'text-[var(--text-secondary)]'
                               }`}
                             >
                               {db.isSystem ? t('admin.dbSystemBadge') : t('admin.dbUserBadge')}
                             </span>
                           </td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className="px-3 py-1.5 text-right">
                             {canDropThisDb && (
-                              <button
-                                type="button"
+                              <Button
+                                variant="danger-ghost"
+                                size="xs"
                                 onClick={() => setDropDbTarget(db.name)}
-                                className={`inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40 ${
+                                className={
                                   selectedDbs.size > 0 ? 'opacity-50 hover:opacity-100' : ''
-                                }`}
+                                }
                               >
                                 <Trash2 className="h-3 w-3" />
                                 {t('admin.dropDb')}
-                              </button>
+                              </Button>
                             )}
                           </td>
                         </tr>
@@ -1636,44 +1640,41 @@ export const AdminPanel: React.FC = () => {
 
         {/* =================== SUBTAB 2: ROLES & PERMISSIONS =================== */}
         {subTab === 'roles' && canViewRolesTab && (
-          <div className="mx-auto max-w-6xl space-y-6">
+          <div className="mx-auto max-w-6xl space-y-5">
             {/* Roles table */}
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-                  <Users className="h-4 w-4 text-indigo-500" />
+                <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+                  <Users className="h-4 w-4 text-[var(--text-secondary)]" />
                   {t('admin.rolesTitle')}
                 </h3>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void loadRoles()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                  >
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button variant="secondary" size="sm" onClick={() => void loadRoles()}>
                     <RefreshCw className={`h-3.5 w-3.5 ${loadingRoles ? 'animate-spin' : ''}`} />
                     {t('common.refresh')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       setStudentSetupInitialLogins(undefined);
                       setShowStudentSetup(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
                   >
                     <Wand2 className="h-3.5 w-3.5" />
                     {t('admin.studentSetupBtn')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     onClick={() => setShowBulkCreateRoles(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-sky-700"
                   >
                     <Users className="h-3.5 w-3.5" />
                     {t('admin.bulkCreateBtn')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
                     onClick={() => {
                       setNewRoleName('');
                       setNewRolePassword('');
@@ -1688,11 +1689,10 @@ export const AdminPanel: React.FC = () => {
                       setCreateRoleError(null);
                       setShowCreateRole(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     {t('admin.createRole')}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -1715,51 +1715,52 @@ export const AdminPanel: React.FC = () => {
               >
                 {selectedLoginNamesForWizard.length > 0 && (
                   <>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="xs"
                       onClick={() => {
                         setStudentSetupInitialLogins(selectedLoginNamesForWizard);
                         setShowStudentSetup(true);
                       }}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
                     >
                       <Wand2 className="h-3 w-3" />
                       {t('admin.bulkConfigurePermissions', {
                         count: selectedLoginNamesForWizard.length,
                       })}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="xs"
                       onClick={() =>
                         setResetPwdTarget({
                           logins: selectedLoginNamesForWizard,
                           isPrivileged: false,
                         })
                       }
-                      className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
                     >
                       <KeyRound className="h-3 w-3" />
                       {t('admin.bulkResetPwdBtn', {
                         count: selectedLoginNamesForWizard.length,
                       })}
-                    </button>
+                    </Button>
                   </>
                 )}
-                <button
-                  type="button"
+                <Button
+                  variant="danger-ghost"
+                  size="xs"
                   onClick={openBulkDropRolesModal}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                  className="border border-[var(--border-strong)]"
                 >
                   <Trash2 className="h-3 w-3" />
                   {t('admin.bulkDeleteSelected', { count: selectedRoles.size })}
-                </button>
+                </Button>
               </BulkActionBar>
 
-              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+              <div className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)]">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-[11px] text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                  <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)]">
                     <tr>
-                      <th className="w-10 px-3 py-2">
+                      <th className="w-9 px-3 py-2">
                         <IndeterminateCheckbox
                           checked={roleHeaderCheck.checked}
                           indeterminate={roleHeaderCheck.indeterminate}
@@ -1801,17 +1802,17 @@ export const AdminPanel: React.FC = () => {
                         onSort={(k) => setRoleSort((prev) => toggleSort(prev, k, true))}
                         className="px-3 py-2"
                       />
-                      <th className="px-3 py-2 text-right uppercase tracking-wide">
+                      <th className="px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
                         {t('admin.colActions')}
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
                     {visibleRoles.length === 0 ? (
                       <tr>
                         <td
                           colSpan={6}
-                          className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400"
+                          className="px-4 py-8 text-center text-xs text-[var(--text-muted)]"
                         >
                           {t('admin.noMatchingRoles')}
                         </td>
@@ -1824,13 +1825,13 @@ export const AdminPanel: React.FC = () => {
                         return (
                           <tr
                             key={r.name}
-                            className={`transition ${
+                            className={`transition-colors ${
                               checked
-                                ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                ? 'bg-[var(--accent-subtle)]'
+                                : 'hover:bg-[var(--bg-hover)]'
                             }`}
                           >
-                            <td className="px-3 py-2">
+                            <td className="px-3 py-1.5">
                               <input
                                 type="checkbox"
                                 checked={checked}
@@ -1842,52 +1843,55 @@ export const AdminPanel: React.FC = () => {
                                   if (!canDelete) return;
                                   handleRoleRowCheck(r.name, e.shiftKey);
                                 }}
-                                className="h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-40"
+                                className="h-3.5 w-3.5 rounded-[var(--radius-sm)] border-[var(--border-strong)] accent-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
                               />
                             </td>
-                            <td className="px-3 py-2 font-mono font-medium">{r.name}</td>
-                            <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            <td className="px-3 py-1.5 font-mono font-medium text-[var(--text)]">
+                              {r.name}
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)]">
                               {r.roleType}
                             </td>
-                            <td className="px-3 py-2">
+                            <td className="px-3 py-1.5">
                               <div className="flex flex-wrap gap-1">
                                 {r.isLogin && (
-                                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                                  <Badge tone="neutral" className="font-mono">
                                     LOGIN
-                                  </span>
+                                  </Badge>
                                 )}
                                 {r.isSuperuser && (
-                                  <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                                  <Badge tone="danger" className="font-mono">
                                     {isPg ? 'SUPERUSER' : 'sysadmin'}
-                                  </span>
+                                  </Badge>
                                 )}
                                 {hasDbCreator && (
-                                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                  <Badge tone="warning" className="font-mono">
                                     <AlertTriangle className="h-2.5 w-2.5" />
                                     dbcreator
-                                  </span>
+                                  </Badge>
                                 )}
                                 {r.canCreateDb && !hasDbCreator && !r.isSuperuser && (
-                                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                  <Badge tone="neutral" className="font-mono">
                                     {isPg ? 'CREATEDB' : 'CREATE ANY DB'}
-                                  </span>
+                                  </Badge>
                                 )}
                                 {r.canCreateRole && !r.isSuperuser && (
-                                  <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                  <Badge tone="neutral" className="font-mono">
                                     {isPg ? 'CREATEROLE' : 'securityadmin'}
-                                  </span>
+                                  </Badge>
                                 )}
                               </div>
                             </td>
-                            <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
                               {r.memberOf.join(', ') || '—'}
                             </td>
-                            <td className="px-3 py-2 text-right whitespace-nowrap">
+                            <td className="px-3 py-1.5 text-right whitespace-nowrap">
                               {canDelete ? (
-                                <div className="inline-flex items-center gap-1">
+                                <div className="inline-flex items-center gap-0.5">
                                   {r.isLogin && (
-                                    <button
-                                      type="button"
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
                                       title={t('admin.resetPwdBtn')}
                                       onClick={() =>
                                         setResetPwdTarget({
@@ -1895,27 +1899,28 @@ export const AdminPanel: React.FC = () => {
                                           isPrivileged: Boolean(r.isSuperuser || r.canCreateRole),
                                         })
                                       }
-                                      className={`inline-flex items-center gap-1 rounded border border-amber-300 px-2 py-0.5 text-[11px] font-medium text-amber-700 transition hover:bg-amber-50 dark:border-amber-900/60 dark:text-amber-300 dark:hover:bg-amber-950/40 ${
+                                      className={
                                         selectedRoles.size > 0 ? 'opacity-50 hover:opacity-100' : ''
-                                      }`}
+                                      }
                                     >
                                       <KeyRound className="h-3 w-3" />
                                       <span className="hidden lg:inline">{t('admin.resetPwdBtn')}</span>
-                                    </button>
+                                    </Button>
                                   )}
-                                  <button
-                                    type="button"
+                                  <Button
+                                    variant="danger-ghost"
+                                    size="xs"
                                     onClick={() => setDropRoleTarget(r)}
-                                    className={`inline-flex items-center gap-1 rounded border border-rose-200 px-2 py-0.5 text-[11px] font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40 ${
+                                    className={
                                       selectedRoles.size > 0 ? 'opacity-50 hover:opacity-100' : ''
-                                    }`}
+                                    }
                                   >
                                     <Trash2 className="h-3 w-3" />
                                     {t('common.delete')}
-                                  </button>
+                                  </Button>
                                 </div>
                               ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                <span className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-muted)]">
                                   <Lock className="h-2.5 w-2.5" />
                                   {t('admin.protectedBadge')}
                                 </span>
@@ -1931,21 +1936,21 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             {/* GRANT / REVOKE Permissions */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="mb-4 flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-                <Shield className="h-4 w-4 text-indigo-500" />
+            <div className="rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-4">
+              <h3 className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+                <Shield className="h-4 w-4 text-[var(--text-secondary)]" />
                 {t('admin.permissionsTitle')}
               </h3>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('transfer.database')}
                   </label>
                   <select
                     value={selectedDb}
                     onChange={(e) => setSelectedDb(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full font-mono')}
                   >
                     {databases
                       .filter((d) => !d.isSystem)
@@ -1958,13 +1963,13 @@ export const AdminPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('admin.permAction')}
                   </label>
                   <select
                     value={permAction}
                     onChange={(e) => setPermAction(e.target.value as PermissionAction)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full')}
                   >
                     <option value="grant">{t('admin.permGrant')}</option>
                     <option value="revoke">{t('admin.permRevoke')}</option>
@@ -1972,13 +1977,13 @@ export const AdminPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('admin.permTarget')}
                   </label>
                   <select
                     value={permTargetKind}
                     onChange={(e) => setPermTargetKind(e.target.value as PermissionTargetKind)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full')}
                   >
                     <option value="table">{t('admin.permTargetTable')}</option>
                     <option value="schema">{t('admin.permTargetSchema')}</option>
@@ -1986,13 +1991,13 @@ export const AdminPanel: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('transfer.schema')}
                   </label>
                   <select
                     value={permSchema}
                     onChange={(e) => setPermSchema(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full font-mono')}
                   >
                     {schemas.map((s) => (
                       <option key={s.name} value={s.name}>
@@ -2004,13 +2009,13 @@ export const AdminPanel: React.FC = () => {
 
                 {permTargetKind === 'table' ? (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                       {t('transfer.table')}
                     </label>
                     <select
                       value={permTable}
                       onChange={(e) => setPermTable(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full font-mono')}
                     >
                       {tables.map((tb) => (
                         <option key={tb.name} value={tb.name}>
@@ -2021,13 +2026,13 @@ export const AdminPanel: React.FC = () => {
                   </div>
                 ) : (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                       {t('admin.permGrantee')}
                     </label>
                     <select
                       value={permGrantee}
                       onChange={(e) => setPermGrantee(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full font-mono')}
                     >
                       {roles.map((r) => (
                         <option key={r.name} value={r.name}>
@@ -2042,13 +2047,13 @@ export const AdminPanel: React.FC = () => {
 
               {permTargetKind === 'table' && (
                 <div className="mt-3 max-w-xs">
-                  <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                     {t('admin.permGrantee')}
                   </label>
                   <select
                     value={permGrantee}
                     onChange={(e) => setPermGrantee(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    className={selectClasses('w-full font-mono')}
                   >
                     {roles.map((r) => (
                       <option key={r.name} value={r.name}>
@@ -2061,20 +2066,20 @@ export const AdminPanel: React.FC = () => {
               )}
 
               {/* Privileges checkboxes */}
-              <div className="mt-4">
-                <label className="mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              <div className="mt-3.5">
+                <label className="mb-1.5 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('admin.permPrivileges')}
                 </label>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5">
                   {availablePrivileges.map((priv) => {
                     const checked = permPrivs.includes(priv);
                     return (
                       <label
                         key={priv}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs ${
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 font-mono text-[11px] transition-colors ${
                           checked
-                            ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                            : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                            ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                            : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                         }`}
                       >
                         <input
@@ -2087,7 +2092,7 @@ export const AdminPanel: React.FC = () => {
                               setPermPrivs((prev) => prev.filter((x) => x !== priv));
                             }
                           }}
-                          className="rounded accent-indigo-600"
+                          className="h-3 w-3 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                         />
                         <span>{priv}</span>
                       </label>
@@ -2095,12 +2100,12 @@ export const AdminPanel: React.FC = () => {
                   })}
                 </div>
                 {permAction === 'grant' && (
-                  <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                  <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                     <input
                       type="checkbox"
                       checked={permGrantOption}
                       onChange={(e) => setPermGrantOption(e.target.checked)}
-                      className="rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                     />
                     <span>{t('admin.permWithGrantOption')}</span>
                   </label>
@@ -2108,21 +2113,21 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               {/* Live SQL Preview */}
-              <div className="mt-4">
-                <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+              <div className="mt-3.5">
+                <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
                   {t('admin.sqlPreview')}
                 </label>
-                <pre className="overflow-x-auto rounded-lg border border-slate-200 bg-slate-950 p-3 font-mono text-xs text-emerald-300 dark:border-slate-800">
+                <pre className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 font-mono text-xs text-[var(--text)]">
                   {permSqlPreview || '-- ...'}
                 </pre>
               </div>
 
-              <div className="mt-4 flex justify-end">
-                <button
-                  type="button"
+              <div className="mt-3.5 flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
                   disabled={!permSqlPreview || applyingPerm}
                   onClick={() => void handleApplyPermission()}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {applyingPerm ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2130,42 +2135,43 @@ export const AdminPanel: React.FC = () => {
                     <KeyRound className="h-3.5 w-3.5" />
                   )}
                   {t('admin.permApply')}
-                </button>
+                </Button>
               </div>
 
               {/* Current granted permissions list */}
-              <div className="mt-6">
+              <div className="mt-5">
                 <div className="mb-2 flex items-center justify-between">
-                  <h4 className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <h4 className="text-xs font-semibold text-[var(--text)]">
                     {t('admin.permCurrentList')}
                   </h4>
-                  {loadingPerms && <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />}
+                  {loadingPerms && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />}
                 </div>
                 {permissions.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                  <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border)] p-4 text-center text-xs text-[var(--text-muted)]">
                     {t('admin.permNoEntries')}
                   </div>
                 ) : (
-                  <div className="max-h-60 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-left font-mono text-xs">
-                      <thead className="sticky top-0 bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                  <div className="max-h-60 overflow-auto rounded-[var(--radius-md)] border border-[var(--border)]">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead className="sticky top-0 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] uppercase text-[var(--text-muted)]">
                         <tr>
                           <th className="px-3 py-1.5">{t('admin.permGrantee')}</th>
                           <th className="px-3 py-1.5">{t('admin.permTarget')}</th>
                           <th className="px-3 py-1.5">{t('admin.permPrivileges')}</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
                         {permissions.map((p, idx) => (
                           <tr
                             key={`${p.grantee}-${p.schema}-${p.objectName ?? ''}-${p.privilege}-${idx}`}
+                            className="hover:bg-[var(--bg-hover)]"
                           >
-                            <td className="px-3 py-1.5 font-medium">{p.grantee}</td>
-                            <td className="px-3 py-1.5 text-slate-600 dark:text-slate-300">
+                            <td className="px-3 py-1.5 font-medium text-[var(--text)]">{p.grantee}</td>
+                            <td className="px-3 py-1.5 text-[var(--text-secondary)]">
                               {p.objectType} {p.schema}
                               {p.objectName ? `.${p.objectName}` : ''}
                             </td>
-                            <td className="px-3 py-1.5 text-indigo-600 dark:text-indigo-300">
+                            <td className="px-3 py-1.5 text-[var(--text)]">
                               {p.privilege}
                               {p.isGrantable ? ' (GRANT OPT)' : ''}
                             </td>
@@ -2182,9 +2188,9 @@ export const AdminPanel: React.FC = () => {
 
         {/* =================== SUBTAB 3: ACTIVITY MONITOR =================== */}
         {subTab === 'activity' && canViewActivityTab && (
-          <div className="space-y-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-              <Activity className="h-4 w-4 text-indigo-500" />
+          <div className="space-y-3">
+            <h3 className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text)]">
+              <Activity className="h-4 w-4 text-[var(--text-secondary)]" />
               {t('admin.activityTitle')}
             </h3>
 
@@ -2200,24 +2206,24 @@ export const AdminPanel: React.FC = () => {
               totalCount={sessions.length}
               rightSlot={
                 <>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]">
                     <input
                       type="checkbox"
                       checked={showIdle}
                       onChange={(e) => setShowIdle(e.target.checked)}
-                      className="rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                     />
                     <span>{t('admin.showIdle')}</span>
                   </label>
 
                   <div className="flex items-center gap-1.5 text-xs">
-                    <span className="text-slate-500 dark:text-slate-400">
+                    <span className="text-[var(--text-muted)]">
                       {t('admin.autoRefresh')}:
                     </span>
                     <select
                       value={autoRefreshSec}
                       onChange={(e) => setAutoRefreshSec(Number(e.target.value))}
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('h-7')}
                     >
                       <option value={0}>{t('admin.refreshOff')}</option>
                       <option value={3}>3s</option>
@@ -2226,16 +2232,12 @@ export const AdminPanel: React.FC = () => {
                     </select>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => void loadActivity()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-                  >
+                  <Button variant="secondary" size="sm" onClick={() => void loadActivity()}>
                     <RefreshCw
                       className={`h-3.5 w-3.5 ${loadingActivity ? 'animate-spin' : ''}`}
                     />
                     {t('common.refresh')}
-                  </button>
+                  </Button>
                 </>
               }
             />
@@ -2245,36 +2247,37 @@ export const AdminPanel: React.FC = () => {
               selectedCount={selectedPids.size}
               onClearSelection={() => setSelectedPids(new Set())}
             >
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="xs"
                 disabled={!isPg}
                 title={!isPg ? t('admin.mssqlCancelUnsupported') : undefined}
                 onClick={() => openBulkSignalModal('cancel')}
-                className="inline-flex items-center gap-1.5 rounded-md bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-40"
               >
                 <Square className="h-3 w-3" />
                 {t('admin.bulkCancelQueries', { count: selectedPids.size })}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger-ghost"
+                size="xs"
                 onClick={() => openBulkSignalModal('terminate')}
-                className="inline-flex items-center gap-1.5 rounded-md bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                className="border border-[var(--border-strong)]"
               >
                 <XOctagon className="h-3 w-3" />
                 {t('admin.bulkTerminateSessions', { count: selectedPids.size })}
-              </button>
+              </Button>
             </BulkActionBar>
 
-            <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+            <div className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)]">
               {visibleActivity.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                <div className="p-8 text-center text-xs text-[var(--text-muted)]">
                   {t('admin.noSessions')}
                 </div>
               ) : (
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 text-[11px] text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                  <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-muted)]">
                     <tr>
-                      <th className="w-10 px-3 py-2">
+                      <th className="w-9 px-3 py-2">
                         <IndeterminateCheckbox
                           checked={activityHeaderCheck.checked}
                           indeterminate={activityHeaderCheck.indeterminate}
@@ -2316,7 +2319,9 @@ export const AdminPanel: React.FC = () => {
                         onSort={(k) => setActivitySort((prev) => toggleSort(prev, k, true))}
                         className="px-3 py-2"
                       />
-                      <th className="px-3 py-2 uppercase tracking-wide">{t('admin.colWait')}</th>
+                      <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                        {t('admin.colWait')}
+                      </th>
                       <SortableTableHeader
                         label={t('admin.colDuration')}
                         sortKey="durationMs"
@@ -2324,14 +2329,18 @@ export const AdminPanel: React.FC = () => {
                         onSort={(k) => setActivitySort((prev) => toggleSort(prev, k, true))}
                         className="px-3 py-2"
                       />
-                      <th className="px-3 py-2 uppercase tracking-wide">{t('admin.colApp')}</th>
-                      <th className="px-3 py-2 uppercase tracking-wide">{t('admin.colQuery')}</th>
-                      <th className="px-3 py-2 text-right uppercase tracking-wide">
+                      <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                        {t('admin.colApp')}
+                      </th>
+                      <th className="px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
+                        {t('admin.colQuery')}
+                      </th>
+                      <th className="px-3 py-2 text-right text-[11px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
                         {t('admin.colActions')}
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
                     {visibleActivity.map((s) => {
                       const canSignal = canSignalSession(s);
                       const checked = canSignal && selectedPids.has(s.pid);
@@ -2341,13 +2350,13 @@ export const AdminPanel: React.FC = () => {
                       return (
                         <tr
                           key={s.pid}
-                          className={`transition ${
+                          className={`transition-colors ${
                             checked
-                              ? 'bg-indigo-50/70 dark:bg-indigo-950/30'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              ? 'bg-[var(--accent-subtle)]'
+                              : 'hover:bg-[var(--bg-hover)]'
                           }`}
                         >
-                          <td className="px-3 py-2">
+                          <td className="px-3 py-1.5">
                             <input
                               type="checkbox"
                               checked={checked}
@@ -2361,55 +2370,50 @@ export const AdminPanel: React.FC = () => {
                                 if (!canSignal) return;
                                 handleActivityRowCheck(s.pid, e.shiftKey);
                               }}
-                              className="h-3.5 w-3.5 rounded border-slate-300 accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-40"
+                              className="h-3.5 w-3.5 rounded-[var(--radius-sm)] border-[var(--border-strong)] accent-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-40"
                             />
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2 font-mono font-semibold">
+                          <td className="whitespace-nowrap px-3 py-1.5 font-mono font-semibold tabular-nums text-[var(--text)]">
                             {s.pid}
                             {s.isCurrent && (
-                              <span className="ml-1.5 rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                              <Badge tone="accent" className="ml-1.5 text-[9px]">
                                 {t('admin.currentSessionBadge')}
-                              </span>
+                              </Badge>
                             )}
                           </td>
-                          <td className="px-3 py-2 font-mono">{s.username}</td>
-                          <td className="px-3 py-2 font-mono">{s.database}</td>
-                          <td className="px-3 py-2">
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                                isActive
-                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                              }`}
-                            >
+                          <td className="px-3 py-1.5 font-mono text-[var(--text)]">{s.username}</td>
+                          <td className="px-3 py-1.5 font-mono text-[var(--text-secondary)]">{s.database}</td>
+                          <td className="px-3 py-1.5">
+                            <Badge tone={isActive ? 'success' : 'neutral'} dot={isActive}>
                               {s.state}
-                            </span>
+                            </Badge>
                           </td>
-                          <td className="px-3 py-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <td className="px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)]">
                             {s.waitEvent ?? '—'}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px]">
+                          <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] tabular-nums text-[var(--text)]">
                             {s.durationMs !== undefined && s.durationMs !== null
                               ? `${s.durationMs} ms`
                               : '—'}
                           </td>
-                          <td className="max-w-[140px] truncate px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <td className="max-w-[140px] truncate px-3 py-1.5 text-[11px] text-[var(--text-muted)]">
                             {s.applicationName || s.clientAddr}
                           </td>
                           <td
                             title={s.query}
-                            className="max-w-xs truncate px-3 py-2 font-mono text-[11px] text-slate-700 dark:text-slate-200"
+                            className="max-w-xs truncate px-3 py-1.5 font-mono text-[11px] text-[var(--text)]"
                           >
                             {s.query || '—'}
                           </td>
-                          <td className="whitespace-nowrap px-3 py-2 text-right">
+                          <td className="whitespace-nowrap px-3 py-1.5 text-right">
                             <div
-                              className={`inline-flex items-center gap-1 transition ${
+                              className={`inline-flex items-center gap-0.5 transition-opacity ${
                                 selectedPids.size > 0 ? 'opacity-50 hover:opacity-100' : ''
                               }`}
                             >
-                              <button
-                                type="button"
+                              <Button
+                                variant="ghost"
+                                size="xs"
                                 disabled={s.isCurrent || busy || !isPg}
                                 title={
                                   !isPg
@@ -2417,21 +2421,20 @@ export const AdminPanel: React.FC = () => {
                                     : t('admin.cancelQueryBtn')
                                 }
                                 onClick={() => void handleSignalSession(s.pid, 'cancel')}
-                                className="inline-flex items-center gap-1 rounded border border-amber-300 px-2 py-1 text-[11px] font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-40 dark:border-amber-900/60 dark:text-amber-300 dark:hover:bg-amber-950/40"
                               >
                                 <Square className="h-3 w-3" />
                                 <span className="hidden xl:inline">{t('admin.cancelQueryBtn')}</span>
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
+                                variant="danger-ghost"
+                                size="xs"
                                 disabled={s.isCurrent || busy}
                                 title={t('admin.terminateBtn')}
                                 onClick={() => void handleSignalSession(s.pid, 'terminate')}
-                                className="inline-flex items-center gap-1 rounded border border-rose-300 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-900/60 dark:text-rose-300 dark:hover:bg-rose-950/40"
                               >
                                 <XOctagon className="h-3 w-3" />
                                 <span className="hidden xl:inline">{t('admin.terminateBtn')}</span>
-                              </button>
+                              </Button>
                             </div>
                           </td>
                         </tr>
@@ -2564,33 +2567,46 @@ export const AdminPanel: React.FC = () => {
 
       {/* =================== MODAL: CREATE ROLE / LOGIN =================== */}
       {showCreateRole && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">{t('admin.createRole')}</h3>
-              <button type="button" onClick={() => setShowCreateRole(false)}>
-                <X className="h-4 w-4 text-slate-400" />
-              </button>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--backdrop)' }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="wb-elevated flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-[var(--radius-lg)]"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
+              <h3 className="text-[13px] font-semibold text-[var(--text)]">
+                {t('admin.createRole')}
+              </h3>
+              <Button variant="ghost" size="icon-xs" onClick={() => setShowCreateRole(false)}>
+                <X className="h-4 w-4" />
+              </Button>
             </div>
 
-            <div className="mt-4 space-y-3 text-xs">
+            <div className="flex-1 overflow-y-auto bg-[var(--bg-elevated)] p-4 space-y-3 text-xs text-[var(--text)]">
               <div>
-                <label className="mb-1 block font-medium">{t('admin.roleName')} *</label>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  {t('admin.roleName')} *
+                </label>
                 <input
                   type="text"
                   value={newRoleName}
                   onChange={(e) => setNewRoleName(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
+                  className={inputClasses('w-full font-mono')}
                 />
               </div>
 
               <div>
-                <label className="mb-1 block font-medium">{t('admin.rolePassword')}</label>
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  {t('admin.rolePassword')}
+                </label>
                 <input
                   type="password"
                   value={newRolePassword}
                   onChange={(e) => setNewRolePassword(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
+                  className={inputClasses('w-full font-mono')}
                 />
               </div>
 
@@ -2600,7 +2616,7 @@ export const AdminPanel: React.FC = () => {
                     type="checkbox"
                     checked={newRoleCanLogin}
                     onChange={(e) => setNewRoleCanLogin(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.roleCanLogin')}</span>
                 </label>
@@ -2610,7 +2626,7 @@ export const AdminPanel: React.FC = () => {
                     type="checkbox"
                     checked={newRoleSuperuser}
                     onChange={(e) => setNewRoleSuperuser(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.roleSuperuser')}</span>
                 </label>
@@ -2621,7 +2637,7 @@ export const AdminPanel: React.FC = () => {
                       type="checkbox"
                       checked={newRoleCreateDb}
                       onChange={(e) => setNewRoleCreateDb(e.target.checked)}
-                      className="rounded accent-indigo-600"
+                      className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                     />
                     <span>{t('admin.roleCreateDbPg')}</span>
                   </label>
@@ -2632,18 +2648,18 @@ export const AdminPanel: React.FC = () => {
                         type="checkbox"
                         checked={newRoleCreateDb}
                         onChange={(e) => setNewRoleCreateDb(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                       />
                       <span>{t('admin.roleCreateDbMssql')}</span>
                     </label>
 
                     {studentRoleExists && (
-                      <label className="flex cursor-pointer items-center gap-2 text-emerald-700 dark:text-emerald-300">
+                      <label className="flex cursor-pointer items-center gap-2 text-[var(--run)]">
                         <input
                           type="checkbox"
                           checked={newRoleAddToStudentRole}
                           onChange={(e) => setNewRoleAddToStudentRole(e.target.checked)}
-                          className="rounded accent-emerald-600"
+                          className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                         />
                         <span>{t('admin.roleAddToStudentRole')}</span>
                       </label>
@@ -2655,26 +2671,26 @@ export const AdminPanel: React.FC = () => {
                           type="checkbox"
                           checked={newRoleDenyViewAnyDb}
                           onChange={(e) => setNewRoleDenyViewAnyDb(e.target.checked)}
-                          className="rounded accent-indigo-600"
+                          className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                         />
                         <span>{t('admin.roleDenyViewAnyDb')}</span>
                       </label>
-                      <p className="ml-6 text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="ml-6 text-[11px] text-[var(--text-muted)]">
                         {t('admin.studentSetupDenyViewHint')}
                       </p>
                     </div>
 
-                    <div className="rounded-lg border border-amber-300/80 bg-amber-50/80 p-2.5 dark:border-amber-800/70 dark:bg-amber-950/30">
-                      <label className="flex cursor-pointer items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+                    <div className="rounded-[var(--radius-md)] border border-[var(--warning)] bg-[var(--warning-subtle)] p-2.5">
+                      <label className="flex cursor-pointer items-center gap-2 font-medium text-[var(--text)]">
                         <input
                           type="checkbox"
                           checked={newRoleDbCreator}
                           onChange={(e) => setNewRoleDbCreator(e.target.checked)}
-                          className="rounded accent-amber-600"
+                          className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--warning)]"
                         />
                         <span>{t('admin.roleDbCreatorMssql')}</span>
                       </label>
-                      <p className="ml-6 mt-1 flex items-start gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                      <p className="ml-6 mt-1 flex items-start gap-1.5 text-[11px] text-[var(--warning)]">
                         <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                         <span>{t('admin.roleDbCreatorWarning')}</span>
                       </p>
@@ -2687,7 +2703,7 @@ export const AdminPanel: React.FC = () => {
                     type="checkbox"
                     checked={newRoleCreateRole}
                     onChange={(e) => setNewRoleCreateRole(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[var(--radius-sm)] accent-[var(--accent)]"
                   />
                   <span>{t('admin.roleCreateRole')}</span>
                 </label>
@@ -2695,47 +2711,47 @@ export const AdminPanel: React.FC = () => {
 
               {!isPg && (
                 <div>
-                  <label className="mb-1 block font-medium">{t('admin.roleTargetDb')}</label>
+                  <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                    {t('admin.roleTargetDb')}
+                  </label>
                   <input
                     type="text"
                     value={newRoleTargetDb}
                     onChange={(e) => setNewRoleTargetDb(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono dark:border-slate-700 dark:bg-slate-800"
+                    className={inputClasses('w-full font-mono')}
                   />
                 </div>
               )}
 
               <div>
-                <label className="mb-1 block font-medium">{t('admin.sqlPreview')}</label>
-                <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-300">
+                <label className="mb-1 block font-medium text-[var(--text-secondary)]">
+                  {t('admin.sqlPreview')}
+                </label>
+                <pre className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] text-[var(--text)]">
                   {createRoleSql || '-- ...'}
                 </pre>
               </div>
 
               {createRoleError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 p-2.5 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                <div className="rounded-[var(--radius-sm)] border border-[var(--danger)] bg-[var(--danger-subtle)] p-2.5 text-[var(--danger)]">
                   {createRoleError}
                 </div>
               )}
             </div>
 
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateRole(false)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-              >
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+              <Button variant="secondary" size="sm" onClick={() => setShowCreateRole(false)}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={!newRoleName.trim() || creatingRole}
                 onClick={() => void handleCreateRole()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {creatingRole && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('admin.createRole')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -2767,34 +2783,44 @@ export const AdminPanel: React.FC = () => {
 
       {/* =================== MODAL: DROP ROLE =================== */}
       {dropRoleTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-5 shadow-xl dark:border-rose-900/60 dark:bg-slate-900">
-            <h3 className="text-sm font-semibold text-rose-700 dark:text-rose-300">
-              {t('admin.dropRole')}
-            </h3>
-            <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-              {t('admin.dropRoleConfirm', { name: dropRoleTarget.name })}
-            </p>
-            <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-950 p-2.5 font-mono text-[11px] text-rose-300">
-              {dropRoleSql || '-- ...'}
-            </pre>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDropRoleTarget(null)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
-              >
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--backdrop)' }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="wb-elevated w-full max-w-md overflow-hidden rounded-[var(--radius-lg)]"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-3">
+              <h3 className="text-[13px] font-semibold text-[var(--danger)]">
+                {t('admin.dropRole')}
+              </h3>
+              <Button variant="ghost" size="icon-xs" onClick={() => setDropRoleTarget(null)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+            <div className="bg-[var(--bg-elevated)] p-4 space-y-3 text-xs">
+              <p className="text-[var(--text-secondary)]">
+                {t('admin.dropRoleConfirm', { name: dropRoleTarget.name })}
+              </p>
+              <pre className="overflow-x-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] text-[var(--danger)]">
+                {dropRoleSql || '-- ...'}
+              </pre>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+              <Button variant="secondary" size="sm" onClick={() => setDropRoleTarget(null)}>
                 {t('common.cancel')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="danger"
+                size="sm"
                 disabled={droppingRole}
                 onClick={() => void handleDropRole()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
               >
                 {droppingRole && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t('common.delete')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

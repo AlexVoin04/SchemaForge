@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Braces, Check, Copy, Maximize2, X } from 'lucide-react';
 import { translate, type Locale, type TranslationKey } from '../i18n';
 import type { CellValue } from '../types/api';
+import { Button } from './ui';
 
 export function cellToEditableString(cell: CellValue): string {
   switch (cell.type) {
@@ -82,7 +83,7 @@ export function renderCellDisplay(
 
   if (cell.type === 'null') {
     return (
-      <span className="inline-flex items-center rounded border border-slate-300/70 bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold italic text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
+      <span className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] italic text-[var(--text-muted)]">
         NULL
       </span>
     );
@@ -91,10 +92,8 @@ export function renderCellDisplay(
   if (cell.type === 'bool') {
     return (
       <span
-        className={`inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[11px] font-medium ${
-          cell.value
-            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-            : 'bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300'
+        className={`font-mono text-xs ${
+          cell.value ? 'text-[var(--run)]' : 'text-[var(--text-secondary)]'
         }`}
       >
         {cell.value ? 'true' : 'false'}
@@ -106,7 +105,7 @@ export function renderCellDisplay(
     return (
       <span
         title='""'
-        className="inline-flex items-center rounded border border-dashed border-amber-400/70 bg-amber-50/70 px-1.5 py-0.5 font-mono text-[10px] text-amber-700 dark:border-amber-700/70 dark:bg-amber-950/30 dark:text-amber-300"
+        className="inline-flex items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] text-[var(--text-muted)]"
       >
         &quot;&quot; ({t('grid.emptyStringBadge')})
       </span>
@@ -116,21 +115,21 @@ export function renderCellDisplay(
   const rawText = cell.type === 'json' ? JSON.stringify(cell.value) : String(cell.value);
   const truncated = rawText.length > 120 ? `${rawText.slice(0, 120)}…` : rawText;
   const showExpand = onExpand && (isLongOrJsonCell(cell, dataType) || rawText.length > 40);
+  const isNumeric =
+    cell.type === 'int' ||
+    cell.type === 'bigInt' ||
+    cell.type === 'float' ||
+    cell.type === 'decimal';
 
   return (
-    <div className="group/cell flex items-center justify-between gap-1.5 min-w-0">
+    <div className="group/cell flex min-w-0 items-center justify-between gap-1">
       <span
         className={`truncate font-mono text-xs ${
-          cell.type === 'json'
-            ? 'text-indigo-700 dark:text-indigo-300'
-            : cell.type === 'int' ||
-                cell.type === 'bigInt' ||
-                cell.type === 'float' ||
-                cell.type === 'decimal'
-              ? 'text-sky-700 dark:text-sky-300'
-              : cell.type === 'bytes'
-                ? 'text-purple-700 dark:text-purple-300'
-                : 'text-slate-800 dark:text-slate-200'
+          isNumeric
+            ? 'tabular-nums text-[var(--text)]'
+            : cell.type === 'json' || cell.type === 'bytes'
+              ? 'text-[var(--text-secondary)]'
+              : 'text-[var(--text)]'
         }`}
         title={rawText.length <= 500 ? rawText : `${rawText.slice(0, 500)}…`}
       >
@@ -144,7 +143,7 @@ export function renderCellDisplay(
             onExpand();
           }}
           title={t('grid.editLongValue')}
-          className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 transition hover:bg-slate-200 hover:text-slate-700 group-hover/cell:opacity-100 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition hover:bg-[var(--bg-hover)] hover:text-[var(--text)] group-hover/cell:opacity-100"
         >
           <Maximize2 className="h-3 w-3" />
         </button>
@@ -238,36 +237,31 @@ export const CellValueModal: React.FC<CellValueModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
+      <div className="wb-elevated flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--radius-lg)]">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           <div className="min-w-0">
-            <h3 className="truncate text-sm font-semibold">
+            <h3 className="truncate text-xs font-semibold text-[var(--text)]">
               {t('grid.cellModalTitle', { col: columnName, type: dataType })}
             </h3>
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
-            >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            <Button variant="secondary" size="xs" onClick={handleCopy}>
+              {copied ? <Check className="h-3 w-3 text-[var(--run)]" /> : <Copy className="h-3 w-3" />}
               {copied ? t('common.copied') : t('common.copy')}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            </Button>
+            <Button variant="ghost" size="icon-xs" onClick={onClose}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
           </div>
         </div>
 
-        <div className="flex flex-1 flex-col gap-3 overflow-auto p-4">
+        <div className="flex flex-1 flex-col gap-3 overflow-auto bg-[var(--bg-elevated)] p-4">
           {!readOnly && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               {nullable && (
                 <button
                   type="button"
@@ -275,10 +269,10 @@ export const CellValueModal: React.FC<CellValueModalProps> = ({
                     setIsNull(true);
                     setJsonError(null);
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  className={`h-7 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors ${
                     isNull
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                      : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                      ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                      : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                   }`}
                 >
                   {t('grid.setNull')}
@@ -291,28 +285,24 @@ export const CellValueModal: React.FC<CellValueModalProps> = ({
                   setText('');
                   setJsonError(null);
                 }}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                className={`h-7 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors ${
                   !isNull && text === ''
-                    ? 'border-amber-500 bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
-                    : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                    ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                    : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 {t('grid.setEmptyString')}
               </button>
-              <button
-                type="button"
-                onClick={handleFormatJson}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-              >
+              <Button variant="secondary" size="sm" onClick={handleFormatJson}>
                 <Braces className="h-3.5 w-3.5" />
                 {t('grid.formatJson')}
-              </button>
+              </Button>
             </div>
           )}
 
           {isNull ? (
-            <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 dark:border-slate-700 dark:bg-slate-950">
-              <span className="rounded-md bg-slate-200 px-3 py-1 font-mono text-sm italic text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            <div className="flex h-48 items-center justify-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]">
+              <span className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] px-3 py-1 font-mono text-xs italic text-[var(--text-muted)]">
                 NULL
               </span>
             </div>
@@ -326,33 +316,25 @@ export const CellValueModal: React.FC<CellValueModalProps> = ({
                 setJsonError(null);
               }}
               spellCheck={false}
-              className="h-64 w-full resize-y rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+              className="h-64 w-full resize-y rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text)] outline-none focus:border-[var(--accent)]"
             />
           )}
 
           {jsonError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-mono text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+            <div className="rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] px-3 py-2 font-mono text-xs text-[var(--danger)]">
               {jsonError}
             </div>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+          <Button variant="secondary" size="sm" onClick={onClose}>
             {t('common.close')}
-          </button>
+          </Button>
           {!readOnly && onSave && (
-            <button
-              type="button"
-              onClick={handleSave}
-              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
-            >
+            <Button variant="primary" size="sm" onClick={handleSave}>
               {t('common.save')}
-            </button>
+            </Button>
           )}
         </div>
       </div>

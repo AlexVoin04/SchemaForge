@@ -4,6 +4,7 @@ import { translate, type TranslationKey } from '../../i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { DbEngine, ForeignKeyAction, ForeignKeySpec, TableSpec } from '../../types/api';
 import { FK_ACTIONS, generateFkName } from '../../utils/tableSpec';
+import { Button, inputClasses, selectClasses } from '../ui';
 
 export interface PendingFkConnection {
   sourceTable: TableSpec;
@@ -71,58 +72,57 @@ export const ErdFkModal: React.FC<ErdFkModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ backgroundColor: 'var(--backdrop)' }}
+    >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="wb-elevated w-full max-w-md overflow-hidden rounded-[var(--radius-lg)]"
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-indigo-500" />
-            <h3 className="text-sm font-semibold">{t('erd.fkModalTitle')}</h3>
+            <Link2 className="h-4 w-4 text-[var(--text-secondary)]" />
+            <h3 className="text-xs font-semibold text-[var(--text)]">{t('erd.fkModalTitle')}</h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <Button variant="ghost" size="icon-xs" onClick={onClose}>
+            <X className="h-3.5 w-3.5" />
+          </Button>
         </div>
 
-        <div className="space-y-3 p-4 text-xs">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 font-mono text-[11px] dark:border-slate-800 dark:bg-slate-950">
-            <div className="text-slate-500">{t('erd.fkSourceLabel')}</div>
-            <div className="font-semibold text-slate-800 dark:text-slate-100">
+        <div className="space-y-3 bg-[var(--bg-elevated)] p-4 text-xs">
+          <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 font-mono text-[11px]">
+            <div className="text-[var(--text-muted)]">{t('erd.fkSourceLabel')}</div>
+            <div className="font-semibold text-[var(--text)]">
               {pending.sourceTable.schema}.{pending.sourceTable.name}.{sourceCol}
             </div>
-            <div className="mt-1.5 text-slate-500">{t('erd.fkTargetLabel')}</div>
-            <div className="font-semibold text-indigo-600 dark:text-indigo-400">
+            <div className="mt-1.5 text-[var(--text-muted)]">{t('erd.fkTargetLabel')}</div>
+            <div className="font-semibold text-[var(--accent)]">
               {pending.targetTable.schema}.{pending.targetTable.name}.{targetCol}
             </div>
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
               {t('designer.fkName')}
             </span>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+              className={inputClasses('w-full font-mono')}
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {t('designer.fkSourceCol')}
               </span>
               <select
                 value={sourceCol}
                 onChange={(e) => setSourceCol(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                className={selectClasses('w-full font-mono')}
               >
                 {pending.sourceTable.columns.map((c) => (
                   <option key={c.name} value={c.name}>
@@ -133,13 +133,13 @@ export const ErdFkModal: React.FC<ErdFkModalProps> = ({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 {t('designer.fkTargetCol')}
               </span>
               <select
                 value={targetCol}
                 onChange={(e) => setTargetCol(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                className={selectClasses('w-full font-mono')}
               >
                 {pending.targetTable.columns.map((c) => (
                   <option key={c.name} value={c.name}>
@@ -150,15 +150,15 @@ export const ErdFkModal: React.FC<ErdFkModalProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-2.5">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 ON DELETE
               </span>
               <select
                 value={onDelete}
                 onChange={(e) => setOnDelete(e.target.value as ForeignKeyAction)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                className={selectClasses('w-full')}
               >
                 {FK_ACTIONS.map((a) => (
                   <option key={a} value={a}>
@@ -169,13 +169,13 @@ export const ErdFkModal: React.FC<ErdFkModalProps> = ({
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 ON UPDATE
               </span>
               <select
                 value={onUpdate}
                 onChange={(e) => setOnUpdate(e.target.value as ForeignKeyAction)}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                className={selectClasses('w-full')}
               >
                 {FK_ACTIONS.map((a) => (
                   <option key={a} value={a}>
@@ -187,26 +187,19 @@ export const ErdFkModal: React.FC<ErdFkModalProps> = ({
           </div>
 
           {engine === 'mssql' && (onDelete === 'RESTRICT' || onUpdate === 'RESTRICT') && (
-            <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">
+            <p className="rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--warning)]">
               {t('designer.mssqlRestrictHint')}
             </p>
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-950">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
-          >
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+          <Button variant="secondary" size="sm" onClick={onClose}>
             {t('common.cancel')}
-          </button>
-          <button
-            type="submit"
-            className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
-          >
+          </Button>
+          <Button type="submit" variant="primary" size="sm">
             {t('erd.fkCreateBtn')}
-          </button>
+          </Button>
         </div>
       </form>
     </div>

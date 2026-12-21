@@ -34,6 +34,7 @@ import type {
   TableInfo,
   TextEncoding,
 } from '../types/api';
+import { Button, inputClasses, selectClasses } from './ui';
 
 type SubTab = 'export' | 'import' | 'script';
 
@@ -664,61 +665,53 @@ export const DataTransferWizard: React.FC = () => {
 
   if (!activeConn) {
     return (
-      <div className="flex h-full items-center justify-center p-8 text-sm text-slate-500 dark:text-slate-400">
+      <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] p-8 text-xs text-[var(--text-muted)]">
         {t('transfer.noConnection')}
       </div>
     );
   }
 
+  const sectionCls =
+    'rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-4';
+
   return (
-    <div className="flex h-full flex-col bg-slate-50 dark:bg-slate-950">
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSubTab('export')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'export'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Download className="h-3.5 w-3.5" />
-            {t('transfer.tabExport')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('import')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'import'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            {t('transfer.tabImport')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('script')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-              subTab === 'script'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            }`}
-          >
-            <FileCode2 className="h-3.5 w-3.5" />
-            {t('transfer.tabScript')}
-          </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3">
+        <div className="flex h-9 items-stretch gap-0.5">
+          {(
+            [
+              { id: 'export', icon: Download, label: t('transfer.tabExport') },
+              { id: 'import', icon: Upload, label: t('transfer.tabImport') },
+              { id: 'script', icon: FileCode2, label: t('transfer.tabScript') },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSubTab(item.id)}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${
+                  active
+                    ? 'border-[var(--accent)] text-[var(--text)]'
+                    : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-slate-500 dark:text-slate-400">{t('transfer.database')}:</span>
+        <div className="flex items-center gap-2 py-1 text-xs">
+          <span className="text-[11px] text-[var(--text-muted)]">{t('transfer.database')}:</span>
           <select
             value={database}
             onChange={(e) => setDatabase(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-mono text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+            className={selectClasses('font-mono')}
           >
             {availableDatabases.map((db) => (
               <option key={db} value={db}>
@@ -730,12 +723,12 @@ export const DataTransferWizard: React.FC = () => {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4">
         {/* ======================== TAB 1: STREAMING EXPORT ======================== */}
         {subTab === 'export' && (
-          <div className="mx-auto max-w-4xl space-y-5">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+          <div className="mx-auto max-w-4xl space-y-4">
+            <div className={sectionCls}>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                 {t('transfer.exportSource')}
               </h3>
 
@@ -755,13 +748,13 @@ export const DataTransferWizard: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => setExportSourceKind(item.id)}
-                      className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium transition ${
+                      className={`flex items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs font-medium transition-colors ${
                         active
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                          : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
                       }`}
                     >
-                      <Icon className="h-4 w-4 shrink-0" />
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
                       <span>{item.label}</span>
                     </button>
                   );
@@ -769,17 +762,17 @@ export const DataTransferWizard: React.FC = () => {
               </div>
 
               {/* Source target controls */}
-              <div className="mt-4">
+              <div className="mt-3.5">
                 {exportSourceKind === 'table' && (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.schema')}
                       </label>
                       <select
                         value={schema}
                         onChange={(e) => setSchema(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                        className={selectClasses('w-full h-8 font-mono')}
                       >
                         {schemas.map((s) => (
                           <option key={s.name} value={s.name}>
@@ -789,13 +782,13 @@ export const DataTransferWizard: React.FC = () => {
                       </select>
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.table')}
                       </label>
                       <select
                         value={table}
                         onChange={(e) => setTable(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                        className={selectClasses('w-full h-8 font-mono')}
                       >
                         {tables.map((tb) => (
                           <option key={tb.name} value={tb.name}>
@@ -809,13 +802,13 @@ export const DataTransferWizard: React.FC = () => {
 
                 {exportSourceKind === 'schema' && (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.schema')}
                     </label>
                     <select
                       value={schema}
                       onChange={(e) => setSchema(e.target.value)}
-                      className="w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full max-w-sm h-8 font-mono')}
                     >
                       {schemas.map((s) => (
                         <option key={s.name} value={s.name}>
@@ -829,33 +822,29 @@ export const DataTransferWizard: React.FC = () => {
                 {exportSourceKind === 'query' && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.querySqlLabel')}
                       </label>
-                      <button
-                        type="button"
-                        onClick={handleUseActiveSqlTab}
-                        className="rounded-md border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:border-slate-700 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-                      >
+                      <Button variant="secondary" size="xs" onClick={handleUseActiveSqlTab}>
                         {t('transfer.useActiveSqlTab')}
-                      </button>
+                      </Button>
                     </div>
                     <textarea
                       rows={4}
                       value={exportSql}
                       onChange={(e) => setExportSql(e.target.value)}
                       placeholder={t('transfer.querySqlPlaceholder')}
-                      className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                      className="w-full rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text)] outline-none focus:border-[var(--accent)]"
                     />
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.queryNameLabel')}
                       </label>
                       <input
                         type="text"
                         value={exportQueryName}
                         onChange={(e) => setExportQueryName(e.target.value)}
-                        className="w-full max-w-xs rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className={inputClasses('w-full max-w-xs h-8 font-mono')}
                       />
                     </div>
                   </div>
@@ -864,8 +853,8 @@ export const DataTransferWizard: React.FC = () => {
             </div>
 
             {/* Format & Options */}
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+            <div className={sectionCls}>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                 {t('transfer.exportFormat')}
               </h3>
 
@@ -885,13 +874,13 @@ export const DataTransferWizard: React.FC = () => {
                       key={fmt.id}
                       type="button"
                       onClick={() => setExportFormat(fmt.id)}
-                      className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition ${
+                      className={`flex items-center justify-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-xs font-medium transition-colors ${
                         active
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                          : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
                       }`}
                     >
-                      <Icon className="h-4 w-4" />
+                      <Icon className="h-3.5 w-3.5" />
                       <span>{fmt.label}</span>
                     </button>
                   );
@@ -899,10 +888,10 @@ export const DataTransferWizard: React.FC = () => {
               </div>
 
               {/* Format-specific options */}
-              <div className="mt-4 rounded-lg border border-slate-200/80 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/60">
+              <div className="mt-3.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-3.5">
                 {exportFormat === 'sql' && (
-                  <div className="space-y-2.5">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.sqlMode')}
                     </label>
                     <div className="space-y-1.5">
@@ -915,55 +904,54 @@ export const DataTransferWizard: React.FC = () => {
                       ).map((m) => (
                         <label
                           key={m.id}
-                          className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200"
+                          className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]"
                         >
                           <input
                             type="radio"
                             name="sqlMode"
                             checked={sqlMode === m.id}
                             onChange={() => setSqlMode(m.id)}
-                            className="accent-indigo-600"
                           />
                           <span>{m.label}</span>
                         </label>
                       ))}
                     </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    <p className="text-[11px] text-[var(--text-muted)]">
                       {t('transfer.sqlTopoHint')}
                     </p>
                   </div>
                 )}
 
                 {exportFormat === 'csv' && (
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-200">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.csvDelimiter')}
                       </label>
                       <select
                         value={csvDelimiter}
                         onChange={(e) => setCsvDelimiter(e.target.value)}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className={selectClasses()}
                       >
                         <option value=";">{t('transfer.csvDelimSemicolon')}</option>
                         <option value=",">{t('transfer.csvDelimComma')}</option>
                       </select>
                     </div>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                       <input
                         type="checkbox"
                         checked={csvIncludeHeaders}
                         onChange={(e) => setCsvIncludeHeaders(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[2px]"
                       />
                       <span>{t('transfer.csvIncludeHeaders')}</span>
                     </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                       <input
                         type="checkbox"
                         checked={csvUtf8Bom}
                         onChange={(e) => setCsvUtf8Bom(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[2px]"
                       />
                       <span>{t('transfer.csvUtf8Bom')}</span>
                     </label>
@@ -972,26 +960,24 @@ export const DataTransferWizard: React.FC = () => {
 
                 {exportFormat === 'json' && (
                   <div className="space-y-2">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                    <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.jsonMode')}
                     </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                       <input
                         type="radio"
                         name="jsonMode"
                         checked={jsonMode === 'array'}
                         onChange={() => setJsonMode('array')}
-                        className="accent-indigo-600"
                       />
                       <span>{t('transfer.jsonArray')}</span>
                     </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                       <input
                         type="radio"
                         name="jsonMode"
                         checked={jsonMode === 'ndjson'}
                         onChange={() => setJsonMode('ndjson')}
-                        className="accent-indigo-600"
                       />
                       <span>{t('transfer.jsonNdjson')}</span>
                     </label>
@@ -999,40 +985,33 @@ export const DataTransferWizard: React.FC = () => {
                 )}
 
                 {exportFormat === 'xlsx' && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    {t('transfer.xlsxHint')}
-                  </p>
+                  <p className="text-xs text-[var(--text-secondary)]">{t('transfer.xlsxHint')}</p>
                 )}
               </div>
 
               {exportError && (
-                <div className="mt-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="mt-3 flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-2.5 text-xs text-[var(--danger)]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{exportError}</span>
                 </div>
               )}
 
               {exportSuccess && (
-                <div className="mt-4 flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="mt-3 flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] p-2.5 text-xs text-[var(--run)]">
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{exportSuccess}</span>
                 </div>
               )}
 
-              <div className="mt-5 flex justify-end">
-                <button
-                  type="button"
-                  disabled={exporting}
-                  onClick={handleExport}
-                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
-                >
+              <div className="mt-4 flex justify-end">
+                <Button variant="primary" size="md" disabled={exporting} onClick={handleExport}>
                   {exporting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Download className="h-4 w-4" />
+                    <Download className="h-3.5 w-3.5" />
                   )}
                   <span>{exporting ? t('transfer.exporting') : t('transfer.startExport')}</span>
-                </button>
+                </Button>
               </div>
             </div>
           </div>
@@ -1040,9 +1019,9 @@ export const DataTransferWizard: React.FC = () => {
 
         {/* ======================== TAB 2: 4-STEP IMPORT WIZARD ======================== */}
         {subTab === 'import' && (
-          <div className="mx-auto max-w-5xl space-y-5">
+          <div className="mx-auto max-w-5xl space-y-4">
             {/* Stepper */}
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] px-3.5 py-2">
               {(
                 [
                   { step: 1, label: t('transfer.importStep1') },
@@ -1055,9 +1034,7 @@ export const DataTransferWizard: React.FC = () => {
                 const isPast = importStep > s.step;
                 return (
                   <React.Fragment key={s.step}>
-                    {idx > 0 && (
-                      <div className="h-px w-6 bg-slate-200 dark:bg-slate-700" />
-                    )}
+                    {idx > 0 && <div className="h-px w-5 bg-[var(--border-strong)]" />}
                     <button
                       type="button"
                       disabled={
@@ -1069,12 +1046,12 @@ export const DataTransferWizard: React.FC = () => {
                         if (s.step <= 3 && preview && !importing) setImportStep(s.step);
                         if (s.step === 1 && !importing) setImportStep(1);
                       }}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                      className={`rounded-[var(--radius-sm)] border px-2.5 py-1 text-xs font-medium transition-colors ${
                         isCurrent
-                          ? 'bg-indigo-600 text-white'
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
                           : isPast
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                            : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            ? 'border-[var(--run-border)] bg-[var(--run-subtle)] text-[var(--run)]'
+                            : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-muted)]'
                       }`}
                     >
                       {s.label}
@@ -1085,24 +1062,24 @@ export const DataTransferWizard: React.FC = () => {
             </div>
 
             {importError && (
-              <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-2.5 text-xs text-[var(--danger)]">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{importError}</span>
               </div>
             )}
 
             {/* Step 1: Upload File */}
             {importStep === 1 && (
-              <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 mb-5">
+              <div className={sectionCls}>
+                <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.encoding')}
                     </label>
                     <select
                       value={importEncoding}
                       onChange={(e) => setImportEncoding(e.target.value as TextEncoding)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full h-8')}
                     >
                       <option value="auto">{t('transfer.encodingAuto')}</option>
                       <option value="utf-8">{t('transfer.encodingUtf8')}</option>
@@ -1110,13 +1087,13 @@ export const DataTransferWizard: React.FC = () => {
                     </select>
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.csvDelimiter')}
                     </label>
                     <select
                       value={importDelimiter}
                       onChange={(e) => setImportDelimiter(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full h-8')}
                     >
                       <option value="auto">Auto (; / , / TAB)</option>
                       <option value=";">{t('transfer.csvDelimSemicolon')}</option>
@@ -1124,12 +1101,12 @@ export const DataTransferWizard: React.FC = () => {
                     </select>
                   </div>
                   <div className="flex items-end pb-1">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                       <input
                         type="checkbox"
                         checked={importHasHeader}
                         onChange={(e) => setImportHasHeader(e.target.checked)}
-                        className="rounded accent-indigo-600"
+                        className="h-3.5 w-3.5 rounded-[2px]"
                       />
                       <span>{t('transfer.hasHeader')}</span>
                     </label>
@@ -1143,19 +1120,19 @@ export const DataTransferWizard: React.FC = () => {
                     const file = e.dataTransfer.files?.[0];
                     if (file) void handleUploadForPreview(file);
                   }}
-                  className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/70 p-10 text-center dark:border-slate-700 dark:bg-slate-950/40"
+                  className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-8 text-center"
                 >
-                  <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300">
+                  <div className="mb-2.5 flex h-10 w-10 items-center justify-center rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--text-secondary)]">
                     {importParsing ? (
-                      <Loader2 className="h-6 w-6 animate-spin" />
+                      <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
                     ) : (
-                      <FileUp className="h-6 w-6" />
+                      <FileUp className="h-5 w-5" />
                     )}
                   </div>
-                  <h4 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                  <h4 className="text-xs font-semibold text-[var(--text)]">
                     {importParsing ? t('transfer.uploadingPreview') : t('transfer.dropFileTitle')}
                   </h4>
-                  <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+                  <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
                     {t('transfer.dropFileDesc')}
                   </p>
                   <input
@@ -1168,28 +1145,29 @@ export const DataTransferWizard: React.FC = () => {
                       if (file) void handleUploadForPreview(file);
                     }}
                   />
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="md"
                     disabled={importParsing}
                     onClick={() => importFileRef.current?.click()}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    className="mt-4"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     <span>{t('transfer.chooseFile')}</span>
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
 
             {/* Step 2: Preview first 20 rows + inferred types */}
             {importStep === 2 && preview && (
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className={`space-y-4 ${sectionCls}`}>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+                    <h3 className="text-xs font-semibold text-[var(--text)]">
                       {t('transfer.previewHeading', { total: preview.totalRows })}
                     </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                    <p className="text-[11px] text-[var(--text-muted)] tabular-nums">
                       {t('transfer.fileInfo', {
                         name: preview.fileName,
                         rows: preview.totalRows,
@@ -1207,7 +1185,7 @@ export const DataTransferWizard: React.FC = () => {
                           onChange={(e) =>
                             void handleRepreview({ encoding: e.target.value as TextEncoding })
                           }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          className={selectClasses()}
                         >
                           <option value="auto">{t('transfer.encodingAuto')}</option>
                           <option value="utf-8">{t('transfer.encodingUtf8')}</option>
@@ -1218,7 +1196,7 @@ export const DataTransferWizard: React.FC = () => {
                           onChange={(e) =>
                             void handleRepreview({ delimiter: e.target.value })
                           }
-                          className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                          className={selectClasses()}
                         >
                           <option value="auto">Auto</option>
                           <option value=";">;</option>
@@ -1230,7 +1208,7 @@ export const DataTransferWizard: React.FC = () => {
                       <select
                         value={importSheetName}
                         onChange={(e) => void handleRepreview({ sheetName: e.target.value })}
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className={selectClasses()}
                       >
                         {preview.sheetNames.map((sh) => (
                           <option key={sh} value={sh}>
@@ -1240,48 +1218,54 @@ export const DataTransferWizard: React.FC = () => {
                       </select>
                     )}
                     {preview.format !== 'json' && (
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs">
+                      <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text)]">
                         <input
                           type="checkbox"
                           checked={importHasHeader}
                           onChange={(e) =>
                             void handleRepreview({ hasHeader: e.target.checked })
                           }
-                          className="rounded accent-indigo-600"
+                          className="h-3.5 w-3.5 rounded-[2px]"
                         />
                         <span>{t('transfer.hasHeader')}</span>
                       </label>
                     )}
-                    {importParsing && <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />}
+                    {importParsing && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                    )}
                   </div>
                 </div>
 
                 {/* Inferred column types */}
                 <div>
-                  <h4 className="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <h4 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     {t('transfer.detectedTypes')}
                   </h4>
-                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)]">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                      <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10px] uppercase text-[var(--text-muted)]">
                         <tr>
-                          <th className="px-3 py-2">{t('transfer.colHeaderSource')}</th>
-                          <th className="px-3 py-2">{t('transfer.colHeaderType')}</th>
-                          <th className="px-3 py-2">{t('transfer.colHeaderNullable')}</th>
-                          <th className="px-3 py-2">{t('transfer.colHeaderSample')}</th>
+                          <th className="px-3 py-1.5">{t('transfer.colHeaderSource')}</th>
+                          <th className="px-3 py-1.5">{t('transfer.colHeaderType')}</th>
+                          <th className="px-3 py-1.5">{t('transfer.colHeaderNullable')}</th>
+                          <th className="px-3 py-1.5">{t('transfer.colHeaderSample')}</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
                         {preview.columns.map((c) => (
                           <tr key={c.index}>
-                            <td className="px-3 py-1.5 font-mono font-medium">{c.name}</td>
-                            <td className="px-3 py-1.5 font-mono text-indigo-600 dark:text-indigo-300">
+                            <td className="px-3 py-1 font-mono font-medium text-[var(--text)]">
+                              {c.name}
+                            </td>
+                            <td className="px-3 py-1 font-mono text-[var(--accent)]">
                               {activeConn.engine === 'postgres'
                                 ? c.inferredTypePg
                                 : c.inferredTypeMssql}
                             </td>
-                            <td className="px-3 py-1.5">{c.isNullable ? 'NULL' : 'NOT NULL'}</td>
-                            <td className="px-3 py-1.5 text-slate-500 dark:text-slate-400 truncate max-w-xs">
+                            <td className="px-3 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
+                              {c.isNullable ? 'NULL' : 'NOT NULL'}
+                            </td>
+                            <td className="max-w-xs truncate px-3 py-1 font-mono text-[11px] text-[var(--text-muted)]">
                               {c.sampleValues.join(' | ')}
                             </td>
                           </tr>
@@ -1292,27 +1276,27 @@ export const DataTransferWizard: React.FC = () => {
                 </div>
 
                 {/* First 20 rows preview table */}
-                <div className="max-h-72 overflow-auto rounded-lg border border-slate-200 dark:border-slate-800">
-                  <table className="w-full text-left text-xs font-mono">
-                    <thead className="sticky top-0 bg-slate-100 text-[11px] dark:bg-slate-950">
+                <div className="max-h-72 overflow-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)]">
+                  <table className="w-full text-left font-mono text-xs">
+                    <thead className="sticky top-0 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px]">
                       <tr>
-                        <th className="border-r border-slate-200 px-2 py-1.5 text-slate-400 dark:border-slate-800">
+                        <th className="border-r border-[var(--border-subtle)] px-2 py-1 text-[var(--text-muted)]">
                           #
                         </th>
                         {preview.columns.map((c) => (
                           <th
                             key={c.index}
-                            className="border-r border-slate-200 px-2.5 py-1.5 font-semibold whitespace-nowrap dark:border-slate-800"
+                            className="whitespace-nowrap border-r border-[var(--border-subtle)] px-2.5 py-1 font-semibold text-[var(--text)]"
                           >
                             {c.name}
                           </th>
                         ))}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
                       {preview.previewRows.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                          <td className="border-r border-slate-100 px-2 py-1 text-slate-400 dark:border-slate-800">
+                        <tr key={rIdx} className="hover:bg-[var(--bg-hover)]">
+                          <td className="border-r border-[var(--border-subtle)] px-2 py-1 tabular-nums text-[var(--text-muted)]">
                             {rIdx + 1}
                           </td>
                           {preview.columns.map((c) => {
@@ -1320,10 +1304,10 @@ export const DataTransferWizard: React.FC = () => {
                             return (
                               <td
                                 key={c.index}
-                                className="max-w-[220px] truncate border-r border-slate-100 px-2.5 py-1 dark:border-slate-800"
+                                className="max-w-[220px] truncate border-r border-[var(--border-subtle)] px-2.5 py-1 text-[var(--text)]"
                               >
                                 {val === null || val === undefined ? (
-                                  <span className="rounded bg-slate-200 px-1 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                                  <span className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] italic text-[var(--text-muted)]">
                                     NULL
                                   </span>
                                 ) : (
@@ -1338,42 +1322,34 @@ export const DataTransferWizard: React.FC = () => {
                   </table>
                 </div>
 
-                <div className="flex justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setImportStep(1)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
+                <div className="flex justify-between pt-1">
+                  <Button variant="secondary" size="sm" onClick={() => setImportStep(1)}>
                     <ArrowLeft className="h-3.5 w-3.5" />
                     {t('transfer.back')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImportStep(3)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                  >
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={() => setImportStep(3)}>
                     {t('transfer.next')}
                     <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
 
             {/* Step 3: Target Mode & Mapping / New Table Definition */}
             {importStep === 3 && preview && (
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className={`space-y-4 ${sectionCls}`}>
                 <div>
-                  <label className="mb-2 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                     {t('transfer.targetMode')}
                   </label>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => setImportMode('existing')}
-                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium ${
+                      className={`rounded-[var(--radius-sm)] border px-3 py-2 text-left text-xs font-medium transition-colors ${
                         importMode === 'existing'
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                          : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       {t('transfer.modeExisting')}
@@ -1381,10 +1357,10 @@ export const DataTransferWizard: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setImportMode('new')}
-                      className={`rounded-lg border px-3 py-2 text-left text-xs font-medium ${
+                      className={`rounded-[var(--radius-sm)] border px-3 py-2 text-left text-xs font-medium transition-colors ${
                         importMode === 'new'
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200'
-                          : 'border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800'
+                          ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                          : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                       }`}
                     >
                       {t('transfer.modeNew')}
@@ -1395,13 +1371,13 @@ export const DataTransferWizard: React.FC = () => {
                 {/* Schema & Table selector */}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                       {t('transfer.schema')}
                     </label>
                     <select
                       value={schema}
                       onChange={(e) => setSchema(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      className={selectClasses('w-full h-8 font-mono')}
                     >
                       {schemas.map((s) => (
                         <option key={s.name} value={s.name}>
@@ -1412,13 +1388,13 @@ export const DataTransferWizard: React.FC = () => {
                   </div>
                   {importMode === 'existing' ? (
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.table')}
                       </label>
                       <select
                         value={table}
                         onChange={(e) => setTable(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className={selectClasses('w-full h-8 font-mono')}
                       >
                         {tables.map((tb) => (
                           <option key={tb.name} value={tb.name}>
@@ -1429,14 +1405,14 @@ export const DataTransferWizard: React.FC = () => {
                     </div>
                   ) : (
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-300">
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                         {t('transfer.newTableName')}
                       </label>
                       <input
                         type="text"
                         value={newTableName}
                         onChange={(e) => setNewTableName(e.target.value)}
-                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                        className={inputClasses('w-full h-8 font-mono')}
                       />
                     </div>
                   )}
@@ -1444,26 +1420,26 @@ export const DataTransferWizard: React.FC = () => {
 
                 {/* Existing table column mapping */}
                 {importMode === 'existing' && (
-                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)]">
                     {loadingTargetDef ? (
-                      <div className="flex items-center gap-2 p-4 text-xs text-slate-500">
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                      <div className="flex items-center gap-2 p-4 text-xs text-[var(--text-muted)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                         <span>{t('common.loading')}</span>
                       </div>
                     ) : (
                       <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                        <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10px] uppercase text-[var(--text-muted)]">
                           <tr>
-                            <th className="px-3 py-2">{t('transfer.mappingSource')}</th>
-                            <th className="px-3 py-2">{t('transfer.mappingTarget')}</th>
+                            <th className="px-3 py-1.5">{t('transfer.mappingSource')}</th>
+                            <th className="px-3 py-1.5">{t('transfer.mappingTarget')}</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
                           {preview.columns.map((c) => (
                             <tr key={c.index}>
-                              <td className="px-3 py-2 font-mono">
-                                <span className="font-medium">{c.name}</span>
-                                <span className="ml-2 text-[10px] text-slate-400">
+                              <td className="px-3 py-1.5 font-mono">
+                                <span className="font-medium text-[var(--text)]">{c.name}</span>
+                                <span className="ml-2 text-[10px] text-[var(--text-muted)]">
                                   (
                                   {activeConn.engine === 'postgres'
                                     ? c.inferredTypePg
@@ -1471,7 +1447,7 @@ export const DataTransferWizard: React.FC = () => {
                                   )
                                 </span>
                               </td>
-                              <td className="px-3 py-2">
+                              <td className="px-3 py-1.5">
                                 <select
                                   value={columnMapping[c.index] ?? ''}
                                   onChange={(e) =>
@@ -1480,7 +1456,7 @@ export const DataTransferWizard: React.FC = () => {
                                       [c.index]: e.target.value,
                                     }))
                                   }
-                                  className="w-full max-w-xs rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                                  className={selectClasses('w-full max-w-xs font-mono')}
                                 >
                                   <option value="">{t('transfer.mappingSkip')}</option>
                                   {targetTableDef?.columns.map((tc) => (
@@ -1501,23 +1477,23 @@ export const DataTransferWizard: React.FC = () => {
 
                 {/* New table column editor */}
                 {importMode === 'new' && (
-                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800">
+                  <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)]">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 text-[11px] uppercase text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+                      <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10px] uppercase text-[var(--text-muted)]">
                         <tr>
-                          <th className="px-2.5 py-2">{t('transfer.newColInclude')}</th>
-                          <th className="px-2.5 py-2">{t('transfer.newColName')}</th>
-                          <th className="px-2.5 py-2">{t('transfer.newColType')}</th>
-                          <th className="px-2.5 py-2 text-center">{t('transfer.newColPk')}</th>
-                          <th className="px-2.5 py-2 text-center">
+                          <th className="px-2.5 py-1.5">{t('transfer.newColInclude')}</th>
+                          <th className="px-2.5 py-1.5">{t('transfer.newColName')}</th>
+                          <th className="px-2.5 py-1.5">{t('transfer.newColType')}</th>
+                          <th className="px-2.5 py-1.5 text-center">{t('transfer.newColPk')}</th>
+                          <th className="px-2.5 py-1.5 text-center">
                             {t('transfer.newColNullable')}
                           </th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
                         {newCols.map((nc, idx) => (
                           <tr key={nc.sourceIndex}>
-                            <td className="px-2.5 py-1.5">
+                            <td className="px-2.5 py-1">
                               <input
                                 type="checkbox"
                                 checked={nc.included}
@@ -1528,10 +1504,10 @@ export const DataTransferWizard: React.FC = () => {
                                     ),
                                   )
                                 }
-                                className="rounded accent-indigo-600"
+                                className="h-3.5 w-3.5 rounded-[2px]"
                               />
                             </td>
-                            <td className="px-2.5 py-1.5">
+                            <td className="px-2.5 py-1">
                               <input
                                 type="text"
                                 value={nc.name}
@@ -1543,10 +1519,10 @@ export const DataTransferWizard: React.FC = () => {
                                     ),
                                   )
                                 }
-                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800"
+                                className={inputClasses('w-full h-6.5 font-mono')}
                               />
                             </td>
-                            <td className="px-2.5 py-1.5">
+                            <td className="px-2.5 py-1">
                               <input
                                 type="text"
                                 value={nc.dataType}
@@ -1558,10 +1534,10 @@ export const DataTransferWizard: React.FC = () => {
                                     ),
                                   )
                                 }
-                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800"
+                                className={inputClasses('w-full h-6.5 font-mono')}
                               />
                             </td>
-                            <td className="px-2.5 py-1.5 text-center">
+                            <td className="px-2.5 py-1 text-center">
                               <input
                                 type="checkbox"
                                 checked={nc.isPrimaryKey}
@@ -1579,10 +1555,10 @@ export const DataTransferWizard: React.FC = () => {
                                     ),
                                   )
                                 }
-                                className="rounded accent-indigo-600"
+                                className="h-3.5 w-3.5 rounded-[2px]"
                               />
                             </td>
-                            <td className="px-2.5 py-1.5 text-center">
+                            <td className="px-2.5 py-1 text-center">
                               <input
                                 type="checkbox"
                                 checked={nc.isNullable}
@@ -1594,7 +1570,7 @@ export const DataTransferWizard: React.FC = () => {
                                     ),
                                   )
                                 }
-                                className="rounded accent-indigo-600"
+                                className="h-3.5 w-3.5 rounded-[2px]"
                               />
                             </td>
                           </tr>
@@ -1604,35 +1580,33 @@ export const DataTransferWizard: React.FC = () => {
                   </div>
                 )}
 
-                <div className="flex justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setImportStep(2)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
+                <div className="flex justify-between pt-1">
+                  <Button variant="secondary" size="sm" onClick={() => setImportStep(2)}>
                     <ArrowLeft className="h-3.5 w-3.5" />
                     {t('transfer.back')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="md"
                     onClick={() => void handleExecuteImport()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     <Play className="h-3.5 w-3.5" />
                     {t('transfer.startImport')}
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
 
             {/* Step 4: Execution Progress & Report */}
             {importStep === 4 && (
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+              <div className={`space-y-4 ${sectionCls}`}>
                 {importProgress && (
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs font-medium">
+                    <div className="flex items-center justify-between text-xs font-medium text-[var(--text)]">
                       <span className="flex items-center gap-2">
-                        {importing && <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />}
+                        {importing && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
+                        )}
                         {importing
                           ? t('transfer.importing')
                           : t('transfer.importProgress', {
@@ -1641,12 +1615,12 @@ export const DataTransferWizard: React.FC = () => {
                               percent: importProgress.percent,
                             })}
                       </span>
-                      <span className="font-mono">{importProgress.percent}%</span>
+                      <span className="font-mono tabular-nums">{importProgress.percent}%</span>
                     </div>
-                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-canvas)] border border-[var(--border)]">
                       <div
                         className={`h-full transition-all ${
-                          importRowError ? 'bg-rose-500' : 'bg-indigo-600'
+                          importRowError ? 'bg-[var(--danger)]' : 'bg-[var(--accent)]'
                         }`}
                         style={{ width: `${importProgress.percent}%` }}
                       />
@@ -1655,7 +1629,7 @@ export const DataTransferWizard: React.FC = () => {
                 )}
 
                 {importDone && (
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+                  <div className="rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] p-3 text-xs text-[var(--run)]">
                     <div className="flex items-center gap-2 font-semibold">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>
@@ -1672,7 +1646,7 @@ export const DataTransferWizard: React.FC = () => {
                 )}
 
                 {importRowError && (
-                  <div className="rounded-lg border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                  <div className="rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-3 text-xs text-[var(--danger)]">
                     <div className="flex items-center gap-2 font-semibold">
                       <AlertCircle className="h-4 w-4 shrink-0" />
                       <span>{t('transfer.importFailedTitle')}</span>
@@ -1697,27 +1671,19 @@ export const DataTransferWizard: React.FC = () => {
                 )}
 
                 {!importing && (
-                  <div className="flex justify-between pt-2">
+                  <div className="flex justify-between pt-1">
                     {importRowError ? (
-                      <button
-                        type="button"
-                        onClick={() => setImportStep(3)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                      >
+                      <Button variant="secondary" size="sm" onClick={() => setImportStep(3)}>
                         <ArrowLeft className="h-3.5 w-3.5" />
                         {t('transfer.back')}
-                      </button>
+                      </Button>
                     ) : (
                       <div />
                     )}
-                    <button
-                      type="button"
-                      onClick={resetImportWizard}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-                    >
+                    <Button variant="primary" size="md" onClick={resetImportWizard}>
                       <RotateCcw className="h-3.5 w-3.5" />
                       {t('transfer.importReset')}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
@@ -1727,16 +1693,14 @@ export const DataTransferWizard: React.FC = () => {
 
         {/* ======================== TAB 3: .SQL SCRIPT RUNNER ======================== */}
         {subTab === 'script' && (
-          <div className="mx-auto max-w-4xl space-y-5">
-            <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+          <div className="mx-auto max-w-4xl space-y-4">
+            <div className={sectionCls}>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                 {t('transfer.scriptTitle')}
               </h3>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                {t('transfer.scriptDesc')}
-              </p>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">{t('transfer.scriptDesc')}</p>
 
-              <div className="mt-4 flex flex-wrap items-center gap-3">
+              <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
                 <input
                   ref={scriptFileRef}
                   type="file"
@@ -1750,54 +1714,54 @@ export const DataTransferWizard: React.FC = () => {
                     setScriptError(null);
                   }}
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="md"
                   disabled={scriptRunning}
                   onClick={() => scriptFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                 >
-                  <FileCode2 className="h-4 w-4 text-indigo-500" />
+                  <FileCode2 className="h-3.5 w-3.5" />
                   <span>{scriptFile ? scriptFile.name : t('transfer.chooseSqlFile')}</span>
-                </button>
+                </Button>
 
                 <select
                   value={scriptEncoding}
                   disabled={scriptRunning}
                   onChange={(e) => setScriptEncoding(e.target.value as TextEncoding)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  className={selectClasses('h-8')}
                 >
                   <option value="auto">{t('transfer.encodingAuto')}</option>
                   <option value="utf-8">{t('transfer.encodingUtf8')}</option>
                   <option value="windows-1251">{t('transfer.encodingWin1251')}</option>
                 </select>
 
-                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--text)]">
                   <input
                     type="checkbox"
                     checked={scriptStopOnError}
                     disabled={scriptRunning}
                     onChange={(e) => setScriptStopOnError(e.target.checked)}
-                    className="rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded-[2px]"
                   />
                   <span>{t('transfer.stopOnError')}</span>
                 </label>
 
                 <div className="ml-auto flex items-center gap-2">
                   {scriptFile && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="md"
                       disabled={scriptRunning}
                       onClick={() => void handleOpenScriptInEditor()}
-                      className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       {t('transfer.openInSql')}
-                    </button>
+                    </Button>
                   )}
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="md"
                     disabled={!scriptFile || scriptRunning}
                     onClick={() => void handleRunSqlScript()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                   >
                     {scriptRunning ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1807,31 +1771,31 @@ export const DataTransferWizard: React.FC = () => {
                     <span>
                       {scriptRunning ? t('transfer.runningScript') : t('transfer.runScript')}
                     </span>
-                  </button>
+                  </Button>
                 </div>
               </div>
 
               {scriptError && (
-                <div className="mt-4 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="mt-3 flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] p-2.5 text-xs text-[var(--danger)]">
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <span>{scriptError}</span>
                 </div>
               )}
 
               {scriptSummary && (
                 <div
-                  className={`mt-4 flex items-center gap-2 rounded-lg border p-3 text-xs font-medium ${
+                  className={`mt-3 flex items-center gap-2 rounded-[var(--radius-sm)] border p-2.5 text-xs font-medium ${
                     scriptSummary.failedBatches === 0
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200'
-                      : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200'
+                      ? 'border-[var(--run-border)] bg-[var(--run-subtle)] text-[var(--run)]'
+                      : 'border-[var(--warning-border)] bg-[var(--warning-subtle)] text-[var(--warning)]'
                   }`}
                 >
                   {scriptSummary.failedBatches === 0 ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                   ) : (
-                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span>
+                  <span className="tabular-nums">
                     {t('transfer.scriptSummary', {
                       ok: scriptSummary.succeededBatches,
                       total: scriptSummary.totalBatches,
@@ -1844,36 +1808,36 @@ export const DataTransferWizard: React.FC = () => {
               )}
 
               {scriptMeta && (
-                <div className="mt-4 space-y-2">
-                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <div className="mt-3.5 space-y-2">
+                  <div className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
                     {scriptMeta.fileName} • {scriptMeta.detectedEncoding} • {scriptLogs.length}/
                     {scriptMeta.totalBatches}
                   </div>
-                  <div className="max-h-96 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="max-h-96 space-y-1.5 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5">
                     {scriptLogs.map((entry) => (
                       <div
                         key={entry.batchIndex}
-                        className={`rounded-lg border px-3 py-2 text-xs ${
+                        className={`rounded-[var(--radius-sm)] border px-2.5 py-1.5 text-xs ${
                           entry.status === 'ok'
-                            ? 'border-emerald-200/80 bg-white dark:border-emerald-900/40 dark:bg-slate-900'
+                            ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
                             : entry.status === 'error'
-                              ? 'border-rose-300 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/30'
-                              : 'border-indigo-200 bg-indigo-50/40 dark:border-indigo-900/50 dark:bg-slate-900'
+                              ? 'border-[var(--danger-border)] bg-[var(--danger-subtle)]'
+                              : 'border-[var(--accent-border)] bg-[var(--accent-subtle)]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-700 dark:text-slate-200">
+                          <span className="font-medium text-[var(--text)] tabular-nums">
                             {t('transfer.batchLabel', {
                               n: entry.batchIndex,
                               line: entry.startLine,
                             })}
                           </span>
-                          <span className="font-mono text-[11px]">
+                          <span className="font-mono text-[11px] tabular-nums">
                             {entry.status === 'running' && (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500" />
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                             )}
                             {entry.status === 'ok' && (
-                              <span className="text-emerald-600 dark:text-emerald-400">
+                              <span className="text-[var(--run)]">
                                 {t('transfer.batchOk', {
                                   affected: entry.rowsAffected ?? 0,
                                   ms: entry.executionTimeMs ?? 0,
@@ -1881,19 +1845,19 @@ export const DataTransferWizard: React.FC = () => {
                               </span>
                             )}
                             {entry.status === 'error' && (
-                              <span className="text-rose-600 dark:text-rose-400">
+                              <span className="text-[var(--danger)]">
                                 {entry.errorCode ?? 'ERROR'}
                               </span>
                             )}
                           </span>
                         </div>
                         {entry.preview && (
-                          <div className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          <div className="mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
                             {entry.preview}
                           </div>
                         )}
                         {entry.status === 'error' && entry.errorMessage && (
-                          <div className="mt-1 font-mono text-[11px] text-rose-700 dark:text-rose-300">
+                          <div className="mt-1 font-mono text-[11px] text-[var(--danger)]">
                             {t('transfer.batchFail', {
                               line: entry.errorLine ?? entry.startLine,
                               msg: entry.errorMessage,

@@ -35,6 +35,7 @@ import {
   type ParsedStatementPlan,
   type PlanNode,
 } from '../utils/executionPlanParser';
+import { Badge, Button } from './ui';
 
 interface ExplainPlanViewerProps {
   plan: ExplainResult | null;
@@ -70,45 +71,46 @@ function formatMs(val?: number): string {
 }
 
 function costBarColor(pct: number): string {
-  if (pct >= 65) return 'bg-rose-500';
-  if (pct >= 35) return 'bg-amber-500';
-  if (pct >= 15) return 'bg-indigo-500';
-  return 'bg-emerald-500';
+  if (pct >= 65) return 'bg-[var(--danger)]';
+  if (pct >= 35) return 'bg-[var(--warning)]';
+  if (pct >= 15) return 'bg-[var(--accent)]';
+  return 'bg-[var(--run)]';
 }
 
 function pickOperatorIcon(physicalOp: string): React.ReactNode {
   const lower = physicalOp.toLowerCase();
-  if (lower.includes('seek')) return <KeyRound className="h-3.5 w-3.5 text-emerald-500" />;
+  const baseCls = 'h-3.5 w-3.5 text-[var(--text-secondary)]';
+  if (lower.includes('seek')) return <KeyRound className="h-3.5 w-3.5 text-[var(--run)]" />;
   if (lower.includes('table scan') || lower.includes('seq scan')) {
-    return <Table2 className="h-3.5 w-3.5 text-amber-500" />;
+    return <Table2 className="h-3.5 w-3.5 text-[var(--warning)]" />;
   }
-  if (lower.includes('scan')) return <Search className="h-3.5 w-3.5 text-sky-500" />;
+  if (lower.includes('scan')) return <Search className={baseCls} />;
   if (lower.includes('join') || lower.includes('nested loops') || lower.includes('hash match') || lower.includes('merge')) {
-    return <GitMerge className="h-3.5 w-3.5 text-violet-500" />;
+    return <GitMerge className={baseCls} />;
   }
   if (lower.includes('sort') || lower.includes('top')) {
-    return <ArrowUpDown className="h-3.5 w-3.5 text-amber-500" />;
+    return <ArrowUpDown className="h-3.5 w-3.5 text-[var(--warning)]" />;
   }
   if (lower.includes('aggregate') || lower.includes('group')) {
-    return <Sigma className="h-3.5 w-3.5 text-indigo-500" />;
+    return <Sigma className={baseCls} />;
   }
-  if (lower.includes('filter')) return <Filter className="h-3.5 w-3.5 text-sky-500" />;
+  if (lower.includes('filter')) return <Filter className={baseCls} />;
   if (lower.includes('compute') || lower.includes('result') || lower.includes('project')) {
-    return <Cpu className="h-3.5 w-3.5 text-slate-500" />;
+    return <Cpu className={baseCls} />;
   }
   if (lower.includes('insert') || lower.includes('update') || lower.includes('delete') || lower.includes('modify')) {
-    return <Database className="h-3.5 w-3.5 text-rose-500" />;
+    return <Database className="h-3.5 w-3.5 text-[var(--danger)]" />;
   }
-  return <Layers className="h-3.5 w-3.5 text-indigo-500" />;
+  return <Layers className={baseCls} />;
 }
 
 // --- Tree layout for interactive visual diagram (SSMS right-to-left data flow) ---
 
-const CARD_W = 224;
-const CARD_H = 108;
-const H_GAP = 72;
-const V_GAP = 24;
-const PAD = 24;
+const CARD_W = 220;
+const CARD_H = 104;
+const H_GAP = 68;
+const V_GAP = 22;
+const PAD = 20;
 
 interface PositionedNode {
   node: PlanNode;
@@ -167,7 +169,7 @@ function layoutStatementTree(roots: PlanNode[]): {
       const rows = child.actualRows ?? child.estimateRows;
       const isActual = child.actualRows !== undefined;
       const logScale = rows !== undefined && rows > 0 ? Math.log10(rows + 1) : 0;
-      const strokeWidth = Math.min(7, Math.max(1.5, 1.5 + logScale * 1.1));
+      const strokeWidth = Math.min(6, Math.max(1.5, 1.5 + logScale * 1.0));
 
       // Data flows from child (right) into parent (left)
       edges.push({
@@ -221,15 +223,13 @@ function highlightJsonLines(raw: string): React.ReactNode {
       parts.push(formatted.slice(lastIndex, match.index));
     }
     const token = match[0];
-    let cls = 'text-sky-700 dark:text-sky-300';
+    let cls = 'text-[var(--text)]';
     if (token.startsWith('"')) {
-      cls = match[2]
-        ? 'font-semibold text-indigo-700 dark:text-indigo-300'
-        : 'text-emerald-700 dark:text-emerald-300';
+      cls = match[2] ? 'font-semibold text-[var(--accent)]' : 'text-[var(--run)]';
     } else if (/^(true|false|null)$/.test(token)) {
-      cls = 'text-violet-700 dark:text-violet-300';
+      cls = 'text-[var(--warning)]';
     } else {
-      cls = 'text-amber-700 dark:text-amber-300';
+      cls = 'text-[var(--text-secondary)]';
     }
     parts.push(
       <span key={idx++} className={cls}>
@@ -286,22 +286,22 @@ function highlightXml(raw: string): React.ReactNode {
     }
     if (match[1]) {
       parts.push(
-        <span key={idx++} className="font-semibold text-indigo-700 dark:text-indigo-300">
+        <span key={idx++} className="font-semibold text-[var(--accent)]">
           {match[1]}
         </span>,
       );
     } else if (match[2]) {
       parts.push(
-        <span key={idx++} className="text-indigo-600 dark:text-indigo-400">
+        <span key={idx++} className="text-[var(--accent)]">
           {match[2]}
         </span>,
       );
     } else if (match[3]) {
       parts.push(
         <React.Fragment key={idx++}>
-          <span className="text-sky-700 dark:text-sky-300">{match[3]}</span>
-          <span className="text-slate-400">{match[4]}</span>
-          <span className="text-emerald-700 dark:text-emerald-300">{match[5]}</span>
+          <span className="text-[var(--text-secondary)]">{match[3]}</span>
+          <span className="text-[var(--text-muted)]">{match[4]}</span>
+          <span className="text-[var(--run)]">{match[5]}</span>
         </React.Fragment>,
       );
     }
@@ -323,19 +323,19 @@ const DdlStatementCard: React.FC<{
     translate(locale, key, params);
 
   return (
-    <div className="mx-auto my-3 max-w-2xl rounded-2xl border border-indigo-200 bg-indigo-50/40 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/25">
+    <div className="mx-auto my-3 max-w-2xl rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-3.5">
       <div className="flex flex-wrap items-center gap-2">
-        <FileCode2 className="h-4 w-4 text-indigo-500" />
-        <span className="rounded-md bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+        <FileCode2 className="h-4 w-4 text-[var(--text-secondary)]" />
+        <Badge tone="accent" className="font-mono font-semibold">
           {stmt.statementType}
-        </span>
-        <span className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300">
-          <Info className="h-3.5 w-3.5 text-indigo-500" />
+        </Badge>
+        <span className="inline-flex items-center gap-1 text-xs text-[var(--text-secondary)]">
+          <Info className="h-3.5 w-3.5 text-[var(--text-muted)]" />
           {t('sql.planDdlExplanation')}
         </span>
       </div>
       {stmt.statementText && (
-        <pre className="mt-3 overflow-x-auto rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+        <pre className="mt-2.5 overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2.5 font-mono text-xs text-[var(--text)]">
           {stmt.statementText}
         </pre>
       )}
@@ -353,33 +353,29 @@ const OperatorDetailsPanel: React.FC<{
   const t = (key: TranslationKey) => translate(locale, key);
 
   return (
-    <div className="flex w-72 shrink-0 flex-col border-l border-slate-200 bg-slate-50/80 text-xs dark:border-slate-800 dark:bg-slate-950/80">
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex w-72 shrink-0 flex-col border-l border-[var(--border)] bg-[var(--bg-surface)] text-xs">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
           {pickOperatorIcon(node.physicalOp)}
-          <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+          <span className="truncate font-semibold text-[var(--text)]">
             {node.physicalOp}
           </span>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded p-0.5 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800"
-        >
+        <Button variant="ghost" size="icon-xs" onClick={onClose}>
           <X className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+      <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
         {node.warnings.length > 0 && (
           <div className="space-y-1">
             {node.warnings.map((w, i) => (
               <div
                 key={i}
-                className={`flex items-start gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] ${
+                className={`flex items-start gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1.5 text-[11px] ${
                   w.severity === 'warning'
-                    ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200'
-                    : 'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200'
+                    ? 'border-[var(--warning-border)] bg-[var(--warning-subtle)] text-[var(--warning)]'
+                    : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
                 }`}
               >
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -389,91 +385,91 @@ const OperatorDetailsPanel: React.FC<{
           </div>
         )}
 
-        <dl className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px]">
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-1.5 text-[11px] tabular-nums">
           {node.nodeId !== undefined && (
             <>
-              <dt className="text-slate-400">Node ID</dt>
-              <dd className="font-mono text-right">{node.nodeId}</dd>
+              <dt className="text-[var(--text-muted)]">Node ID</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{node.nodeId}</dd>
             </>
           )}
           {node.logicalOp && node.logicalOp !== node.physicalOp && (
             <>
-              <dt className="text-slate-400">{t('sql.planDetailLogicalOp')}</dt>
-              <dd className="font-mono text-right">{node.logicalOp}</dd>
+              <dt className="text-[var(--text-muted)]">{t('sql.planDetailLogicalOp')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{node.logicalOp}</dd>
             </>
           )}
           {node.objectName && (
             <>
-              <dt className="text-slate-400">{t('sql.planColObject')}</dt>
-              <dd className="truncate font-mono text-right" title={node.objectName}>
+              <dt className="text-[var(--text-muted)]">{t('sql.planColObject')}</dt>
+              <dd className="truncate text-right font-mono text-[var(--text)]" title={node.objectName}>
                 {node.objectName}
               </dd>
             </>
           )}
           {node.indexName && (
             <>
-              <dt className="text-slate-400">Index</dt>
-              <dd className="truncate font-mono text-right text-emerald-700 dark:text-emerald-300" title={node.indexName}>
+              <dt className="text-[var(--text-muted)]">Index</dt>
+              <dd className="truncate text-right font-mono text-[var(--run)]" title={node.indexName}>
                 {node.indexName}
               </dd>
             </>
           )}
           {node.costPercent !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planColCostPct')}</dt>
-              <dd className="font-mono font-semibold text-right">
+              <dt className="text-[var(--text-muted)]">{t('sql.planColCostPct')}</dt>
+              <dd className="text-right font-mono font-semibold text-[var(--text)]">
                 {node.costPercent.toFixed(1)}%
               </dd>
             </>
           )}
           {node.selfCost !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planDetailSelfCost')}</dt>
-              <dd className="font-mono text-right">{formatCost(node.selfCost)}</dd>
+              <dt className="text-[var(--text-muted)]">{t('sql.planDetailSelfCost')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{formatCost(node.selfCost)}</dd>
             </>
           )}
           {node.subtreeCost !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planDetailSubtreeCost')}</dt>
-              <dd className="font-mono text-right">{formatCost(node.subtreeCost)}</dd>
+              <dt className="text-[var(--text-muted)]">{t('sql.planDetailSubtreeCost')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{formatCost(node.subtreeCost)}</dd>
             </>
           )}
           {node.estimateCPU !== undefined && (
             <>
-              <dt className="text-slate-400">Est. CPU</dt>
-              <dd className="font-mono text-right">{formatCost(node.estimateCPU)}</dd>
+              <dt className="text-[var(--text-muted)]">Est. CPU</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{formatCost(node.estimateCPU)}</dd>
             </>
           )}
           {node.estimateIO !== undefined && (
             <>
-              <dt className="text-slate-400">Est. I/O</dt>
-              <dd className="font-mono text-right">{formatCost(node.estimateIO)}</dd>
+              <dt className="text-[var(--text-muted)]">Est. I/O</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{formatCost(node.estimateIO)}</dd>
             </>
           )}
           {node.estimateRows !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planColEstRows')}</dt>
-              <dd className="font-mono text-right">{formatRows(node.estimateRows)}</dd>
+              <dt className="text-[var(--text-muted)]">{t('sql.planColEstRows')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{formatRows(node.estimateRows)}</dd>
             </>
           )}
           {node.actualRows !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planColActualRows')}</dt>
-              <dd className="font-mono font-semibold text-right text-emerald-700 dark:text-emerald-300">
+              <dt className="text-[var(--text-muted)]">{t('sql.planColActualRows')}</dt>
+              <dd className="text-right font-mono font-semibold text-[var(--run)]">
                 {formatRows(node.actualRows)}
               </dd>
             </>
           )}
           {node.actualExecutions !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planDetailExecutions')}</dt>
-              <dd className="font-mono text-right">{node.actualExecutions}</dd>
+              <dt className="text-[var(--text-muted)]">{t('sql.planDetailExecutions')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">{node.actualExecutions}</dd>
             </>
           )}
           {node.actualElapsedMs !== undefined && (
             <>
-              <dt className="text-slate-400">{t('sql.planColTime')}</dt>
-              <dd className="font-mono text-right text-amber-700 dark:text-amber-300">
+              <dt className="text-[var(--text-muted)]">{t('sql.planColTime')}</dt>
+              <dd className="text-right font-mono text-[var(--text)]">
                 {formatMs(node.actualElapsedMs)}
               </dd>
             </>
@@ -482,10 +478,10 @@ const OperatorDetailsPanel: React.FC<{
 
         {node.predicate && (
           <div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('sql.planDetailPredicate')}
             </div>
-            <div className="break-words rounded-lg border border-slate-200 bg-white p-2 font-mono text-[10px] text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+            <div className="break-words rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] text-[var(--text)]">
               {node.predicate}
             </div>
           </div>
@@ -493,14 +489,14 @@ const OperatorDetailsPanel: React.FC<{
 
         {node.outputList && node.outputList.length > 0 && (
           <div>
-            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('sql.planDetailOutput')}
             </div>
             <div className="flex flex-wrap gap-1">
               {node.outputList.map((col, idx) => (
                 <span
                   key={idx}
-                  className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
                 >
                   {col}
                 </span>
@@ -510,9 +506,7 @@ const OperatorDetailsPanel: React.FC<{
         )}
 
         {node.extra && (
-          <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-            {node.extra}
-          </div>
+          <div className="font-mono text-[10px] text-[var(--text-muted)]">{node.extra}</div>
         )}
       </div>
     </div>
@@ -537,13 +531,11 @@ const PlanTreeRow: React.FC<{
     <>
       <tr
         onClick={() => onSelect(node)}
-        className={`cursor-pointer border-b border-slate-100 text-xs transition dark:border-slate-800/70 ${
-          isSelected
-            ? 'bg-indigo-50/90 dark:bg-indigo-950/50'
-            : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+        className={`cursor-pointer border-b border-[var(--border-subtle)] text-xs transition-colors ${
+          isSelected ? 'bg-[var(--bg-selected)]' : 'hover:bg-[var(--bg-hover)]'
         }`}
       >
-        <td className="py-1.5 pr-2" style={{ paddingLeft: `${depth * 18 + 10}px` }}>
+        <td className="py-1 pr-2" style={{ paddingLeft: `${depth * 18 + 10}px` }}>
           <div className="flex items-center gap-1.5">
             {hasChildren ? (
               <button
@@ -552,7 +544,7 @@ const PlanTreeRow: React.FC<{
                   e.stopPropagation();
                   setExpanded((v) => !v);
                 }}
-                className="rounded p-0.5 hover:bg-slate-200 dark:hover:bg-slate-700"
+                className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)]"
               >
                 {expanded ? (
                   <ChevronDown className="h-3 w-3" />
@@ -564,53 +556,52 @@ const PlanTreeRow: React.FC<{
               <span className="inline-block w-4" />
             )}
             {pickOperatorIcon(node.physicalOp)}
-            <span className="font-semibold text-slate-800 dark:text-slate-100">
-              {node.physicalOp}
-            </span>
+            <span className="font-medium text-[var(--text)]">{node.physicalOp}</span>
             {node.warnings.length > 0 && (
-              <span
+              <Badge
+                tone={hasWarn ? 'warning' : 'neutral'}
                 title={node.warnings.map((w) => w.message).join('\n')}
-                className={`inline-flex items-center gap-0.5 rounded px-1 py-0.2 text-[9px] font-semibold ${
-                  hasWarn
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300'
-                    : 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300'
-                }`}
+                className="px-1 py-0 text-[9px]"
               >
                 <AlertTriangle className="h-2.5 w-2.5" />
                 {node.warnings.length}
-              </span>
+              </Badge>
             )}
           </div>
         </td>
-        <td className="px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:text-slate-300">
+        <td className="px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)]">
           <div className="flex flex-wrap items-center gap-1">
             {node.objectName && <span>{node.objectName}</span>}
             {node.indexName && (
-              <span className="rounded bg-emerald-100 px-1 py-0.2 text-[10px] text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+              <Badge tone="neutral" className="font-mono text-[10px]">
                 {node.indexName}
-              </span>
+              </Badge>
             )}
-            {!node.objectName && !node.indexName && <span className="text-slate-400">—</span>}
+            {!node.objectName && !node.indexName && (
+              <span className="text-[var(--text-muted)]">—</span>
+            )}
           </div>
         </td>
-        <td className="w-32 px-2 py-1.5 font-mono text-[11px]">
+        <td className="w-32 px-2 py-1 font-mono text-[11px] tabular-nums">
           <div className="flex items-center gap-2">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-surface)]">
               <div
                 className={`h-full rounded-full ${costBarColor(pct)}`}
                 style={{ width: `${Math.max(pct > 0 ? 4 : 0, Math.min(100, pct))}%` }}
               />
             </div>
-            <span className="w-10 text-right font-semibold">{pct.toFixed(0)}%</span>
+            <span className="w-9 text-right font-medium text-[var(--text)]">
+              {pct.toFixed(0)}%
+            </span>
           </div>
         </td>
-        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-slate-600 dark:text-slate-300">
+        <td className="px-2 py-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
           {formatRows(node.estimateRows)}
         </td>
-        <td className="px-2 py-1.5 text-right font-mono text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+        <td className="px-2 py-1 text-right font-mono text-[11px] font-medium tabular-nums text-[var(--run)]">
           {formatRows(node.actualRows)}
         </td>
-        <td className="px-2 py-1.5 text-right font-mono text-[11px] text-amber-700 dark:text-amber-300">
+        <td className="px-2 py-1 text-right font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
           {formatMs(node.actualElapsedMs)}
         </td>
       </tr>
@@ -655,9 +646,9 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
 
   if (loading) {
     return (
-      <div className="flex h-full items-center justify-center p-6 text-xs text-slate-500 dark:text-slate-400">
+      <div className="flex h-full items-center justify-center p-6 text-xs text-[var(--text-muted)]">
         <div className="flex items-center gap-2">
-          <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+          <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
           <span>{t('common.loading')}</span>
         </div>
       </div>
@@ -668,17 +659,16 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
     return (
       <div className="flex h-full items-center justify-center p-6">
         <div className="max-w-lg text-center">
-          <GitBranch className="mx-auto mb-2.5 h-8 w-8 text-indigo-500/80" />
-          <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
-            {t('sql.noPlanYet')}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <GitBranch className="mx-auto mb-2 h-7 w-7 text-[var(--text-muted)]" />
+          <p className="text-xs font-medium text-[var(--text)]">{t('sql.noPlanYet')}</p>
+          <p className="mt-1 text-[11px] text-[var(--text-muted)]">
             {engine === 'mssql' ? t('sql.planEmptyHintMssql') : t('sql.planEmptyHintPg')}
           </p>
           {onRunExplain && (
-            <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={!canRun}
                 onClick={() => onRunExplain(false)}
                 title={
@@ -686,13 +676,13 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                     ? t('sql.explainMssqlEstimatedTooltip')
                     : t('sql.explainPgEstimatedTooltip')
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 {t('sql.buildEstimatedPlan')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={!canRun}
                 onClick={() => onRunExplain(true)}
                 title={
@@ -700,11 +690,10 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                     ? t('sql.explainMssqlActualTooltip')
                     : t('sql.explainPgActualTooltip')
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-40 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/70"
               >
-                <Play className="h-3.5 w-3.5" />
+                <Play className="h-3.5 w-3.5 text-[var(--run)]" />
                 {t('sql.buildActualPlan')}
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -726,61 +715,43 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
   const rawFormatLabel = plan.format.toUpperCase();
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
       {/* Sub-tabs & Plan Summary Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950/60">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1 text-xs">
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setViewMode('diagram')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              viewMode === 'diagram'
-                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
-                : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-            }`}
-          >
-            <GitBranch className="h-3.5 w-3.5" />
-            {t('sql.planDiagram')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('tree')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              viewMode === 'tree'
-                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
-                : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-            }`}
-          >
-            <ListTree className="h-3.5 w-3.5" />
-            {t('sql.planTree')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('raw')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition ${
-              viewMode === 'raw'
-                ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300'
-                : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Code2 className="h-3.5 w-3.5" />
-            {t('sql.planRaw')} ({rawFormatLabel})
-          </button>
+          {(
+            [
+              { id: 'diagram', icon: <GitBranch className="h-3.5 w-3.5" />, label: t('sql.planDiagram') },
+              { id: 'tree', icon: <ListTree className="h-3.5 w-3.5" />, label: t('sql.planTree') },
+              { id: 'raw', icon: <Code2 className="h-3.5 w-3.5" />, label: `${t('sql.planRaw')} (${rawFormatLabel})` },
+            ] as const
+          ).map((item) => {
+            const active = viewMode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setViewMode(item.id)}
+                className={`inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-2 py-1 text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-[var(--bg-selected)] text-[var(--text)]'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
+                }`}
+              >
+                {item.icon}
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-          <span
-            className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
-              parsed.isActual
-                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                : 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-            }`}
-          >
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          <Badge tone={parsed.isActual ? 'warning' : 'neutral'}>
             {parsed.isActual ? t('sql.planBadgeActual') : t('sql.planBadgeEstimated')}
-          </span>
+          </Badge>
           {parsed.totalCost > 0 && (
             <span>
-              {t('sql.planCost')}: <strong>{formatCost(parsed.totalCost)}</strong>
+              {t('sql.planCost')}: <strong className="text-[var(--text)]">{formatCost(parsed.totalCost)}</strong>
             </span>
           )}
           {parsed.planningTimeMs !== undefined && (
@@ -791,21 +762,23 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
           )}
 
           {viewMode === 'diagram' && hasOperatorTrees && (
-            <div className="ml-1 flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1 py-0.5 dark:border-slate-700 dark:bg-slate-900">
+            <div className="ml-1 flex items-center gap-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] px-1 py-0.5">
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.15).toFixed(2)))}
                 title="Zoom out"
-                className="rounded p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
               >
                 <Minus className="h-3 w-3" />
               </button>
-              <span className="w-9 text-center text-[10px]">{Math.round(zoom * 100)}%</span>
+              <span className="w-9 text-center text-[10px] text-[var(--text)]">
+                {Math.round(zoom * 100)}%
+              </span>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(1.75, +(z + 0.15).toFixed(2)))}
                 title="Zoom in"
-                className="rounded p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
               >
                 <Plus className="h-3 w-3" />
               </button>
@@ -813,7 +786,7 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                 type="button"
                 onClick={() => setZoom(1)}
                 title="Reset zoom"
-                className="rounded p-0.5 hover:bg-slate-100 dark:hover:bg-slate-800"
+                className="rounded p-0.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
               >
                 <RotateCcw className="h-3 w-3" />
               </button>
@@ -821,18 +794,14 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
           )}
 
           {viewMode === 'raw' && (
-            <button
-              type="button"
-              onClick={() => void handleCopyRaw()}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
-            >
+            <Button variant="secondary" size="xs" onClick={() => void handleCopyRaw()}>
               {copiedRaw ? (
-                <Check className="h-3 w-3 text-emerald-500" />
+                <Check className="h-3 w-3 text-[var(--run)]" />
               ) : (
                 <Copy className="h-3 w-3" />
               )}
               {copiedRaw ? t('common.copied') : t('common.copy')}
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -844,7 +813,7 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
           <>
             <div className="flex-1 overflow-auto p-3">
               {parsed.parseError && parsed.statements.length === 0 && (
-                <div className="mx-auto my-4 max-w-lg rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="mx-auto my-4 max-w-lg rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] p-3 text-xs text-[var(--warning)]">
                   {parsed.parseError}
                 </div>
               )}
@@ -858,43 +827,42 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
 
                 return (
                   <div key={sIdx} className="mb-4 last:mb-0">
-                    {/* Statement header if multiple statements or SQL text available */}
                     {(parsed.statements.length > 1 || stmt.statementText) && (
-                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-950">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <Badge tone="neutral" className="shrink-0 font-mono font-semibold">
                             {stmt.statementType}
-                          </span>
+                          </Badge>
                           {stmt.statementText && (
                             <span
-                              className="truncate font-mono text-slate-600 dark:text-slate-300"
+                              className="truncate font-mono text-[var(--text-secondary)]"
                               title={stmt.statementText}
                             >
                               {stmt.statementText}
                             </span>
                           )}
                         </div>
-                        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                           {t('sql.planDataFlowHint')}
                         </span>
                       </div>
                     )}
 
-                    {/* Missing Index recommendation banner */}
                     {stmt.missingIndexes.length > 0 && (
-                      <div className="mb-2 rounded-xl border border-emerald-300 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-200">
-                        <div className="font-semibold">{t('sql.planMissingIndex')}</div>
+                      <div className="mb-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] px-3 py-2 text-[11px] text-[var(--text)]">
+                        <div className="font-semibold text-[var(--run)]">
+                          {t('sql.planMissingIndex')}
+                        </div>
                         {stmt.missingIndexes.map((mi, idx) => (
-                          <div key={idx} className="mt-0.5 font-mono text-[10px]">
+                          <div key={idx} className="mt-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                             {mi}
                           </div>
                         ))}
                       </div>
                     )}
 
-                    {/* Interactive Zoomable Diagram Canvas */}
                     <div
-                      className="relative rounded-xl border border-slate-200/80 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-950/40"
+                      className="relative rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)]"
                       style={{
                         width: `${Math.ceil(layout.width * zoom)}px`,
                         height: `${Math.ceil(layout.height * zoom)}px`,
@@ -910,7 +878,6 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                           position: 'relative',
                         }}
                       >
-                        {/* SVG Arrows (Data flows right-to-left from child to parent) */}
                         <svg
                           width={layout.width}
                           height={layout.height}
@@ -925,7 +892,7 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                               refY="4"
                               orient="auto"
                             >
-                              <path d="M 0 1 L 7 4 L 0 7 Z" fill="#6366f1" />
+                              <path d="M 0 1 L 7 4 L 0 7 Z" fill="var(--accent)" />
                             </marker>
                           </defs>
                           {layout.edges.map((edge) => {
@@ -936,8 +903,8 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 <path
                                   d={d}
                                   fill="none"
-                                  stroke={edge.isActual ? '#6366f1' : '#94a3b8'}
-                                  strokeOpacity={0.75}
+                                  stroke={edge.isActual ? 'var(--accent)' : 'var(--border-strong)'}
+                                  strokeOpacity={0.8}
                                   strokeWidth={edge.strokeWidth}
                                   markerEnd={`url(#plan-arrow-${sIdx})`}
                                 />
@@ -946,7 +913,6 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                           })}
                         </svg>
 
-                        {/* Row count badges on arrows */}
                         {layout.edges.map((edge) => {
                           if (edge.rows === undefined) return null;
                           const labelX = (edge.fromX + edge.toX) / 2;
@@ -960,14 +926,13 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 top: `${labelY}px`,
                                 transform: 'translate(-50%, -50%)',
                               }}
-                              className="pointer-events-none rounded border border-slate-200 bg-white/95 px-1.5 py-0.2 font-mono text-[9px] text-slate-600 shadow-xs dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-300"
+                              className="pointer-events-none rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-elevated)] px-1.5 py-0.2 font-mono text-[9px] tabular-nums text-[var(--text-secondary)]"
                             >
                               {formatRows(edge.rows)}
                             </div>
                           );
                         })}
 
-                        {/* Operator Cards */}
                         {layout.nodes.map(({ node, x, y }) => {
                           const pct = node.costPercent ?? 0;
                           const isSelected = selectedNode?.id === node.id;
@@ -986,22 +951,21 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 width: `${CARD_W}px`,
                                 height: `${CARD_H}px`,
                               }}
-                              className={`flex flex-col justify-between rounded-xl border-2 bg-white p-2.5 text-left shadow-sm transition hover:shadow-md dark:bg-slate-900 ${
+                              className={`flex flex-col justify-between rounded-[var(--radius-md)] border bg-[var(--bg-elevated)] p-2.5 text-left transition-colors ${
                                 isSelected
-                                  ? 'border-indigo-500 ring-2 ring-indigo-500/25'
+                                  ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
                                   : hasWarn
-                                    ? 'border-amber-400/90 dark:border-amber-600/80'
-                                    : 'border-slate-200 hover:border-indigo-300 dark:border-slate-700 dark:hover:border-indigo-600'
+                                    ? 'border-[var(--warning)]'
+                                    : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                               }`}
                             >
-                              {/* Top: Icon + Op Name + Warning */}
                               <div className="flex items-start justify-between gap-1.5">
-                                <div className="flex items-center gap-1.5 min-w-0">
+                                <div className="flex min-w-0 items-center gap-1.5">
                                   <span className="shrink-0">
                                     {pickOperatorIcon(node.physicalOp)}
                                   </span>
                                   <span
-                                    className="truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100"
+                                    className="truncate text-[11px] font-semibold text-[var(--text)]"
                                     title={node.physicalOp}
                                   >
                                     {node.physicalOp}
@@ -1010,10 +974,10 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 {hasAnyWarn && (
                                   <span
                                     title={node.warnings.map((w) => w.message).join('\n')}
-                                    className={`shrink-0 rounded px-1 py-0.2 ${
+                                    className={`shrink-0 rounded-[var(--radius-sm)] p-0.5 ${
                                       hasWarn
-                                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
-                                        : 'bg-sky-100 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300'
+                                        ? 'bg-[var(--warning-subtle)] text-[var(--warning)]'
+                                        : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
                                     }`}
                                   >
                                     <AlertTriangle className="h-3 w-3" />
@@ -1021,19 +985,18 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 )}
                               </div>
 
-                              {/* Middle: Object / Index */}
-                              <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                              <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
                                 {node.objectName || node.indexName ? (
                                   <span title={`${node.objectName ?? ''} ${node.indexName ?? ''}`}>
                                     {node.objectName ?? ''}
                                     {node.indexName ? (
-                                      <span className="ml-1 text-emerald-600 dark:text-emerald-400">
+                                      <span className="ml-1 text-[var(--run)]">
                                         [{node.indexName}]
                                       </span>
                                     ) : null}
                                   </span>
                                 ) : (
-                                  <span className="opacity-60">
+                                  <span className="opacity-70">
                                     {node.logicalOp && node.logicalOp !== node.physicalOp
                                       ? node.logicalOp
                                       : node.predicate ?? '\u00A0'}
@@ -1041,20 +1004,17 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                 )}
                               </div>
 
-                              {/* Bottom: Cost % Bar + Rows */}
                               <div className="space-y-1">
-                                <div className="flex items-center justify-between font-mono text-[10px]">
-                                  <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
+                                  <span className="font-semibold text-[var(--text)]">
                                     {pct.toFixed(0)}%
                                   </span>
-                                  <span className="text-slate-500 dark:text-slate-400">
+                                  <span className="text-[var(--text-muted)]">
                                     {node.actualRows !== undefined ? (
                                       <>
-                                        <span className="text-slate-400">
-                                          {formatRows(node.estimateRows)}
-                                        </span>
+                                        <span>{formatRows(node.estimateRows)}</span>
                                         {' / '}
-                                        <strong className="text-emerald-600 dark:text-emerald-400">
+                                        <strong className="text-[var(--run)]">
                                           {formatRows(node.actualRows)}
                                         </strong>
                                       </>
@@ -1063,7 +1023,7 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                                     )}
                                   </span>
                                 </div>
-                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
                                   <div
                                     className={`h-full rounded-full ${costBarColor(pct)}`}
                                     style={{
@@ -1108,13 +1068,13 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
                 return (
                   <div key={sIdx} className="mb-3">
                     {parsed.statements.length > 1 && (
-                      <div className="border-b border-slate-200 bg-slate-50 px-3 py-1 font-mono text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                      <div className="border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-1 font-mono text-[11px] font-semibold text-[var(--text-secondary)]">
                         {stmt.statementType}
                         {stmt.statementText ? ` — ${stmt.statementText.slice(0, 100)}` : ''}
                       </div>
                     )}
                     <table className="w-full border-collapse text-left">
-                      <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
+                      <thead className="sticky top-0 z-10 border-b border-[var(--border)] bg-[var(--bg-surface)] text-[11px] font-semibold text-[var(--text-secondary)]">
                         <tr>
                           <th className="px-3 py-1.5">{t('sql.planColOperator')}</th>
                           <th className="px-2 py-1.5">{t('sql.planColObject')}</th>
@@ -1154,7 +1114,7 @@ export const ExplainPlanViewer: React.FC<ExplainPlanViewerProps> = ({
         {/* VIEW 3: Raw XML / JSON with syntax highlighting */}
         {viewMode === 'raw' && (
           <div className="flex-1 overflow-auto p-3">
-            <pre className="whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
+            <pre className="whitespace-pre-wrap break-words rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text)]">
               {plan.format.toLowerCase() === 'json'
                 ? highlightJsonLines(plan.rawPlan)
                 : highlightXml(plan.rawPlan)}

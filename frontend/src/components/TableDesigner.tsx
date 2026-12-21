@@ -46,6 +46,7 @@ import {
   tableDefinitionToSpec,
   validateTableSpec,
 } from '../utils/tableSpec';
+import { Badge, Button, inputClasses, selectClasses } from './ui';
 const DdlPreviewModal = lazy(() =>
   import('./DdlPreviewModal').then((m) => ({ default: m.DdlPreviewModal })),
 );
@@ -617,47 +618,44 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
     return fkTargetColsMap[key] ?? [];
   };
 
+  const cellInputCls = inputClasses('w-full h-6.5 px-2 py-0.5 font-mono text-xs');
+  const cellSelectCls = selectClasses('h-6.5 px-1.5 py-0.5 font-mono text-xs');
+
   const content = (
-    <div className="flex h-full flex-col bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100">
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
       {/* Standalone selector bar OR Modal header */}
       {modalMode ? (
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
           <div className="flex items-center gap-2">
-            <Table2 className="h-4 w-4 text-indigo-500" />
-            <h3 className="text-sm font-semibold">
+            <Table2 className="h-4 w-4 text-[var(--text-secondary)]" />
+            <h3 className="text-xs font-semibold text-[var(--text)]">
               {isNewTable
                 ? t('designer.modalCreateTitle')
                 : t('designer.modalEditTitle', { name: `${originalSpec.schema}.${originalSpec.name}` })}
             </h3>
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            <Badge tone="neutral" className="font-mono uppercase">
               {engine === 'mssql' ? 'SQL Server' : 'PostgreSQL'}
-            </span>
+            </Badge>
           </div>
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <Button variant="ghost" size="icon-xs" onClick={onClose}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
           )}
         </div>
       ) : (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950">
-          <span className="font-semibold text-slate-600 dark:text-slate-300">
-            {t('designer.title')}
-          </span>
-          <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3 py-1.5 text-xs">
+          <span className="font-semibold text-[var(--text-secondary)]">{t('designer.title')}</span>
+          <Badge tone="neutral" className="font-mono uppercase">
             {engine === 'mssql' ? 'SQL Server' : 'PostgreSQL'}
-          </span>
+          </Badge>
 
-          <div className="h-4 w-px bg-slate-300 dark:bg-slate-700" />
+          <div className="h-4 w-px bg-[var(--border)]" />
 
           <select
             value={selectedDb}
             onChange={(e) => setSelectedDb(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+            className={selectClasses('font-mono')}
           >
             {databases.map((db) => (
               <option key={db.name} value={db.name}>
@@ -675,7 +673,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                 setDraft((prev) => ({ ...prev, schema: sc }));
               }
             }}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+            className={selectClasses('font-mono')}
           >
             {schemaList.map((sc) => (
               <option key={sc} value={sc}>
@@ -692,7 +690,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               setSelectedTableName(tbl);
               void loadTableForEditing(effectiveConnId, selectedDb, selectedSchema, tbl);
             }}
-            className="max-w-[200px] rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+            className={selectClasses('max-w-[200px] font-mono')}
           >
             <option value="">{t('designer.selectTablePlaceholder')}</option>
             {tablesInSchema.map((tbl) => (
@@ -702,8 +700,9 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             ))}
           </select>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={() => {
               const fresh = createEmptyTableSpec(engine, selectedSchema || defaultSchema, 'new_table');
               setIsNewTable(true);
@@ -715,24 +714,23 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               setSuccessMsg(null);
               setCustomTypeRows({});
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
           >
             <Plus className="h-3.5 w-3.5" />
             {t('designer.newTable')}
-          </button>
+          </Button>
 
           {isDirty && (
-            <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+            <Badge tone="warning" className="ml-auto">
               {isNewTable ? t('designer.badgeNew') : t('designer.badgeModified')}
-            </span>
+            </Badge>
           )}
         </div>
       )}
 
-      {/* Table Identity Bar */}
-      <div className="flex shrink-0 flex-wrap items-end gap-3 border-b border-slate-200 px-4 py-2.5 text-xs dark:border-slate-800">
+      {/* Dense Table Identity Bar */}
+      <div className="flex shrink-0 flex-wrap items-end gap-3 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
         <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
             {t('designer.schemaLabel')}
           </span>
           <input
@@ -740,12 +738,12 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             value={draft.schema}
             disabled={!isNewTable}
             onChange={(e) => setDraft((prev) => ({ ...prev, schema: e.target.value }))}
-            className="w-32 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950"
+            className={inputClasses('w-32 font-mono')}
           />
         </label>
 
         <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
             {t('designer.tableNameLabel')}
           </span>
           <input
@@ -753,12 +751,12 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             value={draft.name}
             onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
             placeholder="students"
-            className="w-52 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+            className={inputClasses('w-52 font-mono')}
           />
         </label>
 
-        <label className="flex flex-1 min-w-[200px] flex-col gap-1">
-          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        <label className="flex min-w-[200px] flex-1 flex-col gap-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
             {t('designer.tableCommentLabel')}
           </span>
           <input
@@ -768,13 +766,13 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               setDraft((prev) => ({ ...prev, comment: e.target.value || null }))
             }
             placeholder={t('designer.tableCommentPlaceholder')}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+            className={inputClasses('w-full')}
           />
         </label>
       </div>
 
-      {/* Sub-Tabs */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-slate-200 bg-slate-50/70 px-3 dark:border-slate-800 dark:bg-slate-950/40">
+      {/* Flat Sub-Tabs with bottom accent line */}
+      <div className="flex h-8 shrink-0 items-stretch gap-0.5 border-b border-[var(--border)] bg-[var(--bg-app)] px-2">
         {subTabs.map((st) => {
           const active = activeSubTab === st.id;
           return (
@@ -782,15 +780,17 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               key={st.id}
               type="button"
               onClick={() => setActiveSubTab(st.id)}
-              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 border-b-2 px-2.5 text-xs font-medium transition-colors ${
                 active
-                  ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-300'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                  ? 'border-[var(--accent)] text-[var(--text)]'
+                  : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
               }`}
             >
-              {st.icon}
+              <span className={active ? 'text-[var(--text)]' : 'text-[var(--text-muted)]'}>
+                {st.icon}
+              </span>
               <span>{st.label}</span>
-              <span className="rounded bg-slate-200/80 px-1.5 py-0.2 font-mono text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <span className="rounded-[var(--radius-sm)] bg-[var(--bg-hover)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]">
                 {st.count}
               </span>
             </button>
@@ -800,14 +800,14 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
 
       {/* Banners */}
       {(validationErrors.length > 0 || errorMsg || successMsg) && (
-        <div className="shrink-0 space-y-1.5 border-b border-slate-200 px-4 py-2 dark:border-slate-800">
+        <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
           {validationErrors.length > 0 && (
-            <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+            <div className="rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]">
               <div className="flex items-center gap-1.5 font-semibold">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 {t('designer.validationFailed')}
               </div>
-              <ul className="mt-1 list-disc pl-5 space-y-0.5">
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 {validationErrors.map((msg, i) => (
                   <li key={i}>{msg}</li>
                 ))}
@@ -815,20 +815,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             </div>
           )}
           {errorMsg && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-mono text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--danger-border)] bg-[var(--danger-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--danger)]">
               <span>{errorMsg}</span>
-              <button type="button" onClick={() => setErrorMsg(null)}>
+              <button type="button" onClick={() => setErrorMsg(null)} className="hover:opacity-75">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
           )}
           {successMsg && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <div className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] px-3 py-1.5 text-xs text-[var(--run)]">
               <span className="flex items-center gap-1.5">
-                <CheckCircle2 className="h-4 w-4" />
+                <CheckCircle2 className="h-3.5 w-3.5" />
                 {successMsg}
               </span>
-              <button type="button" onClick={() => setSuccessMsg(null)}>
+              <button type="button" onClick={() => setSuccessMsg(null)} className="hover:opacity-75">
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
@@ -837,48 +837,48 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
       )}
 
       {/* Main Editable Body */}
-      <div className="min-h-0 flex-1 overflow-auto p-4">
+      <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-3">
         {loading ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+          <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
             {t('common.loading')}
           </div>
         ) : activeSubTab === 'columns' ? (
-          <div className="space-y-3">
-            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full min-w-[1020px] border-collapse text-left text-xs">
-                <thead className="bg-slate-50 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+          <div className="space-y-2.5">
+            <div className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)]">
+              <table className="w-full min-w-[1000px] border-collapse text-left text-xs">
+                <thead className="border-b border-[var(--border)] bg-[var(--bg-surface)] text-[10px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
                   <tr>
-                    <th className="w-16 px-2 py-2 text-center">#</th>
-                    <th className="w-40 px-2 py-2">{t('designer.colName')}</th>
-                    <th className="w-64 px-2 py-2">{t('designer.colType')}</th>
-                    <th className="w-10 px-1 py-2 text-center" title="Primary Key">PK</th>
-                    <th className="w-16 px-1 py-2 text-center">NOT NULL</th>
-                    <th className="w-36 px-2 py-2 text-center">IDENTITY / AUTO</th>
-                    <th className="w-10 px-1 py-2 text-center" title="Unique">UQ</th>
-                    <th className="w-36 px-2 py-2">{t('designer.colDefault')}</th>
-                    <th className="px-2 py-2">{t('designer.colComment')}</th>
-                    <th className="w-10 px-1 py-2" />
+                    <th className="w-16 px-2 py-1.5 text-center">#</th>
+                    <th className="w-40 px-2 py-1.5">{t('designer.colName')}</th>
+                    <th className="w-64 px-2 py-1.5">{t('designer.colType')}</th>
+                    <th className="w-10 px-1 py-1.5 text-center" title="Primary Key">PK</th>
+                    <th className="w-16 px-1 py-1.5 text-center">NOT NULL</th>
+                    <th className="w-36 px-2 py-1.5 text-center">IDENTITY / AUTO</th>
+                    <th className="w-10 px-1 py-1.5 text-center" title="Unique">UQ</th>
+                    <th className="w-36 px-2 py-1.5">{t('designer.colDefault')}</th>
+                    <th className="px-2 py-1.5">{t('designer.colComment')}</th>
+                    <th className="w-9 px-1 py-1.5" />
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                <tbody className="divide-y divide-[var(--border-subtle)]">
                   {draft.columns.map((col, idx) => {
                     const parsed = parseDataType(col.dataType, engine);
                     const isCustom = customTypeRows[idx] ?? parsed.isCustom;
                     const opt = catalog.find((o) => o.value === parsed.base);
 
                     return (
-                      <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                        <td className="px-1 py-1.5 text-center">
+                      <tr key={idx} className="hover:bg-[var(--bg-hover)]">
+                        <td className="px-1 py-1 text-center">
                           <div className="inline-flex items-center gap-0.5">
-                            <span className="w-4 font-mono text-[10px] text-slate-400">
+                            <span className="w-4 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                               {idx + 1}
                             </span>
                             <button
                               type="button"
                               disabled={idx === 0}
                               onClick={() => moveColumn(idx, -1)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-700"
+                              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:opacity-30"
                             >
                               <ArrowUp className="h-3 w-3" />
                             </button>
@@ -886,41 +886,41 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               type="button"
                               disabled={idx === draft.columns.length - 1}
                               onClick={() => moveColumn(idx, 1)}
-                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700 disabled:opacity-30 dark:hover:bg-slate-700"
+                              className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)] disabled:opacity-30"
                             >
                               <ArrowDown className="h-3 w-3" />
                             </button>
                           </div>
                         </td>
 
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <input
                             type="text"
                             value={col.name}
                             onChange={(e) => updateColumn(idx, { name: e.target.value })}
-                            className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                            className={cellInputCls}
                           />
                         </td>
 
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           {isCustom ? (
                             <div className="flex items-center gap-1">
                               <input
                                 type="text"
                                 value={col.dataType}
                                 onChange={(e) => updateColumn(idx, { dataType: e.target.value })}
-                                className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                                className={cellInputCls}
                               />
-                              <button
-                                type="button"
+                              <Button
+                                variant="secondary"
+                                size="xs"
                                 onClick={() =>
                                   setCustomTypeRows((prev) => ({ ...prev, [idx]: false }))
                                 }
                                 title={t('designer.backToCatalog')}
-                                className="rounded border border-slate-200 px-1.5 py-1 text-[10px] hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                               >
                                 List
-                              </button>
+                              </Button>
                             </div>
                           ) : (
                             <div className="flex items-center gap-1">
@@ -949,7 +949,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                       : {}),
                                   });
                                 }}
-                                className="min-w-0 flex-1 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                                className={`${cellSelectCls} min-w-0 flex-1`}
                               >
                                 {catalog.map((o) => (
                                   <option key={o.value} value={o.value}>
@@ -975,7 +975,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                     })
                                   }
                                   placeholder={opt.allowMax ? 'max' : '255'}
-                                  className="w-16 rounded border border-slate-200 bg-white px-1.5 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                                  className={inputClasses('w-16 h-6.5 px-1.5 font-mono text-xs tabular-nums')}
                                 />
                               )}
 
@@ -996,7 +996,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                       })
                                     }
                                     placeholder="p"
-                                    className="w-12 rounded border border-slate-200 bg-white px-1 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                                    className={inputClasses('w-12 h-6.5 px-1 font-mono text-xs tabular-nums')}
                                   />
                                   <input
                                     type="text"
@@ -1013,7 +1013,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                       })
                                     }
                                     placeholder="s"
-                                    className="w-12 rounded border border-slate-200 bg-white px-1 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                                    className={inputClasses('w-12 h-6.5 px-1 font-mono text-xs tabular-nums')}
                                   />
                                 </>
                               )}
@@ -1021,18 +1021,18 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                           )}
                         </td>
 
-                        <td className="px-1 py-1.5 text-center">
+                        <td className="px-1 py-1 text-center">
                           <input
                             type="checkbox"
                             checked={col.isPrimaryKey}
                             onChange={(e) =>
                               updateColumn(idx, { isPrimaryKey: e.target.checked })
                             }
-                            className="rounded border-slate-300 text-amber-500 focus:ring-0"
+                            className="h-3.5 w-3.5 rounded-[2px]"
                           />
                         </td>
 
-                        <td className="px-1 py-1.5 text-center">
+                        <td className="px-1 py-1 text-center">
                           <input
                             type="checkbox"
                             checked={!col.isNullable}
@@ -1040,11 +1040,11 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                             onChange={(e) =>
                               updateColumn(idx, { isNullable: !e.target.checked })
                             }
-                            className="rounded border-slate-300 text-indigo-600 focus:ring-0 disabled:opacity-50"
+                            className="h-3.5 w-3.5 rounded-[2px] disabled:opacity-50"
                           />
                         </td>
 
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <div className="flex items-center justify-center gap-1.5">
                             <input
                               type="checkbox"
@@ -1060,7 +1060,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                     : null,
                                 });
                               }}
-                              className="rounded border-slate-300 text-emerald-600 focus:ring-0"
+                              className="h-3.5 w-3.5 rounded-[2px]"
                             />
                             {col.isIdentity && engine === 'postgres' && (
                               <select
@@ -1070,7 +1070,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                     identityStrategy: e.target.value as IdentityStrategy,
                                   })
                                 }
-                                className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] dark:border-slate-700 dark:bg-slate-950"
+                                className={selectClasses('h-6 px-1 text-[10px]')}
                               >
                                 <option value="always">ALWAYS</option>
                                 <option value="byDefault">BY DEFAULT</option>
@@ -1080,16 +1080,16 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                           </div>
                         </td>
 
-                        <td className="px-1 py-1.5 text-center">
+                        <td className="px-1 py-1 text-center">
                           <input
                             type="checkbox"
                             checked={col.isUnique}
                             onChange={(e) => updateColumn(idx, { isUnique: e.target.checked })}
-                            className="rounded border-slate-300 text-purple-600 focus:ring-0"
+                            className="h-3.5 w-3.5 rounded-[2px]"
                           />
                         </td>
 
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <input
                             type="text"
                             disabled={col.isIdentity}
@@ -1098,11 +1098,11 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               updateColumn(idx, { defaultValue: e.target.value || null })
                             }
                             placeholder={col.isIdentity ? 'AUTO' : 'NULL'}
-                            className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950"
+                            className={cellInputCls}
                           />
                         </td>
 
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <input
                             type="text"
                             value={col.comment ?? ''}
@@ -1110,19 +1110,19 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               updateColumn(idx, { comment: e.target.value || null })
                             }
                             placeholder={t('designer.colCommentPlaceholder')}
-                            className="w-full rounded border border-slate-200 bg-white px-2 py-1 text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950"
+                            className={inputClasses('w-full h-6.5 px-2 py-0.5 text-xs')}
                           />
                         </td>
 
-                        <td className="px-1 py-1.5 text-center">
-                          <button
-                            type="button"
+                        <td className="px-1 py-1 text-center">
+                          <Button
+                            variant="danger-ghost"
+                            size="icon-xs"
                             onClick={() => removeColumn(idx)}
                             title={t('common.delete')}
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -1132,20 +1132,16 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             </div>
 
             <div className="flex items-center justify-between">
-              <button
-                type="button"
-                onClick={addColumn}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
-              >
+              <Button variant="secondary" size="sm" onClick={addColumn}>
                 <Plus className="h-3.5 w-3.5" />
                 {t('designer.addColumn')}
-              </button>
+              </Button>
 
               {draft.primaryKey.length > 0 && (
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <KeyRound className="h-3.5 w-3.5 text-amber-500" />
+                <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <KeyRound className="h-3.5 w-3.5 text-[var(--pk)]" />
                   <span>PK:</span>
-                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                  <span className="font-mono font-medium text-[var(--text)]">
                     ({draft.primaryKey.join(', ')})
                   </span>
                 </div>
@@ -1153,9 +1149,9 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             </div>
           </div>
         ) : activeSubTab === 'fks' ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {draft.foreignKeys.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] p-6 text-center text-xs text-[var(--text-muted)]">
                 {t('designer.noFks')}
               </div>
             ) : (
@@ -1166,10 +1162,10 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                   return (
                     <div
                       key={idx}
-                      className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs md:grid-cols-12 md:items-end dark:border-slate-800 dark:bg-slate-950/40"
+                      className="grid grid-cols-1 gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 text-xs md:grid-cols-12 md:items-end"
                     >
-                      <label className="md:col-span-3 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-3">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           {t('designer.fkName')}
                         </span>
                         <input
@@ -1183,12 +1179,12 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               ),
                             }))
                           }
-                          className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                          className={cellInputCls}
                         />
                       </label>
 
-                      <label className="md:col-span-2 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-2">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           {t('designer.fkSourceCol')}
                         </span>
                         <select
@@ -1201,7 +1197,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               ),
                             }))
                           }
-                          className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                          className={cellSelectCls}
                         >
                           <option value="">—</option>
                           {draft.columns.map((c) => (
@@ -1212,8 +1208,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                         </select>
                       </label>
 
-                      <label className="md:col-span-2 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-2">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           {t('designer.fkTargetTable')}
                         </span>
                         <select
@@ -1242,7 +1238,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               ),
                             }));
                           }}
-                          className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                          className={cellSelectCls}
                         >
                           <option value={`${fk.targetSchema}.`}>—</option>
                           {targetTableChoices.map((tc) => (
@@ -1253,8 +1249,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                         </select>
                       </label>
 
-                      <label className="md:col-span-2 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-2">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           {t('designer.fkTargetCol')}
                         </span>
                         {targetCols.length > 0 ? (
@@ -1268,7 +1264,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                 ),
                               }))
                             }
-                            className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                            className={cellSelectCls}
                           >
                             {targetCols.map((cname) => (
                               <option key={cname} value={cname}>
@@ -1289,13 +1285,13 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               }))
                             }
                             placeholder="id"
-                            className="rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                            className={cellInputCls}
                           />
                         )}
                       </label>
 
-                      <label className="md:col-span-1 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-1">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           ON DELETE
                         </span>
                         <select
@@ -1310,7 +1306,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               ),
                             }))
                           }
-                          className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                          className={selectClasses('h-6.5 px-1 text-[11px]')}
                         >
                           {FK_ACTIONS.map((a) => (
                             <option key={a} value={a}>
@@ -1320,8 +1316,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                         </select>
                       </label>
 
-                      <label className="md:col-span-1 flex flex-col gap-1">
-                        <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <label className="flex flex-col gap-1 md:col-span-1">
+                        <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                           ON UPDATE
                         </span>
                         <select
@@ -1336,7 +1332,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               ),
                             }))
                           }
-                          className="rounded border border-slate-200 bg-white px-1.5 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                          className={selectClasses('h-6.5 px-1 text-[11px]')}
                         >
                           {FK_ACTIONS.map((a) => (
                             <option key={a} value={a}>
@@ -1346,19 +1342,19 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                         </select>
                       </label>
 
-                      <div className="md:col-span-1 flex justify-end">
-                        <button
-                          type="button"
+                      <div className="flex justify-end md:col-span-1">
+                        <Button
+                          variant="danger-ghost"
+                          size="icon-xs"
                           onClick={() =>
                             setDraft((prev) => ({
                               ...prev,
                               foreignKeys: prev.foreignKeys.filter((_, i) => i !== idx),
                             }))
                           }
-                          className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   );
@@ -1367,24 +1363,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             )}
 
             {engine === 'mssql' && (
-              <p className="text-[11px] text-amber-700 dark:text-amber-300">
+              <p className="text-[11px] text-[var(--warning)]">
                 {t('designer.mssqlRestrictHint')}
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={addForeignKey}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
-            >
+            <Button variant="secondary" size="sm" onClick={addForeignKey}>
               <Plus className="h-3.5 w-3.5" />
               {t('designer.addFk')}
-            </button>
+            </Button>
           </div>
         ) : activeSubTab === 'indexes' ? (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {draft.indexes.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] p-6 text-center text-xs text-[var(--text-muted)]">
                 {t('designer.noIndexes')}
               </div>
             ) : (
@@ -1392,10 +1384,10 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                 {draft.indexes.map((ix, idx) => (
                   <div
                     key={idx}
-                    className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                    className="flex flex-wrap items-center gap-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 text-xs"
                   >
                     <label className="flex flex-col gap-1">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                         {t('designer.indexName')}
                       </span>
                       <input
@@ -1409,15 +1401,15 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                             ),
                           }))
                         }
-                        className="w-52 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                        className={inputClasses('w-52 h-6.5 font-mono')}
                       />
                     </label>
 
-                    <div className="flex flex-1 min-w-[240px] flex-col gap-1">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                    <div className="flex min-w-[240px] flex-1 flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                         {t('designer.indexColumns')}
                       </span>
-                      <div className="flex flex-wrap gap-1.5">
+                      <div className="flex flex-wrap gap-1">
                         {draft.columns.map((c) => {
                           const pos = ix.columns.indexOf(c.name);
                           const selected = pos >= 0;
@@ -1436,10 +1428,10 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                   }),
                                 }))
                               }
-                              className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
+                              className={`rounded-[var(--radius-sm)] border px-2 py-0.5 font-mono text-[11px] transition-colors ${
                                 selected
-                                  ? 'border-indigo-500 bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-200'
-                                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                                  ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                                  : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
                               }`}
                             >
                               {selected ? `${pos + 1}. ` : ''}
@@ -1450,7 +1442,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                       </div>
                     </div>
 
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 pt-4 text-xs">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 pt-4 text-xs text-[var(--text-secondary)]">
                       <input
                         type="checkbox"
                         checked={ix.isUnique}
@@ -1462,41 +1454,38 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                             ),
                           }))
                         }
-                        className="rounded border-slate-300 text-purple-600 focus:ring-0"
+                        className="h-3.5 w-3.5 rounded-[2px]"
                       />
                       <span>UNIQUE</span>
                     </label>
 
-                    <button
-                      type="button"
+                    <Button
+                      variant="danger-ghost"
+                      size="icon-xs"
                       onClick={() =>
                         setDraft((prev) => ({
                           ...prev,
                           indexes: prev.indexes.filter((_, i) => i !== idx),
                         }))
                       }
-                      className="mt-4 rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
+                      className="mt-4"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={addIndex}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
-            >
+            <Button variant="secondary" size="sm" onClick={addIndex}>
               <Plus className="h-3.5 w-3.5" />
               {t('designer.addIndex')}
-            </button>
+            </Button>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {draft.checkConstraints.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400">
+              <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] p-6 text-center text-xs text-[var(--text-muted)]">
                 {t('designer.noChecks')}
               </div>
             ) : (
@@ -1504,10 +1493,10 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                 {draft.checkConstraints.map((ck, idx) => (
                   <div
                     key={idx}
-                    className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-slate-800 dark:bg-slate-950/40"
+                    className="flex flex-wrap items-end gap-2.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] p-2.5 text-xs"
                   >
                     <label className="flex flex-col gap-1">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                      <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                         {t('designer.checkName')}
                       </span>
                       <input
@@ -1521,12 +1510,12 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                             ),
                           }))
                         }
-                        className="w-56 rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                        className={inputClasses('w-56 h-6.5 font-mono')}
                       />
                     </label>
 
-                    <label className="flex flex-1 min-w-[260px] flex-col gap-1">
-                      <span className="text-[10px] font-semibold uppercase text-slate-500">
+                    <label className="flex min-w-[260px] flex-1 flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
                         {t('designer.checkExpression')}
                       </span>
                       <input
@@ -1541,68 +1530,60 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                           }))
                         }
                         placeholder="age >= 0 AND age <= 150"
-                        className="w-full rounded border border-slate-200 bg-white px-2 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                        className={cellInputCls}
                       />
                     </label>
 
-                    <button
-                      type="button"
+                    <Button
+                      variant="danger-ghost"
+                      size="icon-xs"
                       onClick={() =>
                         setDraft((prev) => ({
                           ...prev,
                           checkConstraints: prev.checkConstraints.filter((_, i) => i !== idx),
                         }))
                       }
-                      className="rounded p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={addCheck}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"
-            >
+            <Button variant="secondary" size="sm" onClick={addCheck}>
               <Plus className="h-3.5 w-3.5" />
               {t('designer.addCheck')}
-            </button>
+            </Button>
           </div>
         )}
       </div>
 
       {/* Bottom Action Bar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-3 py-2">
         <div className="flex items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={!isDirty || previewLoading || applying}
             onClick={handleDiscard}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {t('designer.discardChanges')}
-          </button>
+          </Button>
           {modalMode && onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
-            >
+            <Button variant="secondary" size="sm" onClick={onClose}>
               {t('common.cancel')}
-            </button>
+            </Button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={previewLoading || applying}
             onClick={() => void handlePreviewSql()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300 dark:hover:bg-indigo-950/60"
           >
             {previewLoading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1610,25 +1591,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               <Code2 className="h-3.5 w-3.5" />
             )}
             {t('ddl.previewSql')}
-          </button>
+          </Button>
 
           {modalMode && onSaveDraft && (
-            <button
-              type="button"
-              disabled={applying}
-              onClick={handleSaveDraft}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-amber-700 disabled:opacity-40"
-            >
+            <Button variant="secondary" size="sm" disabled={applying} onClick={handleSaveDraft}>
               <Save className="h-3.5 w-3.5" />
               {t('designer.saveToDiagram')}
-            </button>
+            </Button>
           )}
 
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             disabled={applying || (!isNewTable && !isDirty)}
             onClick={() => void handleApplyToDb()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
           >
             {applying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1636,7 +1612,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
               <Play className="h-3.5 w-3.5" />
             )}
             {t('ddl.applyToDb')}
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -1661,8 +1637,11 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
 
   if (modalMode) {
     return (
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
-        <div className="h-[88vh] w-full max-w-6xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
+      <div
+        className="fixed inset-0 z-40 flex items-center justify-center p-4"
+        style={{ backgroundColor: 'var(--backdrop)' }}
+      >
+        <div className="wb-elevated h-[88vh] w-full max-w-6xl overflow-hidden rounded-[var(--radius-lg)]">
           {content}
         </div>
       </div>

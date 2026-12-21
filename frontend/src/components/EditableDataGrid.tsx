@@ -53,6 +53,7 @@ import {
   renderCellDisplay,
   stringToCellValue,
 } from './CellRenderer';
+import { Badge, Button, inputClasses, selectClasses } from './ui';
 
 interface GridRowModel {
   kind: 'existing' | 'new';
@@ -429,8 +430,8 @@ export const EditableDataGrid: React.FC = () => {
     return [
       columnHelper.display({
         id: '__actions',
-        size: 76,
-        header: () => <span className="font-mono text-[10px] text-slate-400">#</span>,
+        size: 72,
+        header: () => <span className="font-mono text-[10px] text-[var(--text-muted)]">#</span>,
         cell: (info) => {
           const row = info.row.original;
           const isDeleted = !!deletedRows[row.rowKey];
@@ -438,11 +439,11 @@ export const EditableDataGrid: React.FC = () => {
           return (
             <div className="flex items-center gap-1.5">
               {row.kind === 'new' ? (
-                <span className="rounded bg-emerald-100 px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">
+                <Badge tone="success" className="px-1 py-0 font-mono text-[9px] font-bold">
                   {t('grid.newRowBadge')}
-                </span>
+                </Badge>
               ) : (
-                <span className="w-6 font-mono text-[10px] text-slate-400">
+                <span className="w-6 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                   {(page - 1) * pageSize + (row.originalIndex ?? 0) + 1}
                 </span>
               )}
@@ -451,13 +452,13 @@ export const EditableDataGrid: React.FC = () => {
                   type="button"
                   onClick={() => toggleDeleteRow(row)}
                   title={isDeleted ? t('grid.undoDeleteRow') : t('grid.deleteRow')}
-                  className={`rounded p-0.5 transition ${
+                  className={`rounded p-0.5 transition-colors ${
                     isDeleted
-                      ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                      : 'text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60'
+                      ? 'bg-[var(--danger-subtle)] text-[var(--danger)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)]'
                   }`}
                 >
-                  {isDeleted ? <Undo2 className="h-3.5 w-3.5" /> : <Trash2 className="h-3.5 w-3.5" />}
+                  {isDeleted ? <Undo2 className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
                 </button>
               )}
             </div>
@@ -467,7 +468,7 @@ export const EditableDataGrid: React.FC = () => {
       ...data.columns.map((col, colIdx) =>
         columnHelper.display({
           id: `col_${col.name}`,
-          size: 185,
+          size: 180,
           header: () => {
             const activeSort = sort.find((s) => s.column === col.name);
             return (
@@ -476,23 +477,23 @@ export const EditableDataGrid: React.FC = () => {
                 onClick={() => toggleSort(col.name)}
                 className="flex w-full items-center justify-between gap-1 text-left"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1 truncate font-semibold text-slate-700 dark:text-slate-200">
+                <div className="min-w-0 leading-tight">
+                  <div className="flex items-center gap-1 truncate font-semibold text-[var(--text)]">
                     {col.isPrimaryKey && (
-                      <KeyRound className="h-3 w-3 shrink-0 text-amber-500" />
+                      <KeyRound className="h-3 w-3 shrink-0 text-[var(--pk)]" />
                     )}
                     <span className="truncate">{col.name}</span>
                   </div>
-                  <div className="truncate font-mono text-[10px] font-normal text-slate-400">
+                  <div className="truncate font-mono text-[10px] font-normal text-[var(--text-muted)]">
                     {col.dataType}
                     {col.isNullable ? ' • NULL' : ''}
                   </div>
                 </div>
-                <span className="shrink-0 text-slate-400">
+                <span className="shrink-0 text-[var(--text-muted)]">
                   {activeSort?.direction === 'asc' ? (
-                    <ArrowUp className="h-3.5 w-3.5 text-indigo-500" />
+                    <ArrowUp className="h-3 w-3 text-[var(--accent)]" />
                   ) : activeSort?.direction === 'desc' ? (
-                    <ArrowDown className="h-3.5 w-3.5 text-indigo-500" />
+                    <ArrowDown className="h-3 w-3 text-[var(--accent)]" />
                   ) : (
                     <ArrowUpDown className="h-3 w-3 opacity-40" />
                   )}
@@ -514,7 +515,7 @@ export const EditableDataGrid: React.FC = () => {
 
             if (isEditing) {
               return (
-                <div className="flex w-full items-center gap-1">
+                <div className="flex w-full items-center gap-1 px-1">
                   <input
                     type="text"
                     autoFocus
@@ -532,7 +533,7 @@ export const EditableDataGrid: React.FC = () => {
                       }
                     }}
                     onBlur={() => commitInlineEdit(row, col, editingCell.draftText)}
-                    className="w-full min-w-0 rounded border border-indigo-500 bg-white px-1.5 py-0.5 font-mono text-xs outline-none dark:bg-slate-950"
+                    className="h-6 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1.5 font-mono text-xs text-[var(--text)] outline-none"
                   />
                   {col.isNullable && (
                     <button
@@ -543,7 +544,7 @@ export const EditableDataGrid: React.FC = () => {
                         setEditingCell(null);
                       }}
                       title={t('grid.setNull')}
-                      className="shrink-0 rounded bg-slate-200 px-1 py-0.5 font-mono text-[9px] text-slate-700 hover:bg-slate-300 dark:bg-slate-700 dark:text-slate-200"
+                      className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                     >
                       NULL
                     </button>
@@ -564,7 +565,7 @@ export const EditableDataGrid: React.FC = () => {
                 }}
                 className={`group/edit flex h-full w-full items-center justify-between gap-1 px-2 ${
                   isModified
-                    ? 'bg-amber-100/70 ring-1 ring-inset ring-amber-400/80 dark:bg-amber-950/50 dark:ring-amber-600/70'
+                    ? 'bg-[var(--warning-subtle)] ring-1 ring-inset ring-[var(--warning-border)]'
                     : ''
                 } ${canEdit ? 'cursor-text' : 'cursor-default'}`}
               >
@@ -583,7 +584,7 @@ export const EditableDataGrid: React.FC = () => {
                     });
                   }}
                   title={t('grid.editLongValue')}
-                  className="shrink-0 rounded p-0.5 text-slate-400 opacity-0 hover:bg-slate-200 hover:text-slate-700 group-hover/edit:opacity-100 dark:hover:bg-slate-700 dark:hover:text-slate-200"
+                  className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] group-hover/edit:opacity-100"
                 >
                   <Maximize2 className="h-3 w-3" />
                 </button>
@@ -623,7 +624,7 @@ export const EditableDataGrid: React.FC = () => {
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: () => 34,
+    estimateSize: () => 28,
     overscan: 15,
   });
 
@@ -631,20 +632,16 @@ export const EditableDataGrid: React.FC = () => {
     horizontal: true,
     count: visibleCols.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: (idx) => visibleCols[idx]?.getSize() ?? 185,
+    estimateSize: (idx) => visibleCols[idx]?.getSize() ?? 180,
     overscan: 4,
   });
 
   if (!dataGridTarget) {
     return (
-      <div className="flex h-full items-center justify-center p-8">
-        <div className="max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center dark:border-slate-700 dark:bg-slate-900">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-sky-50 text-sky-600 dark:bg-sky-950/60 dark:text-sky-300">
-            <Table2 className="h-6 w-6" />
-          </div>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            {t('grid.noTableSelected')}
-          </p>
+      <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] p-8">
+        <div className="max-w-md rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
+          <Table2 className="mx-auto mb-2.5 h-6 w-6 text-[var(--text-muted)]" />
+          <p className="text-xs text-[var(--text-secondary)]">{t('grid.noTableSelected')}</p>
         </div>
       </div>
     );
@@ -654,29 +651,30 @@ export const EditableDataGrid: React.FC = () => {
   const totalWidth = colVirtualizer.getTotalSize();
 
   return (
-    <div className="flex h-full flex-col bg-white dark:bg-slate-900">
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
       {/* Top Action Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2 dark:border-slate-800">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-semibold text-slate-800 dark:bg-slate-800 dark:text-slate-100">
-            <Table2 className="h-3.5 w-3.5 text-sky-500" />
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-2.5 py-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 font-mono text-xs font-medium text-[var(--text)]">
+            <Table2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
             <span>
               {dataGridTarget.database}.{dataGridTarget.schema}.{dataGridTarget.table}
             </span>
           </div>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => void fetchData()}
             disabled={loading}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             {t('common.refresh')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant={showFilters || appliedFilters.length > 0 ? 'secondary' : 'ghost'}
+            size="sm"
             onClick={() => {
               setShowFilters((s) => !s);
               if (!showFilters && draftFilters.length === 0 && data?.columns[0]) {
@@ -685,33 +683,32 @@ export const EditableDataGrid: React.FC = () => {
                 ]);
               }
             }}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
-              showFilters || appliedFilters.length > 0
-                ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300'
-                : 'border-slate-200 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800'
-            }`}
+            className={
+              showFilters || appliedFilters.length > 0 ? 'border-[var(--accent)] text-[var(--text)]' : ''
+            }
           >
             <Filter className="h-3.5 w-3.5" />
             {t('grid.filters')}
             {appliedFilters.length > 0 && (
-              <span className="rounded-full bg-indigo-600 px-1.5 font-mono text-[10px] text-white">
+              <span className="rounded-[var(--radius-sm)] bg-[var(--accent)] px-1 font-mono text-[10px] tabular-nums text-white">
                 {appliedFilters.length}
               </span>
             )}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             onClick={handleAddRow}
             disabled={!data}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
           >
             <Plus className="h-3.5 w-3.5" />
             {t('grid.addRow')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() =>
               openTransfer({
                 connectionId: dataGridTarget.connectionId,
@@ -722,44 +719,43 @@ export const EditableDataGrid: React.FC = () => {
                 table: dataGridTarget.table,
               })
             }
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
           >
-            <Download className="h-3.5 w-3.5 text-sky-500" />
+            <Download className="h-3.5 w-3.5" />
             {t('grid.exportTable')}
-          </button>
+          </Button>
         </div>
 
         {/* Mutation Controls */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {pendingCounts.total > 0 && (
-            <span className="rounded-md bg-amber-100 px-2 py-1 font-mono text-[11px] font-semibold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+            <Badge tone="warning" className="font-mono tabular-nums">
               {t('grid.pendingSummary', {
                 ins: pendingCounts.ins,
                 upd: pendingCounts.upd,
                 del: pendingCounts.del,
               })}
-            </span>
+            </Badge>
           )}
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="sm"
             disabled={pendingCounts.total === 0 || previewLoading}
             onClick={() => void handlePreviewSql()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:hover:bg-slate-800"
           >
             {previewLoading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Code2 className="h-3.5 w-3.5 text-indigo-500" />
+              <Code2 className="h-3.5 w-3.5" />
             )}
             {t('grid.previewSql')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            size="sm"
             disabled={pendingCounts.total === 0 || applying}
             onClick={() => void handleApplyChanges()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-40"
           >
             {applying ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -767,27 +763,27 @@ export const EditableDataGrid: React.FC = () => {
               <Save className="h-3.5 w-3.5" />
             )}
             {t('grid.applyChanges')}
-          </button>
+          </Button>
 
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={pendingCounts.total === 0}
             onClick={clearPendingChanges}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {t('grid.discardChanges')}
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Filter Builder Panel */}
       {showFilters && data && (
-        <div className="shrink-0 space-y-2 border-b border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-950">
+        <div className="shrink-0 space-y-2 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
           {draftFilters.map((f, idx) => {
             const noValue = f.operator === 'isNull' || f.operator === 'isNotNull';
             return (
-              <div key={idx} className="flex flex-wrap items-center gap-2 text-xs">
+              <div key={idx} className="flex flex-wrap items-center gap-1.5 text-xs">
                 <select
                   value={f.column}
                   onChange={(e) =>
@@ -797,7 +793,7 @@ export const EditableDataGrid: React.FC = () => {
                       ),
                     )
                   }
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                  className={selectClasses('font-mono')}
                 >
                   {data.columns.map((c) => (
                     <option key={c.name} value={c.name}>
@@ -817,7 +813,7 @@ export const EditableDataGrid: React.FC = () => {
                       ),
                     )
                   }
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                  className={selectClasses()}
                 >
                   {FILTER_OPERATORS.map((op) => (
                     <option key={op} value={op}>
@@ -844,26 +840,27 @@ export const EditableDataGrid: React.FC = () => {
                       }
                     }}
                     placeholder={t('grid.filterValuePlaceholder')}
-                    className="w-52 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-mono text-xs outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-900"
+                    className={inputClasses('w-52 font-mono')}
                   />
                 )}
 
-                <button
-                  type="button"
+                <Button
+                  variant="danger-ghost"
+                  size="icon-xs"
                   onClick={() =>
                     setDraftFilters((prev) => prev.filter((_, i) => i !== idx))
                   }
-                  className="rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-rose-600 dark:hover:bg-slate-800"
                 >
                   <X className="h-3.5 w-3.5" />
-                </button>
+                </Button>
               </div>
             );
           })}
 
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
+          <div className="flex items-center gap-1.5 pt-0.5">
+            <Button
+              variant="secondary"
+              size="xs"
               onClick={() => {
                 if (!data.columns[0]) return;
                 setDraftFilters((prev) => [
@@ -871,81 +868,80 @@ export const EditableDataGrid: React.FC = () => {
                   { column: data.columns[0].name, operator: 'eq', value: '' },
                 ]);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
             >
               <Plus className="h-3 w-3" />
               {t('grid.addFilter')}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="xs"
               onClick={() => {
                 setPage(1);
                 setAppliedFilters(draftFilters);
               }}
-              className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700"
             >
               {t('grid.applyFilters')}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
               onClick={() => {
                 setDraftFilters([]);
                 setAppliedFilters([]);
                 setPage(1);
               }}
-              className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               {t('grid.clearFilters')}
-            </button>
+            </Button>
           </div>
         </div>
       )}
 
       {/* Warnings / Status Banners */}
       {data && !hasPk && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
-          <AlertTriangle className="h-4 w-4 shrink-0" />
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span>{t('grid.noPkWarning')}</span>
         </div>
       )}
 
       {error && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--danger-border)] bg-[var(--danger-subtle)] px-3 py-1.5 text-xs text-[var(--danger)]">
           <span className="flex items-center gap-2 font-mono">
-            <XCircle className="h-4 w-4 shrink-0" />
+            <XCircle className="h-3.5 w-3.5 shrink-0" />
             {error}
           </span>
-          <button type="button" onClick={() => setError(null)}>
+          <button type="button" onClick={() => setError(null)} className="hover:opacity-75">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {successMsg && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--run-border)] bg-[var(--run-subtle)] px-3 py-1.5 text-xs text-[var(--run)]">
           <span className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             {successMsg}
           </span>
-          <button type="button" onClick={() => setSuccessMsg(null)}>
+          <button type="button" onClick={() => setSuccessMsg(null)} className="hover:opacity-75">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
       )}
 
       {/* Virtualized Table Area */}
-      <div ref={scrollParentRef} className="relative flex-1 min-h-0 overflow-auto">
+      <div ref={scrollParentRef} className="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
         {loading && !data ? (
-          <div className="flex h-full items-center justify-center gap-2 text-xs text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+          <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
             {t('common.loading')}
           </div>
         ) : data ? (
           <div style={{ width: `${totalWidth}px`, position: 'relative' }}>
             {/* Sticky Header */}
             <div
-              className="sticky top-0 z-10 flex border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950"
-              style={{ width: `${totalWidth}px`, height: '42px' }}
+              className="sticky top-0 z-10 flex border-b border-[var(--border)] bg-[var(--bg-surface)]"
+              style={{ width: `${totalWidth}px`, height: '38px' }}
             >
               {colVirtualizer.getVirtualItems().map((vc) => {
                 const header = table.getHeaderGroups()[0]?.headers[vc.index];
@@ -958,9 +954,9 @@ export const EditableDataGrid: React.FC = () => {
                       left: 0,
                       transform: `translateX(${vc.start}px)`,
                       width: `${vc.size}px`,
-                      height: '42px',
+                      height: '38px',
                     }}
-                    className="flex items-center border-r border-slate-200 px-2.5 text-xs dark:border-slate-800"
+                    className="flex items-center border-r border-[var(--border-subtle)] px-2 text-xs"
                   >
                     {flexRender(header.column.columnDef.header, header.getContext())}
                   </div>
@@ -994,12 +990,12 @@ export const EditableDataGrid: React.FC = () => {
                       height: `${vr.size}px`,
                       transform: `translateY(${vr.start}px)`,
                     }}
-                    className={`flex border-b border-slate-100 dark:border-slate-800/70 ${
+                    className={`flex border-b border-[var(--border-subtle)] ${
                       isDeleted
-                        ? 'bg-rose-50/80 line-through opacity-70 dark:bg-rose-950/30'
+                        ? 'bg-[var(--danger-subtle)] line-through opacity-70'
                         : isNew
-                          ? 'bg-emerald-50/50 dark:bg-emerald-950/20'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          ? 'bg-[var(--run-subtle)]'
+                          : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     {colVirtualizer.getVirtualItems().map((vc) => {
@@ -1015,7 +1011,7 @@ export const EditableDataGrid: React.FC = () => {
                             width: `${vc.size}px`,
                             height: `${vr.size}px`,
                           }}
-                          className={`flex items-center overflow-hidden border-r border-slate-100 dark:border-slate-800/50 ${
+                          className={`flex items-center overflow-hidden border-r border-[var(--border-subtle)] ${
                             vc.index === 0 ? 'px-2' : ''
                           }`}
                         >
@@ -1033,8 +1029,8 @@ export const EditableDataGrid: React.FC = () => {
 
       {/* Pagination Footer */}
       {data && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-          <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-3 py-1 text-xs">
+          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
             {t('grid.pageInfo', {
               page: data.page,
               totalPages,
@@ -1044,7 +1040,7 @@ export const EditableDataGrid: React.FC = () => {
           </span>
 
           <div className="flex items-center gap-2">
-            <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               <span>{t('grid.pageSize')}</span>
               <select
                 value={pageSize}
@@ -1052,7 +1048,7 @@ export const EditableDataGrid: React.FC = () => {
                   setPageSize(Number(e.target.value));
                   setPage(1);
                 }}
-                className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                className={selectClasses('h-6 px-1.5 font-mono text-[11px] tabular-nums')}
               >
                 {[50, 100, 500, 1000, 5000, 50000].map((sz) => (
                   <option key={sz} value={sz}>
@@ -1062,24 +1058,24 @@ export const EditableDataGrid: React.FC = () => {
               </select>
             </label>
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
               disabled={page <= 1 || loading}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t('grid.prevPage')}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="xs"
               disabled={page >= totalPages || loading}
               onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-xs hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800"
             >
               {t('grid.nextPage')}
               <ChevronRight className="h-3.5 w-3.5" />
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -1106,16 +1102,20 @@ export const EditableDataGrid: React.FC = () => {
 
       {/* SQL Dry-Run Preview Modal */}
       {previewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--backdrop)' }}
+        >
+          <div className="wb-elevated flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--radius-lg)]">
+            <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
               <div className="flex items-center gap-2">
-                <Code2 className="h-4 w-4 text-indigo-500" />
-                <h3 className="text-sm font-semibold">{t('grid.previewTitle')}</h3>
+                <Code2 className="h-4 w-4 text-[var(--text-secondary)]" />
+                <h3 className="text-xs font-semibold text-[var(--text)]">{t('grid.previewTitle')}</h3>
               </div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
                   onClick={async () => {
                     try {
                       await navigator.clipboard.writeText(previewModal.sql);
@@ -1125,48 +1125,41 @@ export const EditableDataGrid: React.FC = () => {
                       // ignore
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
                 >
                   {copiedSql ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    <Check className="h-3 w-3 text-[var(--run)]" />
                   ) : (
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-3 w-3" />
                   )}
                   {copiedSql ? t('common.copied') : t('common.copy')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewModal(null)}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                </Button>
+                <Button variant="ghost" size="icon-xs" onClick={() => setPreviewModal(null)}>
+                  <X className="h-3.5 w-3.5" />
+                </Button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto p-4 space-y-3">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {t('grid.previewHint')}
-              </p>
-              <pre className="overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
+            <div className="flex-1 space-y-3 overflow-auto bg-[var(--bg-elevated)] p-4">
+              <p className="text-xs text-[var(--text-muted)]">{t('grid.previewHint')}</p>
+              <pre className="overflow-x-auto rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-canvas)] p-3 font-mono text-xs leading-relaxed text-[var(--text)]">
                 {previewModal.sql}
               </pre>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 px-4 py-3 dark:border-slate-800">
-              <button
-                type="button"
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--bg-app)] px-4 py-2.5">
+              <Button
+                variant="secondary"
+                size="sm"
                 disabled={applying}
                 onClick={() => setPreviewModal(null)}
-                className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800"
               >
                 {t('common.close')}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={applying}
                 onClick={() => void handleApplyChanges()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {applying ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1174,7 +1167,7 @@ export const EditableDataGrid: React.FC = () => {
                   <Save className="h-3.5 w-3.5" />
                 )}
                 {t('grid.applyChanges')}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

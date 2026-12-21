@@ -2,44 +2,229 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  color-scheme: light;
+
+  /* Classic Workbench — Light Theme (IntelliJ / DataGrip Light) */
+  --bg-app: #f2f3f5;
+  --bg-sidebar: #f5f6f8;
+  --bg-canvas: #ffffff;
+  --bg-surface: #f7f8fa;
+  --bg-elevated: #ffffff;
+  --bg-hover: #e6e8ec;
+  --bg-selected: #d4e2ff;
+
+  --border: #d3d5db;
+  --border-subtle: #e3e5e9;
+  --border-strong: #b9bcc4;
+
+  --text: #1f2328;
+  --text-secondary: #4c515a;
+  --text-muted: #636973;
+
+  --accent: #3574f0;
+  --accent-hover: #2964d8;
+  --accent-subtle: rgba(53, 116, 240, 0.10);
+  --accent-border: rgba(53, 116, 240, 0.36);
+
+  --run: #369650;
+  --run-hover: #2d7e43;
+  --run-subtle: rgba(54, 150, 80, 0.10);
+  --run-border: rgba(54, 150, 80, 0.36);
+
+  --danger: #cf3b49;
+  --danger-fill: #b92d3a;
+  --danger-hover: #a32430;
+  --danger-subtle: rgba(207, 59, 73, 0.10);
+  --danger-border: rgba(207, 59, 73, 0.36);
+
+  --warning: #b47412;
+  --warning-subtle: rgba(180, 116, 18, 0.10);
+  --warning-border: rgba(180, 116, 18, 0.36);
+
+  --pk: #b07b10;
+  --pk-border: rgba(176, 123, 16, 0.40);
+
+  /* Radii */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Shadows — ONLY for floating elements (modals, popovers, context menus, ERD cards) */
+  --shadow-elevated: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+  --shadow-popover: 0 4px 16px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-erd-card: 0 1px 2px rgba(15, 23, 42, 0.08);
+  --backdrop: rgba(15, 23, 42, 0.42);
+
+  /* Scrollbars */
+  --scrollbar-thumb: rgba(99, 105, 115, 0.30);
+  --scrollbar-thumb-hover: rgba(99, 105, 115, 0.50);
+
+  /* ERD Canvas & MiniMap */
+  --erd-dot: rgba(185, 188, 196, 0.55);
+  --erd-minimap-node: rgba(140, 145, 153, 0.48);
+  --erd-minimap-mask: rgba(242, 243, 245, 0.68);
+}
+
+html.dark {
+  color-scheme: dark;
+
+  /* Classic Workbench — Dark Theme (JetBrains New UI / DataGrip Dark) */
+  --bg-app: #2b2d30;
+  --bg-sidebar: #2b2d30;
+  --bg-canvas: #1e1f22;
+  --bg-surface: #26282e;
+  --bg-elevated: #2b2d30;
+  --bg-hover: #35383e;
+  --bg-selected: #2e436e;
+
+  --border: #393b40;
+  --border-subtle: #313338;
+  --border-strong: #4e5157;
+
+  --text: #dfe1e5;
+  --text-secondary: #a8adb5;
+  --text-muted: #8c9199;
+
+  --accent: #3574f0;
+  --accent-hover: #4682fa;
+  --accent-subtle: rgba(53, 116, 240, 0.16);
+  --accent-border: rgba(53, 116, 240, 0.40);
+
+  --run: #57965c;
+  --run-hover: #66a86b;
+  --run-subtle: rgba(87, 150, 92, 0.14);
+  --run-border: rgba(87, 150, 92, 0.40);
+
+  --danger: #db5c5c;
+  --danger-fill: #c74a4a;
+  --danger-hover: #b53f3f;
+  --danger-subtle: rgba(219, 92, 92, 0.14);
+  --danger-border: rgba(219, 92, 92, 0.40);
+
+  --warning: #e0a94f;
+  --warning-subtle: rgba(224, 169, 79, 0.14);
+  --warning-border: rgba(224, 169, 79, 0.40);
+
+  --pk: #d9a441;
+  --pk-border: rgba(217, 164, 65, 0.42);
+
+  --shadow-elevated: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.42), 0 1px 4px rgba(0, 0, 0, 0.25);
+  --shadow-erd-card: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --backdrop: rgba(0, 0, 0, 0.56);
+
+  --scrollbar-thumb: rgba(140, 145, 153, 0.28);
+  --scrollbar-thumb-hover: rgba(140, 145, 153, 0.48);
+
+  --erd-dot: rgba(78, 81, 87, 0.42);
+  --erd-minimap-node: rgba(140, 145, 153, 0.38);
+  --erd-minimap-mask: rgba(30, 31, 34, 0.68);
+}
+
 @layer base {
-  html {
-    color-scheme: light;
-  }
-
-  html.dark {
-    color-scheme: dark;
-  }
-
   html,
   body,
   #root {
     height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text);
+    font-family: 'Inter', 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--accent);
+  }
+
+  select option {
+    background-color: var(--bg-elevated);
+    color: var(--text);
   }
 }
 
-/* React Flow ERD theme polish */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Workbench surface utilities */
+.wb-elevated {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-elevated);
+}
+
+.wb-popover {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-popover);
+}
+
+/* React Flow ERD Classic Workbench styling */
 .react-flow__controls {
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-popover);
+}
+
+.react-flow__controls-button {
+  background: var(--bg-elevated) !important;
+  border-bottom: 1px solid var(--border-subtle) !important;
+  color: var(--text-secondary) !important;
+  fill: var(--text-secondary) !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text) !important;
+  fill: var(--text) !important;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
 }
 
 .react-flow__minimap {
-  border-radius: 0.75rem;
+  border-radius: var(--radius-md);
   overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.12);
+  border: 1px solid var(--border);
+  background: var(--bg-surface) !important;
+  box-shadow: var(--shadow-popover);
 }
 
 .react-flow__handle.connectingto {
-  background: #10b981 !important;
+  background: var(--run) !important;
   opacity: 1 !important;
   transform: scale(1.3);
 }
