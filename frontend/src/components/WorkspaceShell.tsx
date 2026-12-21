@@ -20,6 +20,7 @@ import { translate, type TranslationKey } from '../i18n';
 import { canAccessAdminPanel, useAppStore } from '../store/useAppStore';
 import type { WorkspaceTab } from '../types/api';
 import { ConnectionScreen } from './ConnectionScreen';
+import { ErrorBoundary } from './ErrorBoundary';
 import { ObjectExplorer } from './ObjectExplorer';
 
 const SqlIde = lazy(() => import('./SqlIde').then((m) => ({ default: m.SqlIde })));
@@ -210,14 +211,20 @@ export const WorkspaceShell: React.FC = () => {
 
           {/* Active Workspace Content */}
           <div className="flex-1 min-h-0 overflow-hidden">
-            <Suspense fallback={tabLoadingFallback}>
-              {activeTab === 'sql' && <SqlIde />}
-              {activeTab === 'data' && <EditableDataGrid />}
-              {activeTab === 'designer' && <TableDesigner />}
-              {activeTab === 'erd' && <ErdEditor />}
-              {activeTab === 'transfer' && <DataTransferWizard />}
-              {activeTab === 'admin' && canSeeAdminTab && <AdminPanel />}
-            </Suspense>
+            <ErrorBoundary
+              key={activeTab}
+              locale={locale}
+              moduleName={tabs.find((tab) => tab.id === activeTab)?.label}
+            >
+              <Suspense fallback={tabLoadingFallback}>
+                {activeTab === 'sql' && <SqlIde />}
+                {activeTab === 'data' && <EditableDataGrid />}
+                {activeTab === 'designer' && <TableDesigner />}
+                {activeTab === 'erd' && <ErdEditor />}
+                {activeTab === 'transfer' && <DataTransferWizard />}
+                {activeTab === 'admin' && canSeeAdminTab && <AdminPanel />}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>

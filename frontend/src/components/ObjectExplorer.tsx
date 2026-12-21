@@ -86,8 +86,7 @@ export const ObjectExplorer: React.FC = () => {
     loadCapabilities,
     metadataRefreshToken,
     lastSchemaChange,
-    databasesRefreshToken,
-    databasesRefreshConnId,
+    databasesByConnection,
     setDatabasesCache,
     setSchemasCache,
     setTablesCache,
@@ -135,12 +134,8 @@ export const ObjectExplorer: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metadataRefreshToken]);
 
-  // Auto-refresh databases list after Create / Drop Database in Admin Panel
-  useEffect(() => {
-    if (!databasesRefreshToken || !databasesRefreshConnId) return;
-    void loadDatabases(databasesRefreshConnId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [databasesRefreshToken]);
+  // Database list refreshes are handled directly by useAppStore.refreshDatabases(connId)
+  // via notifyDatabasesChanged / SQL DDL auto-refresh so Object Explorer updates even when collapsed.
 
   // Close context menu on outside click / escape
   useEffect(() => {
@@ -443,7 +438,7 @@ export const ObjectExplorer: React.FC = () => {
           const connOpen = !!expanded[connKey];
           const connMeta = metadata[conn.id];
           const isActive = activeConnectionId === conn.id;
-          const databases = (connMeta?.databases ?? []).filter(
+          const databases = (databasesByConnection[conn.id] ?? connMeta?.databases ?? []).filter(
             (db) =>
               (showSystem || !db.isSystem || db.name === conn.database) &&
               (!accessibleOnly || db.hasAccess !== false),

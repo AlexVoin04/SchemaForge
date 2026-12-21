@@ -29,6 +29,7 @@ export interface ErdFkEdgeData extends Record<string, unknown> {
     deletedBadge: string;
   };
   onHover: (edgeId: string | null) => void;
+  onSelect: (edgeId: string) => void;
   onDeleteFk: (edgeId: string) => void;
   onRestoreFk: (edgeId: string) => void;
 }
@@ -86,15 +87,20 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
 
   return (
     <>
-      {/* Wide transparent hover hit target */}
+      {/* Wide transparent hover & click hit target */}
       <path
         d={edgePath}
         fill="none"
         stroke="transparent"
         strokeWidth={18}
-        className="cursor-pointer"
+        className="react-flow__edge-interaction cursor-pointer"
+        style={{ pointerEvents: 'stroke' }}
         onMouseEnter={() => data.onHover(id)}
         onMouseLeave={() => data.onHover(null)}
+        onClick={(e) => {
+          e.stopPropagation();
+          data.onSelect(id);
+        }}
       />
 
       <BaseEdge
@@ -104,7 +110,7 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
         markerEnd={markerEnd}
         style={{
           stroke: strokeColor,
-          strokeWidth: isActive ? 2.5 : 1.6,
+          strokeWidth: isActive ? 2.6 : 1.6,
           strokeDasharray: data.status === 'deleted' ? '6 4' : undefined,
           transition: 'stroke 150ms, stroke-width 150ms',
           pointerEvents: 'none',
@@ -117,13 +123,18 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
             position: 'absolute',
             transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
             pointerEvents: 'all',
+            zIndex: isActive ? 1001 : 10,
           }}
           className="nodrag nopan"
           onMouseEnter={() => data.onHover(id)}
           onMouseLeave={() => data.onHover(null)}
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onSelect(id);
+          }}
         >
           {isActive ? (
-            <div className="flex flex-col items-center gap-1 rounded-xl border border-slate-300 bg-white/95 px-2.5 py-1.5 text-[10px] shadow-lg backdrop-blur-xs dark:border-slate-700 dark:bg-slate-900/95">
+            <div className="flex flex-col items-center gap-1 rounded-xl border-2 border-indigo-400/90 bg-white px-2.5 py-1.5 text-[10px] shadow-2xl ring-2 ring-indigo-500/20 dark:border-indigo-500/80 dark:bg-slate-900">
               <div className="flex items-center gap-1.5">
                 <span
                   className={`rounded px-1 py-0.2 font-mono text-[9px] font-bold ${
@@ -147,7 +158,10 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                   <button
                     type="button"
                     title={data.labels.undoDeleteFk}
-                    onClick={() => data.onRestoreFk(id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      data.onRestoreFk(id);
+                    }}
                     className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60"
                   >
                     <RotateCcw className="h-3 w-3" />
@@ -156,25 +170,28 @@ const ErdFkEdgeComponent: React.FC<EdgeProps<ErdFkEdgeType>> = ({
                   <button
                     type="button"
                     title={data.labels.deleteFk}
-                    onClick={() => data.onDeleteFk(id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      data.onDeleteFk(id);
+                    }}
                     className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
                 )}
               </div>
-              <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400">
+              <div className="whitespace-nowrap font-mono text-[9px] text-slate-600 dark:text-slate-300">
                 {data.sourceColumn} → {data.targetColumn} · DEL: {data.onDelete} · UPD: {data.onUpdate}
               </div>
             </div>
           ) : (
             <div
-              className={`rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold shadow-xs ${
+              className={`cursor-pointer rounded border px-1.5 py-0.2 font-mono text-[9px] font-semibold shadow-xs transition hover:border-indigo-400 hover:text-indigo-600 ${
                 data.status === 'deleted'
                   ? 'border-rose-300 bg-rose-50 text-rose-700 line-through dark:border-rose-800 dark:bg-rose-950/90 dark:text-rose-300'
                   : data.status === 'added'
                     ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-300'
-                    : 'border-slate-200 bg-white/90 text-slate-500 dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-400'
+                    : 'border-slate-200 bg-white/95 text-slate-500 dark:border-slate-700 dark:bg-slate-900/95 dark:text-slate-400'
               }`}
             >
               {data.cardinality}

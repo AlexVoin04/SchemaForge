@@ -20,6 +20,7 @@ import {
   MessageSquare,
   Play,
   Plus,
+  Server,
   Square,
   Table2,
   Trash2,
@@ -32,6 +33,10 @@ import { type SqlTab, useAppStore } from '../store/useAppStore';
 import type { CellValue, ResultSet } from '../types/api';
 import type * as MonacoTypes from 'monaco-editor';
 import { ensureMonacoSqlSetup, monaco } from '../utils/monacoSetup';
+import {
+  containsDatabaseDdl,
+  getAccessibleDatabasesForConnection,
+} from '../utils/sqlHelpers';
 import { CellValueModal, renderCellDisplay } from './CellRenderer';
 import { ExplainPlanViewer } from './ExplainPlanViewer';
 
@@ -220,7 +225,7 @@ export const SqlIde: React.FC = () => {
     sqlTabs,
     activeSqlTabId,
     queryHistory,
-    metadata,
+    databasesByConnection,
     openSqlTab,
     closeSqlTab,
     setActiveSqlTabId,
@@ -229,7 +234,8 @@ export const SqlIde: React.FC = () => {
     addQueryHistory,
     clearQueryHistory,
     openTransfer,
-    notifyDatabasesChanged,
+    refreshDatabases,
+    refreshCapabilities,
   } = useAppStore();
 
   const t = useCallback(
@@ -262,16 +268,44 @@ export const SqlIde: React.FC = () => {
   const tabConn =
     connections.find((c) => c.id === activeTab?.connectionId) ?? connections[0] ?? null;
 
-  const availableDatabases = useMemo(() => {
-    if (!tabConn) return [];
-    const cached = metadata[tabConn.id]?.databases;
-    if (cached && cached.length > 0) {
-      const accessible = cached.filter((d) => d.hasAccess !== false);
-      const source = accessible.length > 0 ? accessible : cached;
-      return source.map((d) => d.name);
+  // Ensure databases for this tab's connection are loaded even if Object Explorer hasn't expanded it yet
+  const tabConnId = tabConn?.id ?? '';
+  const hasDatabasesLoaded = Boolean(tabConnId && databasesByConnection[tabConnId]);
+  useEffect(() => {
+    if (tabConnId && !hasDatabasesLoaded) {
+      void refreshDatabases(tabConnId);
     }
-    return tabConn.database ? [tabConn.database] : [];
-  }, [metadata, tabConn]);
+  }, [tabConnId, hasDatabasesLoaded, refreshDatabases]);
+
+  // Strictly isolated per tab.connectionId and filtered to hasAccess === true
+  const availableDatabases = useMemo(() => {
+    if (!tabConn || !activeTab) return [];
+    return getAccessibleDatabasesForConnection(databasesByConnection, tabConn.id, {
+      defaultDatabase: tabConn.database,
+      currentDatabase: activeTab.database,
+    });
+  }, [databasesByConnection, tabConn, activeTab]);
+
+  const handleSwitchTabConnection = useCallback(
+    (tabId: string, newConnId: string) => {
+      const targetConn = connections.find((c) => c.id === newConnId);
+      if (!targetConn) return;
+      const accessible = getAccessibleDatabasesForConnection(databasesByConnection, newConnId, {
+        defaultDatabase: targetConn.database,
+      });
+      const nextDb = accessible.includes(targetConn.database)
+        ? targetConn.database
+        : (accessible[0] ?? targetConn.database);
+      updateSqlTab(tabId, {
+        connectionId: newConnId,
+        database: nextDb,
+      });
+      if (!databasesByConnection[newConnId]) {
+        void refreshDatabases(newConnId);
+      }
+    },
+    [connections, databasesByConnection, refreshDatabases, updateSqlTab],
+  );
 
   // Apply Monaco error markers whenever tab error changes
   useEffect(() => {
@@ -324,10 +358,14 @@ export const SqlIde: React.FC = () => {
           ? crypto.randomUUID()
           : `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+      const hasDbDdl = containsDatabaseDdl(sqlToRun);
+
       updateSqlTab(tab.id, {
         running: true,
         activeQueryId: queryId,
         error: null,
+        result: null,
+        activeResultSetIndex: 0,
       });
 
       const startedAt = performance.now();
@@ -357,11 +395,6 @@ export const SqlIde: React.FC = () => {
           durationMs: res.executionTimeMs,
           rowCount: totalRows,
         });
-
-        // Auto-refresh Object Explorer databases & capabilities after CREATE/DROP DATABASE
-        if (/\b(?:create|drop)\s+database\b/i.test(sqlToRun)) {
-          notifyDatabasesChanged(tab.connectionId);
-        }
       } catch (err) {
         const durationMs = Math.round(performance.now() - startedAt);
         const cancelled = err instanceof ApiError && err.code === 'QUERY_CANCELLED';
@@ -383,6 +416,7 @@ export const SqlIde: React.FC = () => {
         updateSqlTab(tab.id, {
           running: false,
           activeQueryId: null,
+          result: null,
           error: errorState,
           bottomTab: 'messages',
         });
@@ -398,9 +432,15 @@ export const SqlIde: React.FC = () => {
         });
       } finally {
         setStopping(false);
+        // Always refresh databases & capabilities after CREATE/DROP/ALTER DATABASE,
+        // even if a subsequent batch in a GO-separated script failed.
+        if (hasDbDdl) {
+          void refreshDatabases(tab.connectionId);
+          void refreshCapabilities(tab.connectionId);
+        }
       }
     },
-    [addQueryHistory, getSqlToExecute, notifyDatabasesChanged, t, updateSqlTab],
+    [addQueryHistory, getSqlToExecute, refreshCapabilities, refreshDatabases, t, updateSqlTab],
   );
 
   // Support autoRun when opened via Object Explorer "Select Top 1000 Rows"
@@ -430,6 +470,7 @@ export const SqlIde: React.FC = () => {
     if (!activeTab) return;
     const sqlToExplain = getSqlToExecute().trim();
     if (!sqlToExplain) return;
+    const hasDbDdl = analyze && containsDatabaseDdl(sqlToExplain);
 
     updateSqlTab(activeTab.id, {
       explainLoading: true,
@@ -467,6 +508,11 @@ export const SqlIde: React.FC = () => {
         error: errorState,
         bottomTab: 'messages',
       });
+    } finally {
+      if (hasDbDdl) {
+        void refreshDatabases(activeTab.connectionId);
+        void refreshCapabilities(activeTab.connectionId);
+      }
     }
   };
 
@@ -509,6 +555,13 @@ export const SqlIde: React.FC = () => {
         {sqlTabs.map((tab) => {
           const isActive = tab.id === activeTab.id;
           const isRenaming = renamingTabId === tab.id;
+          const boundConn = connections.find((c) => c.id === tab.connectionId);
+          const connTag = boundConn
+            ? `${boundConn.username}@${boundConn.host} · ${tab.database}`
+            : tab.database;
+          const fullTooltip = boundConn
+            ? `${boundConn.username}@${boundConn.host}:${boundConn.port} / ${tab.database} — ${t('sql.renameTabPrompt')}`
+            : t('sql.renameTabPrompt');
           return (
             <div
               key={tab.id}
@@ -517,8 +570,8 @@ export const SqlIde: React.FC = () => {
                 setRenamingTabId(tab.id);
                 setRenameDraft(tab.title);
               }}
-              title={t('sql.renameTabPrompt')}
-              className={`group flex cursor-pointer items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1.5 text-xs transition ${
+              title={fullTooltip}
+              className={`group flex cursor-pointer items-center gap-1.5 rounded-t-lg border border-b-0 px-2.5 py-1.5 text-xs transition shrink-0 ${
                 isActive
                   ? 'border-slate-200 bg-white font-medium text-indigo-600 dark:border-slate-800 dark:bg-slate-900 dark:text-indigo-300'
                   : 'border-transparent text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800/70'
@@ -549,8 +602,8 @@ export const SqlIde: React.FC = () => {
               ) : (
                 <span className="max-w-[140px] truncate">{tab.title}</span>
               )}
-              <span className="rounded bg-slate-200/70 px-1 font-mono text-[9px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                {tab.database}
+              <span className="max-w-[180px] truncate rounded bg-slate-200/70 px-1.5 py-0.2 font-mono text-[9px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                {connTag}
               </span>
               {sqlTabs.length > 1 && (
                 <button
@@ -570,7 +623,7 @@ export const SqlIde: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => openSqlTab()}
+          onClick={() => openSqlTab({ connectionId: activeConnectionId ?? connections[0]?.id })}
           title={t('sql.newTab')}
           className="mb-1 ml-1 rounded-md p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
         >
@@ -607,11 +660,16 @@ export const SqlIde: React.FC = () => {
             <span>{stopping ? t('sql.stopping') : t('sql.stop')}</span>
           </button>
 
-          {/* Explain Buttons */}
+          {/* Engine-aware Explain Plan Buttons */}
           <button
             type="button"
             disabled={activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
             onClick={() => void handleExplain(false)}
+            title={
+              tabConn.engine === 'mssql'
+                ? t('sql.explainMssqlEstimatedTooltip')
+                : t('sql.explainPgEstimatedTooltip')
+            }
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             {activeTab.explainLoading ? (
@@ -619,17 +677,26 @@ export const SqlIde: React.FC = () => {
             ) : (
               <GitBranch className="h-3.5 w-3.5 text-indigo-500" />
             )}
-            <span>{t('sql.explain')}</span>
+            <span>
+              {tabConn.engine === 'mssql' ? t('sql.explainMssqlEstimated') : t('sql.explain')}
+            </span>
           </button>
 
           <button
             type="button"
             disabled={activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
             onClick={() => void handleExplain(true)}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            title={
+              tabConn.engine === 'mssql'
+                ? t('sql.explainMssqlActualTooltip')
+                : t('sql.explainPgActualTooltip')
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
           >
             <GitBranch className="h-3.5 w-3.5 text-amber-500" />
-            <span>{t('sql.explainAnalyze')}</span>
+            <span>
+              {tabConn.engine === 'mssql' ? t('sql.explainMssqlActual') : t('sql.explainAnalyze')}
+            </span>
           </button>
 
           {/* Export current query result */}
@@ -670,6 +737,34 @@ export const SqlIde: React.FC = () => {
             <FileCode2 className="h-3.5 w-3.5 text-indigo-500" />
             <span>{t('sql.runScriptFile')}</span>
           </button>
+
+          {/* Per-tab Connection Binding & Switcher */}
+          <div
+            title={`${tabConn.username}@${tabConn.host}:${tabConn.port}`}
+            className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30"
+          >
+            <Server className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden sm:inline text-emerald-800/80 dark:text-emerald-300/80">
+              {t('sql.connectionLabel')}
+            </span>
+            {connections.length > 1 ? (
+              <select
+                value={tabConn.id}
+                onChange={(e) => handleSwitchTabConnection(activeTab.id, e.target.value)}
+                className="max-w-[180px] truncate bg-transparent font-mono text-xs font-medium text-emerald-900 outline-none dark:bg-slate-950 dark:text-emerald-200"
+              >
+                {connections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.username}@{c.host} ({c.engine === 'mssql' ? 'MSSQL' : 'PG'})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="max-w-[160px] truncate font-mono text-xs font-medium text-emerald-900 dark:text-emerald-200">
+                {tabConn.username}@{tabConn.host}
+              </span>
+            )}
+          </div>
 
           {/* Per-tab Database Binding */}
           <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950">
@@ -927,7 +1022,14 @@ export const SqlIde: React.FC = () => {
             )}
 
             {activeTab.bottomTab === 'plan' && (
-              <ExplainPlanViewer plan={activeTab.explain} locale={locale} />
+              <ExplainPlanViewer
+                plan={activeTab.explain}
+                loading={activeTab.explainLoading}
+                engine={tabConn.engine}
+                locale={locale}
+                canRun={!activeTab.running && !activeTab.explainLoading && Boolean(activeTab.sql.trim())}
+                onRunExplain={(analyze) => void handleExplain(analyze)}
+              />
             )}
           </div>
         </div>

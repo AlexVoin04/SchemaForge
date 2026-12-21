@@ -282,6 +282,7 @@ interface AppState {
   databasesRefreshToken: number;
   databasesRefreshConnId: string | null;
   capabilitiesByConn: Record<string, ConnectionCapabilities>;
+  databasesByConnection: Record<string, DatabaseInfo[]>;
 
   // Stage 2: Metadata cache (shared between Object Explorer & Monaco Autocomplete)
   metadata: Record<string, ConnectionMetadataCache>;
@@ -348,6 +349,8 @@ interface AppState {
   openTransfer: (target: Omit<TransferTarget, 'refreshToken'>) => void;
   openAdmin: (target: Omit<AdminTarget, 'refreshToken'>) => void;
   notifyDatabasesChanged: (connId: string) => void;
+  refreshDatabases: (connId: string) => Promise<DatabaseInfo[] | null>;
+  refreshCapabilities: (connId: string) => Promise<ConnectionCapabilities | null>;
   loadCapabilities: (connId: string) => Promise<ConnectionCapabilities | null>;
 
   // Metadata cache actions
@@ -410,6 +413,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   databasesRefreshToken: 0,
   databasesRefreshConnId: null,
   capabilitiesByConn: {},
+  databasesByConnection: {},
   metadata: {},
 
   bootstrap: async () => {
@@ -437,10 +441,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeSqlTabId: initialTabs[0]?.id ?? null,
       });
 
-      // Fetch capabilities for all restored connections in parallel
+      // Fetch capabilities & databases for all restored connections in parallel
       if (conns.connections.length > 0) {
         await Promise.all(
-          conns.connections.map((c) => get().loadCapabilities(c.id)),
+          conns.connections.flatMap((c) => [
+            get().loadCapabilities(c.id),
+            get().refreshDatabases(c.id),
+          ]),
         );
       }
     } catch (err) {
@@ -550,18 +557,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    const [session, caps] = await Promise.all([
+    const [session, caps, dbsRes] = await Promise.all([
       apiClient.fetchSession().catch(() => null),
       apiClient.getCapabilities(res.connection.id).catch(() => null),
+      apiClient.listDatabases(res.connection.id).catch(() => null),
     ]);
     set((state) => {
-      const nextTabs =
-        state.sqlTabs.length === 0 ? [createSqlTabObj(res.connection)] : state.sqlTabs;
-      const nextActiveSql =
-        state.sqlTabs.length === 0 ? nextTabs[0].id : state.activeSqlTabId;
+      const newTab = createSqlTabObj(res.connection);
+      const nextTabs = [...state.sqlTabs, newTab];
       const nextCaps = caps
         ? { ...state.capabilitiesByConn, [res.connection.id]: caps }
         : state.capabilitiesByConn;
+      const nextDbsByConn = dbsRes
+        ? { ...state.databasesByConnection, [res.connection.id]: dbsRes.databases }
+        : state.databasesByConnection;
+      const prevMeta = state.metadata[res.connection.id] ?? emptyMetaCache();
+      const nextMetadata = dbsRes
+        ? {
+            ...state.metadata,
+            [res.connection.id]: { ...prevMeta, databases: dbsRes.databases },
+          }
+        : state.metadata;
       const nextActiveTab =
         state.activeTab === 'admin' && !canAccessAdminPanel(caps) ? 'sql' : state.activeTab;
       return {
@@ -571,8 +587,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         showNewConnectionModal: false,
         session,
         capabilitiesByConn: nextCaps,
+        databasesByConnection: nextDbsByConn,
+        metadata: nextMetadata,
         sqlTabs: nextTabs,
-        activeSqlTabId: nextActiveSql,
+        activeSqlTabId: newTab.id,
       };
     });
   },
@@ -592,6 +610,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       const remainingTabs = state.sqlTabs.filter((t) => t.connectionId !== id);
       const nextMetadata = { ...state.metadata };
       delete nextMetadata[id];
+      const nextDbsByConn = { ...state.databasesByConnection };
+      delete nextDbsByConn[id];
       const nextCaps = { ...state.capabilitiesByConn };
       delete nextCaps[id];
       const nextActiveCaps = nextActive ? nextCaps[nextActive] : undefined;
@@ -617,6 +637,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeTab: nextActiveTab,
         session,
         capabilitiesByConn: nextCaps,
+        databasesByConnection: nextDbsByConn,
         sqlTabs: remainingTabs,
         activeSqlTabId:
           state.activeSqlTabId && remainingTabs.some((t) => t.id === state.activeSqlTabId)
@@ -671,6 +692,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         databasesRefreshToken: 0,
         databasesRefreshConnId: null,
         capabilitiesByConn: {},
+        databasesByConnection: {},
         metadataRefreshToken: 0,
         lastSchemaChange: null,
         erdWorkspaceByConn: {},
@@ -822,7 +844,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       databasesRefreshToken: state.databasesRefreshToken + 1,
       databasesRefreshConnId: connId,
     }));
-    void get().loadCapabilities(connId);
+    void get().refreshDatabases(connId);
+    void get().refreshCapabilities(connId);
+  },
+
+  refreshDatabases: async (connId) => {
+    if (!connId) return null;
+    try {
+      const res = await apiClient.listDatabases(connId);
+      get().setDatabasesCache(connId, res.databases);
+      return res.databases;
+    } catch {
+      return null;
+    }
+  },
+
+  refreshCapabilities: async (connId) => {
+    return get().loadCapabilities(connId);
   },
 
   loadCapabilities: async (connId) => {
@@ -852,6 +890,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const prev = state.metadata[connId] ?? emptyMetaCache();
       return {
+        databasesByConnection: {
+          ...state.databasesByConnection,
+          [connId]: databases,
+        },
         metadata: {
           ...state.metadata,
           [connId]: { ...prev, databases },
@@ -943,7 +985,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const next = { ...state.metadata };
       delete next[connId];
-      return { metadata: next };
+      const nextDbs = { ...state.databasesByConnection };
+      delete nextDbs[connId];
+      return { metadata: next, databasesByConnection: nextDbs };
     });
   },
 }));

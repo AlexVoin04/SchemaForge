@@ -1543,9 +1543,11 @@ impl DatabaseDriver for MssqlDriver {
         options: ExplainOptions,
     ) -> Result<ExplainResult, DbError> {
         let batches = split_batches(DbEngine::Mssql, sql);
-        let first = batches.first().ok_or_else(|| {
-            DbError::InvalidConfig("SQL query must not be empty for EXPLAIN".to_string())
-        })?;
+        if batches.is_empty() {
+            return Err(DbError::InvalidConfig(
+                "SQL query must not be empty for EXPLAIN".to_string(),
+            ));
+        }
 
         let pool = self.acquire_pool().await?;
         let mut conn = pool.get().await.map_err(map_bb8_error)?;
@@ -1567,14 +1569,38 @@ impl DatabaseDriver for MssqlDriver {
                 .await
                 .map_err(map_tiberius_error)?;
 
-            let plan_res = conn
-                .client
-                .simple_query(&first.sql)
-                .await
-                .map_err(|e| map_tiberius_error_in_batch(e, Some(first)))?
-                .into_results()
-                .await
-                .map_err(|e| map_tiberius_error_in_batch(e, Some(first)));
+            let mut xml_plans: Vec<String> = Vec::new();
+            let mut batch_err: Option<DbError> = None;
+
+            for batch in &batches {
+                let batch_res = match conn.client.simple_query(&batch.sql).await {
+                    Ok(stream) => stream
+                        .into_results()
+                        .await
+                        .map_err(|e| map_tiberius_error_in_batch(e, Some(batch))),
+                    Err(e) => Err(map_tiberius_error_in_batch(e, Some(batch))),
+                };
+
+                match batch_res {
+                    Ok(all_sets) => {
+                        for result_set in all_sets {
+                            for row in result_set {
+                                for idx in 0..row.len() {
+                                    if let CellValue::Text(text) = decode_mssql_cell(&row, idx) {
+                                        if text.contains("<ShowPlanXML") {
+                                            xml_plans.push(text);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        batch_err = Some(e);
+                        break;
+                    }
+                }
+            }
 
             // Always reset SHOWPLAN/STATISTICS XML mode before returning connection to pool
             let off_ok = match conn.client.simple_query(off_cmd).await {
@@ -1585,28 +1611,23 @@ impl DatabaseDriver for MssqlDriver {
                 conn.broken = true;
             }
 
-            let all_sets = plan_res?;
-            let mut xml_plan: Option<String> = None;
-
-            for result_set in all_sets {
-                for row in result_set {
-                    for idx in 0..row.len() {
-                        if let CellValue::Text(text) = decode_mssql_cell(&row, idx) {
-                            if text.contains("<ShowPlanXML") {
-                                xml_plan = Some(text);
-                                break;
-                            }
-                        }
-                    }
-                    if xml_plan.is_some() {
-                        break;
-                    }
-                }
+            if let Some(err) = batch_err {
+                return Err(err);
             }
 
-            let raw_xml = xml_plan.ok_or_else(|| {
-                DbError::Internal("SQL Server did not return a SHOWPLAN_XML payload".to_string())
-            })?;
+            // Prefer the last XML plan containing actual query operators (<RelOp),
+            // falling back to the very last <ShowPlanXML> payload (e.g. DDL statements).
+            let raw_xml = xml_plans
+                .iter()
+                .rev()
+                .find(|xml| xml.contains("<RelOp"))
+                .cloned()
+                .or_else(|| xml_plans.pop())
+                .ok_or_else(|| {
+                    DbError::Internal(
+                        "SQL Server did not return a SHOWPLAN_XML payload".to_string(),
+                    )
+                })?;
 
             Ok::<ExplainResult, DbError>(parse_mssql_showplan_xml(&raw_xml))
         }
