@@ -68,6 +68,78 @@ impl ApiError {
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", message)
     }
+
+    /// Maps `DbError` from administrative endpoints so database-level permission
+    /// failures consistently return HTTP `403 Forbidden` with a clear message.
+    pub fn from_admin_db_error(err: DbError) -> Self {
+        match err {
+            DbError::PermissionDenied(msg) => Self::forbidden("PERMISSION_DENIED", msg),
+            DbError::QueryFailed {
+                message,
+                code,
+                detail,
+                hint,
+                position,
+                line,
+                column,
+            } => {
+                let is_perm_code = matches!(
+                    code.as_deref(),
+                    Some(
+                        "42501"
+                            | "229"
+                            | "230"
+                            | "262"
+                            | "297"
+                            | "300"
+                            | "916"
+                            | "3701"
+                            | "5011"
+                            | "15151"
+                            | "15247"
+                    )
+                );
+                let lower = message.to_ascii_lowercase();
+                let is_perm_msg = lower.contains("permission")
+                    || lower.contains("must be owner")
+                    || lower.contains("must be superuser")
+                    || lower.contains("not able to access")
+                    || lower.contains("insufficient privilege")
+                    || lower.contains("access is denied");
+
+                if is_perm_code || is_perm_msg {
+                    Self {
+                        status: StatusCode::FORBIDDEN,
+                        code: "PERMISSION_DENIED".to_string(),
+                        message,
+                        details: Some(Box::new(ErrorDetails {
+                            db_code: code,
+                            detail,
+                            hint,
+                            position,
+                            line,
+                            column,
+                        })),
+                    }
+                } else {
+                    Self {
+                        status: StatusCode::BAD_REQUEST,
+                        code: "QUERY_FAILED".to_string(),
+                        message,
+                        details: Some(Box::new(ErrorDetails {
+                            db_code: code,
+                            detail,
+                            hint,
+                            position,
+                            line,
+                            column,
+                        })),
+                    }
+                }
+            }
+            other => Self::from(other),
+        }
+    }
 }
 
 impl From<DbError> for ApiError {
@@ -80,6 +152,9 @@ impl From<DbError> for ApiError {
             ),
             DbError::AuthenticationFailed(msg) => {
                 Self::new(StatusCode::UNAUTHORIZED, "AUTHENTICATION_FAILED", msg)
+            }
+            DbError::PermissionDenied(msg) => {
+                Self::new(StatusCode::FORBIDDEN, "PERMISSION_DENIED", msg)
             }
             DbError::InvalidConfig(msg) => {
                 Self::new(StatusCode::BAD_REQUEST, "INVALID_CONFIG", msg)

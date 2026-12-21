@@ -11,10 +11,22 @@ pub mod transfer;
 use std::sync::{Arc, Once};
 
 pub use admin::{
-    build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
-    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
-    DropDatabaseRequest, DropRoleRequest, PermissionAction, PermissionEntry, PermissionRequest,
-    PermissionTargetKind, RoleInfo,
+    build_bulk_role_sql, build_change_own_password_sql, build_create_database_sql,
+    build_create_role_sql, build_drop_database_sql, build_drop_role_sql, build_permission_sql,
+    build_reset_password_sql, build_student_role_bootstrap_sql, build_student_setup_plan,
+    describe_mssql_password_error, export_credentials_xlsx_bytes, generate_group_logins,
+    generate_secure_password, is_role_deletable, is_system_role, quote_password_literal,
+    resolve_pad_width, sanitize_export_group_stem, sanitize_secret_from_message,
+    student_setup_skip_reason, validate_group_name, validate_password_value, validate_separator, ActivitySession,
+    BulkCreateItemStatus, BulkCreateRoleResultItem, BulkCreateRolesRequest,
+    BulkCreateRolesResponse, ChangeOwnPasswordRequest, ChangeOwnPasswordResponse, ConflictPolicy,
+    CreateDatabaseRequest, CreateRoleRequest, CredentialExportEntry, DropDatabaseRequest,
+    DropRoleRequest, ExportCredentialsXlsxRequest, PasswordMode, PermissionAction,
+    PermissionEntry, PermissionRequest, PermissionTargetKind, ResetPasswordItemResult,
+    ResetPasswordItemStatus, ResetPasswordRequest, ResetPasswordResponse, RoleInfo,
+    ServerMetadata, StudentSetupApplyResponse, StudentSetupPreviewResponse, StudentSetupRequest,
+    StudentSetupSkippedLogin, StudentSetupStepResult, DEFAULT_TEMP_PASSWORD, MASKED_PASSWORD,
+    MAX_BULK_CREATE_COUNT,
 };
 pub use ddl::{
     diff_diagram, diff_table, generate_diagram_ddl, generate_full_create_ddl,
@@ -29,13 +41,13 @@ pub use driver::{
 pub use drivers::{MssqlDriver, PostgresDriver};
 pub use error::DbError;
 pub use models::{
-    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
-    ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec, ForeignKeyInfo,
-    IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions, QueryResult,
-    ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind, SecretString,
-    ServerInfo, SortDirection,
-    SortSpec, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
-    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
+    DatabaseInfo, DbEngine, ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec,
+    ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions,
+    QueryResult, ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind,
+    SecretString, ServerInfo, SortDirection, SortSpec, SslMode, TableDataRequest,
+    TableDataResponse, TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest,
+    TableMutationResult, TriggerInfo, ViewInfo,
 };
 pub use security::{quote_identifier, quote_qualified_name, AllowedHosts};
 pub use sql::{

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { apiClient, bootstrapRuntime, clearSessionToken, setSessionToken } from '../api/client';
 import type { Locale } from '../i18n';
 import type {
+  ConnectionCapabilities,
   ConnectionRequest,
   ConnectionSummary,
   DatabaseInfo,
@@ -87,6 +88,9 @@ export interface SqlTab {
   connectionId: string;
   database: string;
   sql: string;
+  fileName?: string;
+  savedContent?: string;
+  isDirty?: boolean;
   running: boolean;
   activeQueryId: string | null;
   result: QueryResult | null;
@@ -200,6 +204,10 @@ export function tableDetailKey(database: string, schema: string, table: string):
   return `${database}::${schema}::${table}`;
 }
 
+export function canAccessAdminPanel(caps?: ConnectionCapabilities | null): boolean {
+  return Boolean(caps && (caps.isAdmin || caps.canManageRoles || caps.canViewActivity));
+}
+
 function makeDefaultSql(conn: ConnectionSummary): string {
   return conn.engine === 'mssql'
     ? 'SELECT 1 AS status, DB_NAME() AS current_db, SUSER_SNAME() AS current_user;'
@@ -217,15 +225,27 @@ let tabSequence = 1;
 
 function createSqlTabObj(
   conn: ConnectionSummary,
-  opts?: { title?: string; database?: string; sql?: string; autoRun?: boolean },
+  opts?: {
+    title?: string;
+    database?: string;
+    sql?: string;
+    autoRun?: boolean;
+    fileName?: string;
+    savedContent?: string;
+  },
 ): SqlTab {
   const num = tabSequence++;
+  const initialSql = opts?.sql ?? makeDefaultSql(conn);
+  const baseline = opts?.savedContent ?? initialSql;
   return {
     id: makeId(),
-    title: opts?.title ?? `SQL #${num}`,
+    title: opts?.title ?? opts?.fileName ?? `SQL #${num}`,
     connectionId: conn.id,
     database: opts?.database ?? conn.database,
-    sql: opts?.sql ?? makeDefaultSql(conn),
+    sql: initialSql,
+    fileName: opts?.fileName,
+    savedContent: baseline,
+    isDirty: initialSql !== baseline,
     running: false,
     activeQueryId: null,
     result: null,
@@ -276,6 +296,8 @@ interface AppState {
   adminTarget: AdminTarget | null;
   databasesRefreshToken: number;
   databasesRefreshConnId: string | null;
+  capabilitiesByConn: Record<string, ConnectionCapabilities>;
+  databasesByConnection: Record<string, DatabaseInfo[]>;
 
   // Stage 2: Metadata cache (shared between Object Explorer & Monaco Autocomplete)
   metadata: Record<string, ConnectionMetadataCache>;
@@ -301,6 +323,8 @@ interface AppState {
     title?: string;
     sql?: string;
     autoRun?: boolean;
+    fileName?: string;
+    savedContent?: string;
   }) => string | null;
   closeSqlTab: (tabId: string) => void;
   setActiveSqlTabId: (tabId: string) => void;
@@ -342,6 +366,9 @@ interface AppState {
   openTransfer: (target: Omit<TransferTarget, 'refreshToken'>) => void;
   openAdmin: (target: Omit<AdminTarget, 'refreshToken'>) => void;
   notifyDatabasesChanged: (connId: string) => void;
+  refreshDatabases: (connId: string) => Promise<DatabaseInfo[] | null>;
+  refreshCapabilities: (connId: string) => Promise<ConnectionCapabilities | null>;
+  loadCapabilities: (connId: string) => Promise<ConnectionCapabilities | null>;
 
   // Metadata cache actions
   setDatabasesCache: (connId: string, databases: DatabaseInfo[]) => void;
@@ -402,6 +429,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   adminTarget: null,
   databasesRefreshToken: 0,
   databasesRefreshConnId: null,
+  capabilitiesByConn: {},
+  databasesByConnection: {},
   metadata: {},
 
   bootstrap: async () => {
@@ -428,6 +457,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         sqlTabs: initialTabs,
         activeSqlTabId: initialTabs[0]?.id ?? null,
       });
+
+      // Fetch capabilities & databases for all restored connections in parallel
+      if (conns.connections.length > 0) {
+        await Promise.all(
+          conns.connections.flatMap((c) => [
+            get().loadCapabilities(c.id),
+            get().refreshDatabases(c.id),
+          ]),
+        );
+      }
     } catch (err) {
       set({
         bootstrapped: true,
@@ -477,9 +516,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ doNotSaveOnThisPc: value });
   },
 
-  setActiveConnectionId: (id) => set({ activeConnectionId: id }),
+  setActiveConnectionId: (id) => {
+    set((state) => {
+      const caps = id ? state.capabilitiesByConn[id] : undefined;
+      const nextTab =
+        state.activeTab === 'admin' && !canAccessAdminPanel(caps) ? 'sql' : state.activeTab;
+      return { activeConnectionId: id, activeTab: nextTab };
+    });
+    if (id && !get().capabilitiesByConn[id]) {
+      void get().loadCapabilities(id);
+    }
+  },
 
-  setActiveTab: (tab) => set({ activeTab: tab }),
+  setActiveTab: (tab) => {
+    if (tab === 'admin') {
+      const state = get();
+      const connId = state.activeConnectionId ?? state.connections[0]?.id ?? null;
+      const caps = connId ? state.capabilitiesByConn[connId] : undefined;
+      if (!canAccessAdminPanel(caps)) {
+        set({ activeTab: 'sql' });
+        return;
+      }
+    }
+    set({ activeTab: tab });
+  },
 
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
 
@@ -514,19 +574,40 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    const session = await apiClient.fetchSession().catch(() => null);
+    const [session, caps, dbsRes] = await Promise.all([
+      apiClient.fetchSession().catch(() => null),
+      apiClient.getCapabilities(res.connection.id).catch(() => null),
+      apiClient.listDatabases(res.connection.id).catch(() => null),
+    ]);
     set((state) => {
-      const nextTabs =
-        state.sqlTabs.length === 0 ? [createSqlTabObj(res.connection)] : state.sqlTabs;
-      const nextActiveSql =
-        state.sqlTabs.length === 0 ? nextTabs[0].id : state.activeSqlTabId;
+      const newTab = createSqlTabObj(res.connection);
+      const nextTabs = [...state.sqlTabs, newTab];
+      const nextCaps = caps
+        ? { ...state.capabilitiesByConn, [res.connection.id]: caps }
+        : state.capabilitiesByConn;
+      const nextDbsByConn = dbsRes
+        ? { ...state.databasesByConnection, [res.connection.id]: dbsRes.databases }
+        : state.databasesByConnection;
+      const prevMeta = state.metadata[res.connection.id] ?? emptyMetaCache();
+      const nextMetadata = dbsRes
+        ? {
+            ...state.metadata,
+            [res.connection.id]: { ...prevMeta, databases: dbsRes.databases },
+          }
+        : state.metadata;
+      const nextActiveTab =
+        state.activeTab === 'admin' && !canAccessAdminPanel(caps) ? 'sql' : state.activeTab;
       return {
         connections: [...state.connections, res.connection],
         activeConnectionId: res.connection.id,
+        activeTab: nextActiveTab,
         showNewConnectionModal: false,
         session,
+        capabilitiesByConn: nextCaps,
+        databasesByConnection: nextDbsByConn,
+        metadata: nextMetadata,
         sqlTabs: nextTabs,
-        activeSqlTabId: nextActiveSql,
+        activeSqlTabId: newTab.id,
       };
     });
   },
@@ -546,6 +627,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       const remainingTabs = state.sqlTabs.filter((t) => t.connectionId !== id);
       const nextMetadata = { ...state.metadata };
       delete nextMetadata[id];
+      const nextDbsByConn = { ...state.databasesByConnection };
+      delete nextDbsByConn[id];
+      const nextCaps = { ...state.capabilitiesByConn };
+      delete nextCaps[id];
+      const nextActiveCaps = nextActive ? nextCaps[nextActive] : undefined;
+      const nextActiveTab =
+        state.activeTab === 'admin' && !canAccessAdminPanel(nextActiveCaps)
+          ? 'sql'
+          : state.activeTab;
       const nextGridTarget =
         state.dataGridTarget?.connectionId === id ? null : state.dataGridTarget;
       const nextDesignerTarget =
@@ -561,7 +651,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         connections: remaining,
         activeConnectionId: nextActive,
+        activeTab: nextActiveTab,
         session,
+        capabilitiesByConn: nextCaps,
+        databasesByConnection: nextDbsByConn,
         sqlTabs: remainingTabs,
         activeSqlTabId:
           state.activeSqlTabId && remainingTabs.some((t) => t.id === state.activeSqlTabId)
@@ -615,6 +708,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         adminTarget: null,
         databasesRefreshToken: 0,
         databasesRefreshConnId: null,
+        capabilitiesByConn: {},
+        databasesByConnection: {},
         metadataRefreshToken: 0,
         lastSchemaChange: null,
         erdWorkspaceByConn: {},
@@ -657,7 +752,15 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSqlTab: (tabId, patch) => {
     set((state) => ({
-      sqlTabs: state.sqlTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+      sqlTabs: state.sqlTabs.map((t) => {
+        if (t.id !== tabId) return t;
+        const next = { ...t, ...patch };
+        if ('sql' in patch || 'savedContent' in patch) {
+          const baseline = next.savedContent ?? '';
+          next.isDirty = next.sql !== baseline;
+        }
+        return next;
+      }),
     }));
   },
 
@@ -746,6 +849,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   openAdmin: (target) => {
+    const caps = get().capabilitiesByConn[target.connectionId];
+    if (!canAccessAdminPanel(caps)) {
+      set({ activeConnectionId: target.connectionId, activeTab: 'sql' });
+      return;
+    }
     set({
       adminTarget: {
         ...target,
@@ -761,12 +869,56 @@ export const useAppStore = create<AppState>((set, get) => ({
       databasesRefreshToken: state.databasesRefreshToken + 1,
       databasesRefreshConnId: connId,
     }));
+    void get().refreshDatabases(connId);
+    void get().refreshCapabilities(connId);
+  },
+
+  refreshDatabases: async (connId) => {
+    if (!connId) return null;
+    try {
+      const res = await apiClient.listDatabases(connId);
+      get().setDatabasesCache(connId, res.databases);
+      return res.databases;
+    } catch {
+      return null;
+    }
+  },
+
+  refreshCapabilities: async (connId) => {
+    return get().loadCapabilities(connId);
+  },
+
+  loadCapabilities: async (connId) => {
+    try {
+      const caps = await apiClient.getCapabilities(connId);
+      set((state) => {
+        const nextCaps = { ...state.capabilitiesByConn, [connId]: caps };
+        const isForActive =
+          state.activeConnectionId === connId ||
+          (!state.activeConnectionId && state.connections[0]?.id === connId);
+        const nextTab =
+          isForActive && state.activeTab === 'admin' && !canAccessAdminPanel(caps)
+            ? 'sql'
+            : state.activeTab;
+        return {
+          capabilitiesByConn: nextCaps,
+          activeTab: nextTab,
+        };
+      });
+      return caps;
+    } catch {
+      return null;
+    }
   },
 
   setDatabasesCache: (connId, databases) => {
     set((state) => {
       const prev = state.metadata[connId] ?? emptyMetaCache();
       return {
+        databasesByConnection: {
+          ...state.databasesByConnection,
+          [connId]: databases,
+        },
         metadata: {
           ...state.metadata,
           [connId]: { ...prev, databases },
@@ -858,7 +1010,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const next = { ...state.metadata };
       delete next[connId];
-      return { metadata: next };
+      const nextDbs = { ...state.databasesByConnection };
+      delete nextDbs[connId];
+      return { metadata: next, databasesByConnection: nextDbs };
     });
   },
 }));

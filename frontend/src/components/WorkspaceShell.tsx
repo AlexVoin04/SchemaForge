@@ -1,9 +1,10 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   Code2,
   Database,
   Globe,
+  KeyRound,
   Loader2,
   LogOut,
   Monitor,
@@ -17,9 +18,11 @@ import {
   Wrench,
 } from 'lucide-react';
 import { translate, type TranslationKey } from '../i18n';
-import { useAppStore } from '../store/useAppStore';
+import { canAccessAdminPanel, useAppStore } from '../store/useAppStore';
 import type { WorkspaceTab } from '../types/api';
+import { ChangeOwnPasswordModal } from './ChangeOwnPasswordModal';
 import { ConnectionScreen } from './ConnectionScreen';
+import { ErrorBoundary } from './ErrorBoundary';
 import { ObjectExplorer } from './ObjectExplorer';
 
 const SqlIde = lazy(() => import('./SqlIde').then((m) => ({ default: m.SqlIde })));
@@ -49,6 +52,7 @@ export const WorkspaceShell: React.FC = () => {
     connections,
     activeConnectionId,
     activeTab,
+    capabilitiesByConn,
     showNewConnectionModal,
     loggingOut,
     toggleTheme,
@@ -56,6 +60,7 @@ export const WorkspaceShell: React.FC = () => {
     setActiveTab,
     setShowNewConnectionModal,
     endSession,
+    loadCapabilities,
   } = useAppStore();
 
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
@@ -64,13 +69,34 @@ export const WorkspaceShell: React.FC = () => {
   const activeConnection =
     connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
 
+  const activeCapabilities = activeConnection
+    ? capabilitiesByConn[activeConnection.id]
+    : undefined;
+  const [showChangePassword, setShowChangePassword] = useState(false);
+
+  const canSeeAdminTab = canAccessAdminPanel(activeCapabilities);
+
+  useEffect(() => {
+    if (activeConnection && !activeCapabilities) {
+      void loadCapabilities(activeConnection.id);
+    }
+  }, [activeConnection, activeCapabilities, loadCapabilities]);
+
+  useEffect(() => {
+    if (activeTab === 'admin' && !canSeeAdminTab) {
+      setActiveTab('sql');
+    }
+  }, [activeTab, canSeeAdminTab, setActiveTab]);
+
   const tabs: { id: WorkspaceTab; label: string; icon: React.ReactNode }[] = [
     { id: 'sql', label: t('tab.sql'), icon: <Code2 className="h-4 w-4" /> },
     { id: 'data', label: t('tab.data'), icon: <Table2 className="h-4 w-4" /> },
     { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-4 w-4" /> },
     { id: 'erd', label: t('tab.erd'), icon: <Network className="h-4 w-4" /> },
     { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-4 w-4" /> },
-    { id: 'admin', label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> },
+    ...(canSeeAdminTab
+      ? [{ id: 'admin' as WorkspaceTab, label: t('tab.admin'), icon: <Shield className="h-4 w-4" /> }]
+      : []),
   ];
 
   const tabLoadingFallback = (
@@ -99,18 +125,29 @@ export const WorkspaceShell: React.FC = () => {
           </div>
 
           {activeConnection && (
-            <div
-              title={activeConnection.serverVersion}
-              className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-xs text-emerald-900 min-w-0 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
-            >
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-              <span className="shrink-0 font-semibold uppercase text-[10px]">
-                {activeConnection.engine === 'postgres' ? 'PG' : 'MSSQL'}
-              </span>
-              <span className="truncate font-mono">
-                {activeConnection.username}@{activeConnection.host}:{activeConnection.port}/
-                {activeConnection.database}
-              </span>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div
+                title={activeConnection.serverVersion}
+                className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-2.5 py-1 text-xs text-emerald-900 min-w-0 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                <span className="shrink-0 font-semibold uppercase text-[10px]">
+                  {activeConnection.engine === 'postgres' ? 'PG' : 'MSSQL'}
+                </span>
+                <span className="truncate font-mono">
+                  {activeConnection.username}@{activeConnection.host}:{activeConnection.port}/
+                  {activeConnection.database}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowChangePassword(true)}
+                title={t('password.changeBtn')}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-indigo-500" />
+                <span className="hidden xl:inline">{t('password.changeBtn')}</span>
+              </button>
             </div>
           )}
         </div>
@@ -189,14 +226,20 @@ export const WorkspaceShell: React.FC = () => {
 
           {/* Active Workspace Content */}
           <div className="flex-1 min-h-0 overflow-hidden">
-            <Suspense fallback={tabLoadingFallback}>
-              {activeTab === 'sql' && <SqlIde />}
-              {activeTab === 'data' && <EditableDataGrid />}
-              {activeTab === 'designer' && <TableDesigner />}
-              {activeTab === 'erd' && <ErdEditor />}
-              {activeTab === 'transfer' && <DataTransferWizard />}
-              {activeTab === 'admin' && <AdminPanel />}
-            </Suspense>
+            <ErrorBoundary
+              key={activeTab}
+              locale={locale}
+              moduleName={tabs.find((tab) => tab.id === activeTab)?.label}
+            >
+              <Suspense fallback={tabLoadingFallback}>
+                {activeTab === 'sql' && <SqlIde />}
+                {activeTab === 'data' && <EditableDataGrid />}
+                {activeTab === 'designer' && <TableDesigner />}
+                {activeTab === 'erd' && <ErdEditor />}
+                {activeTab === 'transfer' && <DataTransferWizard />}
+                {activeTab === 'admin' && canSeeAdminTab && <AdminPanel />}
+              </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
       </div>
@@ -222,6 +265,13 @@ export const WorkspaceShell: React.FC = () => {
 
       {showNewConnectionModal && (
         <ConnectionScreen modalMode onClose={() => setShowNewConnectionModal(false)} />
+      )}
+      {showChangePassword && activeConnection && (
+        <ChangeOwnPasswordModal
+          connection={activeConnection}
+          locale={locale}
+          onClose={() => setShowChangePassword(false)}
+        />
       )}
     </div>
   );

@@ -3,6 +3,11 @@ import type {
   AdminActionResponse,
   ApiErrorDetails,
   ApiErrorPayload,
+  BulkCreateRolesRequest,
+  BulkCreateRolesResponse,
+  ChangeOwnPasswordRequest,
+  ChangeOwnPasswordResponse,
+  ConnectionCapabilities,
   ConnectionRequest,
   ConnectionSummary,
   CreateConnectionResponse,
@@ -18,6 +23,7 @@ import type {
   ExecuteImportRequest,
   ExplainResult,
   ExportRequest,
+  ExportCredentialsXlsxRequest,
   HealthResponse,
   ImportFormat,
   ImportPreviewResult,
@@ -27,6 +33,8 @@ import type {
   PermissionRequest,
   PresetsResponse,
   QueryResult,
+  ResetPasswordRequest,
+  ResetPasswordResponse,
   RoleInfo,
   RoutineInfo,
   RuntimeMode,
@@ -36,6 +44,9 @@ import type {
   ServerInfo,
   SessionInfo,
   SqlPreviewResponse,
+  StudentSetupApplyResponse,
+  StudentSetupPreviewResponse,
+  StudentSetupRequest,
   TableDataQueryPayload,
   TableDataResponse,
   TableDefinition,
@@ -282,7 +293,12 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
-  // --- Metadata Introspection ---
+  // --- Metadata Introspection & Capabilities ---
+  getCapabilities: (id: string) =>
+    request<ConnectionCapabilities>(
+      `/api/connections/${encodeURIComponent(id)}/capabilities`,
+    ),
+
   listDatabases: (id: string) =>
     request<{ databases: DatabaseInfo[] }>(
       `/api/connections/${encodeURIComponent(id)}/databases`,
@@ -553,6 +569,18 @@ export const apiClient = {
       body: JSON.stringify(payload),
     }),
 
+  previewStudentSetup: (id: string, payload: StudentSetupRequest) =>
+    request<StudentSetupPreviewResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/student-setup/preview`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  applyStudentSetup: (id: string, payload: StudentSetupRequest) =>
+    request<StudentSetupApplyResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/student-setup/apply`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
   listPermissions: (
     id: string,
     opts?: { database?: string; schema?: string; table?: string },
@@ -595,4 +623,38 @@ export const apiClient = {
       `/api/connections/${encodeURIComponent(id)}/admin/activity/${pid}/terminate`,
       { method: 'POST' },
     ),
+
+  bulkCreateRoles: (id: string, payload: BulkCreateRolesRequest) =>
+    request<BulkCreateRolesResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/bulk-create`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  resetPasswords: (id: string, payload: ResetPasswordRequest) =>
+    request<ResetPasswordResponse>(
+      `/api/connections/${encodeURIComponent(id)}/admin/roles/reset-password`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  changeOwnPassword: (id: string, payload: ChangeOwnPasswordRequest) =>
+    request<ChangeOwnPasswordResponse>(
+      `/api/connections/${encodeURIComponent(id)}/change-password`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+
+  exportCredentialsXlsx: async (
+    payload: ExportCredentialsXlsxRequest,
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const response = await rawFetch(
+      '/api/admin/credentials/export-xlsx',
+      { method: 'POST', body: JSON.stringify(payload) },
+      false,
+    );
+    const filename = parseFilenameFromDisposition(
+      response.headers.get('Content-Disposition'),
+      'credentials.xlsx',
+    );
+    const blob = await response.blob();
+    return { blob, filename };
+  },
 };

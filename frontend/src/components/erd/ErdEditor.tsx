@@ -1,6 +1,8 @@
 import '@xyflow/react/dist/style.css';
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  applyEdgeChanges,
+  applyNodeChanges,
   Background,
   BackgroundVariant,
   ConnectionMode,
@@ -10,8 +12,11 @@ import {
   ReactFlowProvider,
   useReactFlow,
   type Connection,
+  type EdgeChange,
   type NodeChange,
+  type OnNodeDrag,
 } from '@xyflow/react';
+import { useShallow } from 'zustand/react/shallow';
 import {
   CheckCircle2,
   ChevronDown,
@@ -48,12 +53,7 @@ import {
   tableDefinitionToSpec,
   tableKey,
 } from '../../utils/tableSpec';
-const DdlPreviewModal = lazy(() =>
-  import('../DdlPreviewModal').then((m) => ({ default: m.DdlPreviewModal })),
-);
-const TableDesigner = lazy(() =>
-  import('../TableDesigner').then((m) => ({ default: m.TableDesigner })),
-);
+import { ErrorBoundary } from '../ErrorBoundary';
 import { ErdFkEdge, type ErdFkEdgeType } from './ErdFkEdge';
 import { ErdFkModal, type PendingFkConnection } from './ErdFkModal';
 import {
@@ -70,15 +70,25 @@ import {
   type ErdTableNodeType,
 } from './ErdTableNode';
 
+const DdlPreviewModal = lazy(() =>
+  import('../DdlPreviewModal').then((m) => ({ default: m.DdlPreviewModal })),
+);
+const TableDesigner = lazy(() =>
+  import('../TableDesigner').then((m) => ({ default: m.TableDesigner })),
+);
+
+// Declared at module scope so React Flow never remounts node/edge renderers on re-render.
 const nodeTypes = { erdTable: ErdTableNode };
 const edgeTypes = { erdFk: ErdFkEdge };
+const FIT_VIEW_OPTIONS = { padding: 0.16 };
 
-const MARKER_VARIANTS: { name: string; color: string }[] = [
-  { name: 'default', color: '#64748b' },
-  { name: 'active', color: '#6366f1' },
-  { name: 'added', color: '#10b981' },
-  { name: 'deleted', color: '#f43f5e' },
-];
+const minimapNodeColor = (n: ErdTableNodeType): string => {
+  const st = n.data?.status;
+  if (st === 'new') return '#10b981';
+  if (st === 'modified') return '#f59e0b';
+  if (st === 'dropped') return '#f43f5e';
+  return '#6366f1';
+};
 
 function parseHandleColumn(handleId?: string | null): string | null {
   if (!handleId || !handleId.startsWith('col:')) return null;
@@ -124,6 +134,7 @@ function isColumnUniqueOrSinglePk(spec: TableSpec, colName: string): boolean {
 }
 
 const ErdCanvasInner: React.FC = () => {
+  // Shallow selector excluding erdWorkspaceByConn so persisting positions never re-renders the canvas.
   const {
     locale,
     theme,
@@ -131,13 +142,26 @@ const ErdCanvasInner: React.FC = () => {
     activeConnectionId,
     erdTarget,
     metadata,
-    erdWorkspaceByConn,
     setSchemasCache,
     setTablesCache,
     setTableDetailCache,
     notifySchemaChanged,
     setErdWorkspaceState,
-  } = useAppStore();
+  } = useAppStore(
+    useShallow((s) => ({
+      locale: s.locale,
+      theme: s.theme,
+      connections: s.connections,
+      activeConnectionId: s.activeConnectionId,
+      erdTarget: s.erdTarget,
+      metadata: s.metadata,
+      setSchemasCache: s.setSchemasCache,
+      setTablesCache: s.setTablesCache,
+      setTableDetailCache: s.setTableDetailCache,
+      notifySchemaChanged: s.notifySchemaChanged,
+      setErdWorkspaceState: s.setErdWorkspaceState,
+    })),
+  );
 
   const { fitView } = useReactFlow();
   const t = useCallback(
@@ -152,27 +176,43 @@ const ErdCanvasInner: React.FC = () => {
   const engine: DbEngine = activeConn?.engine ?? 'postgres';
   const defaultSchema = engine === 'mssql' ? 'dbo' : 'public';
 
-  const savedWs = connId ? erdWorkspaceByConn[connId] : undefined;
+  const initialWs = useMemo(
+    () => (connId ? useAppStore.getState().erdWorkspaceByConn[connId] : undefined),
+    // Only read initial snapshot once per mount; connId changes are handled by the effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const [selectedDb, setSelectedDb] = useState<string>(
-    savedWs?.database || activeConn?.database || '',
+    initialWs?.database || activeConn?.database || '',
   );
   const [selectedSchema, setSelectedSchema] = useState<string>(
-    savedWs?.schema || defaultSchema,
+    initialWs?.schema || defaultSchema,
   );
-  const [loadedTables, setLoadedTables] = useState<string[]>(savedWs?.loadedTables ?? []);
+  const [loadedTables, setLoadedTables] = useState<string[]>(initialWs?.loadedTables ?? []);
   const [originalSpecs, setOriginalSpecs] = useState<Record<string, TableSpec>>(
-    savedWs?.originalSpecs ?? {},
+    initialWs?.originalSpecs ?? {},
   );
   const [workingSpecs, setWorkingSpecs] = useState<Record<string, TableSpec>>(
-    savedWs?.workingSpecs ?? {},
+    initialWs?.workingSpecs ?? {},
   );
-  const [droppedTables, setDroppedTables] = useState<TableRef[]>(savedWs?.droppedTables ?? []);
+  const [droppedTables, setDroppedTables] = useState<TableRef[]>(initialWs?.droppedTables ?? []);
   const [nodePositions, setNodePositions] = useState<Record<string, { x: number; y: number }>>(
-    savedWs?.nodePositions ?? {},
+    initialWs?.nodePositions ?? {},
   );
+  // Ref mirrors nodePositions so structural node updates can read initial coords without depending on drag updates.
+  const nodePositionsRef = useRef<Record<string, { x: number; y: number }>>(
+    initialWs?.nodePositions ?? {},
+  );
+  // Incremented ONLY on explicit layout resets (load schema, auto layout, load JSON, switch connection).
+  const [layoutVersion, setLayoutVersion] = useState<number>(0);
+  const appliedLayoutVersionRef = useRef<number>(-1);
+
+  const [rfNodes, setRfNodes] = useState<ErdTableNodeType[]>([]);
+  const [rfEdges, setRfEdges] = useState<ErdFkEdgeType[]>([]);
 
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [layoutDir, setLayoutDir] = useState<'LR' | 'TB'>('LR');
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -198,11 +238,26 @@ const ErdCanvasInner: React.FC = () => {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastHydratedConnRef = useRef<string>(connId);
 
-  // Hydrate workspace when connection changes
+  const applyNewPositions = useCallback(
+    (nextPos: Record<string, { x: number; y: number }>, forceSyncToCanvas = false) => {
+      nodePositionsRef.current = nextPos;
+      setNodePositions(nextPos);
+      if (forceSyncToCanvas) {
+        setLayoutVersion((v) => v + 1);
+      }
+    },
+    [],
+  );
+
+  // Hydrate workspace when connection changes (read from getState() to avoid subscribing to erdWorkspaceByConn)
   useEffect(() => {
-    if (!connId) return;
-    const ws = erdWorkspaceByConn[connId];
+    if (!connId || lastHydratedConnRef.current === connId) return;
+    lastHydratedConnRef.current = connId;
+    const ws = useAppStore.getState().erdWorkspaceByConn[connId];
+    setHoveredEdgeId(null);
+    setSelectedEdgeId(null);
     if (ws) {
       setSelectedDb(ws.database || activeConn?.database || '');
       setSelectedSchema(ws.schema || defaultSchema);
@@ -210,7 +265,7 @@ const ErdCanvasInner: React.FC = () => {
       setOriginalSpecs(ws.originalSpecs);
       setWorkingSpecs(ws.workingSpecs);
       setDroppedTables(ws.droppedTables);
-      setNodePositions(ws.nodePositions);
+      applyNewPositions(ws.nodePositions, true);
     } else {
       setSelectedDb(activeConn?.database || '');
       setSelectedSchema(defaultSchema);
@@ -218,12 +273,12 @@ const ErdCanvasInner: React.FC = () => {
       setOriginalSpecs({});
       setWorkingSpecs({});
       setDroppedTables([]);
-      setNodePositions({});
+      applyNewPositions({}, true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connId]);
 
-  // Persist workspace to store
+  // Persist workspace to store (only fires on committed edits or onNodeDragStop, never during drag)
   useEffect(() => {
     if (!connId) return;
     setErdWorkspaceState(connId, {
@@ -248,17 +303,16 @@ const ErdCanvasInner: React.FC = () => {
   ]);
 
   // Preload schemas for selected DB
+  const hasCachedSchemas = Boolean(connId && selectedDb && metadata[connId]?.schemasByDb[selectedDb]);
   useEffect(() => {
-    if (!connId || !selectedDb) return;
-    if (!metadata[connId]?.schemasByDb[selectedDb]) {
-      apiClient
-        .listSchemas(connId, selectedDb)
-        .then((res) => setSchemasCache(connId, selectedDb, res.schemas))
-        .catch(() => {
-          // silent
-        });
-    }
-  }, [connId, selectedDb, metadata, setSchemasCache]);
+    if (!connId || !selectedDb || hasCachedSchemas) return;
+    apiClient
+      .listSchemas(connId, selectedDb)
+      .then((res) => setSchemasCache(connId, selectedDb, res.schemas))
+      .catch(() => {
+        // silent
+      });
+  }, [connId, selectedDb, hasCachedSchemas, setSchemasCache]);
 
   const handleLoadSchema = useCallback(
     async (dbToLoad: string, schemaToLoad: string, subset?: string[]) => {
@@ -266,6 +320,8 @@ const ErdCanvasInner: React.FC = () => {
       setLoading(true);
       setErrorMsg(null);
       setSuccessMsg(null);
+      setHoveredEdgeId(null);
+      setSelectedEdgeId(null);
       try {
         const res = await apiClient.fetchSchemaErd(connId, schemaToLoad, dbToLoad || undefined);
         const filtered = subset
@@ -351,6 +407,7 @@ const ErdCanvasInner: React.FC = () => {
                   isHovered: false,
                   labels: { deleteFk: '', undoDeleteFk: '', addedBadge: '', deletedBadge: '' },
                   onHover: () => {},
+                  onSelect: () => {},
                   onDeleteFk: () => {},
                   onRestoreFk: () => {},
                 },
@@ -366,18 +423,18 @@ const ErdCanvasInner: React.FC = () => {
         setWorkingSpecs(nextWork);
         setLoadedTables(nextKeys);
         setDroppedTables([]);
-        setNodePositions(layoutPositions);
+        applyNewPositions(layoutPositions, true);
 
         setTimeout(() => {
           void fitView({ padding: 0.16, duration: 250 });
-        }, 60);
+        }, 80);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : t('common.error'));
       } finally {
         setLoading(false);
       }
     },
-    [connId, layoutDir, fitView, setTablesCache, setTableDetailCache, t],
+    [connId, layoutDir, fitView, setTablesCache, setTableDetailCache, applyNewPositions, t],
   );
 
   // Trigger from Object Explorer ("Open on ER Diagram")
@@ -408,8 +465,109 @@ const ErdCanvasInner: React.FC = () => {
     return { created, modified, dropped, total: created + modified + dropped };
   }, [loadedTables, workingSpecs, originalSpecs, droppedTables, droppedSet]);
 
-  // Build FK edges (including pending added and deleted edges)
-  const rawEdges = useMemo(() => {
+  const handleDeleteFkEdge = useCallback((edgeId: string) => {
+    const rest = edgeId.replace(/^fk:/, '');
+    const sep = rest.indexOf(':');
+    if (sep < 0) return;
+    const srcKey = rest.slice(0, sep);
+    const fkName = rest.slice(sep + 1);
+
+    setWorkingSpecs((prev) => {
+      const sp = prev[srcKey];
+      if (!sp) return prev;
+      return {
+        ...prev,
+        [srcKey]: {
+          ...sp,
+          foreignKeys: sp.foreignKeys.filter((fk) => fk.name !== fkName),
+        },
+      };
+    });
+    setHoveredEdgeId((prev) => (prev === edgeId ? null : prev));
+    setSelectedEdgeId((prev) => (prev === edgeId ? null : prev));
+  }, []);
+
+  const originalSpecsRef = useRef(originalSpecs);
+  originalSpecsRef.current = originalSpecs;
+  const workingSpecsRef = useRef(workingSpecs);
+  workingSpecsRef.current = workingSpecs;
+
+  const handleRestoreFkEdge = useCallback((edgeId: string) => {
+    const rest = edgeId.replace(/^fk-del:/, '');
+    const sep = rest.indexOf(':');
+    if (sep < 0) return;
+    const srcKey = rest.slice(0, sep);
+    const fkName = rest.slice(sep + 1);
+
+    const origFk = originalSpecsRef.current[srcKey]?.foreignKeys.find((f) => f.name === fkName);
+    if (!origFk) return;
+
+    setWorkingSpecs((prev) => {
+      const sp = prev[srcKey];
+      if (!sp || sp.foreignKeys.some((f) => f.name === fkName)) return prev;
+      return {
+        ...prev,
+        [srcKey]: {
+          ...sp,
+          foreignKeys: [...sp.foreignKeys, { ...origFk }],
+        },
+      };
+    });
+  }, []);
+
+  const handleSelectEdge = useCallback((edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+  }, []);
+
+  const handleEditNode = useCallback((key: string) => {
+    const sp = workingSpecsRef.current[key];
+    if (!sp) return;
+    const isNew = !originalSpecsRef.current[key];
+    setDesignerModal({
+      spec: cloneTableSpec(sp),
+      isNew,
+      originalKey: key,
+    });
+  }, []);
+
+  const handleToggleDropNode = useCallback((key: string) => {
+    const sp = workingSpecsRef.current[key];
+    if (!sp) return;
+    const orig = originalSpecsRef.current[key];
+    if (!orig) {
+      // Brand-new unsaved table: remove completely
+      setLoadedTables((prev) => prev.filter((k) => k !== key));
+      setWorkingSpecs((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setNodePositions((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        nodePositionsRef.current = next;
+        return next;
+      });
+      return;
+    }
+
+    const refSchema = orig.originalSchema ?? orig.schema;
+    const refName = orig.originalName ?? orig.name;
+    setDroppedTables((prev) => {
+      const exists = prev.some((d) => d.schema === refSchema && d.name === refName);
+      if (exists) {
+        return prev.filter((d) => !(d.schema === refSchema && d.name === refName));
+      }
+      return [...prev, { schema: refSchema, name: refName }];
+    });
+  }, []);
+
+  const handleHideNode = useCallback((key: string) => {
+    setLoadedTables((prev) => prev.filter((k) => k !== key));
+  }, []);
+
+  // Build FK edges (including pending added and deleted edges) with elevated zIndex on selected/hovered
+  const derivedEdges = useMemo(() => {
     const out: ErdFkEdgeType[] = [];
     const loadedSet = new Set(loadedTables);
 
@@ -448,6 +606,8 @@ const ErdCanvasInner: React.FC = () => {
         const edgeId = `fk:${k}:${fk.name}`;
         const status = orig && origSigSet.has(fkSignature(fk)) ? 'clean' : 'added';
         const cardinality: '1:1' | '1:N' = isColumnUniqueOrSinglePk(spec, srcCol) ? '1:1' : '1:N';
+        const isHovered = hoveredEdgeId === edgeId;
+        const isSelected = selectedEdgeId === edgeId;
 
         out.push({
           id: edgeId,
@@ -456,6 +616,8 @@ const ErdCanvasInner: React.FC = () => {
           target: tgtKey,
           sourceHandle: `col:${srcCol}:r`,
           targetHandle: `col:${tgtCol}:l`,
+          selected: isSelected,
+          zIndex: isSelected || isHovered ? 1000 : 0,
           data: {
             fkName: fk.name,
             sourceTableKey: k,
@@ -466,11 +628,12 @@ const ErdCanvasInner: React.FC = () => {
             onDelete: fk.onDelete,
             onUpdate: fk.onUpdate,
             status,
-            isHovered: hoveredEdgeId === edgeId,
+            isHovered,
             labels: fkLabels,
             onHover: setHoveredEdgeId,
-            onDeleteFk: (id) => handleDeleteFkEdge(id),
-            onRestoreFk: (id) => handleRestoreFkEdge(id),
+            onSelect: handleSelectEdge,
+            onDeleteFk: handleDeleteFkEdge,
+            onRestoreFk: handleRestoreFkEdge,
           },
         });
       }
@@ -485,6 +648,8 @@ const ErdCanvasInner: React.FC = () => {
           const tgtCol = oldFk.targetColumns[0] ?? '';
           const edgeId = `fk-del:${k}:${oldFk.name}`;
           const cardinality: '1:1' | '1:N' = isColumnUniqueOrSinglePk(orig, srcCol) ? '1:1' : '1:N';
+          const isHovered = hoveredEdgeId === edgeId;
+          const isSelected = selectedEdgeId === edgeId;
 
           out.push({
             id: edgeId,
@@ -493,6 +658,8 @@ const ErdCanvasInner: React.FC = () => {
             target: tgtKey,
             sourceHandle: `col:${srcCol}:r`,
             targetHandle: `col:${tgtCol}:l`,
+            selected: isSelected,
+            zIndex: isSelected || isHovered ? 1000 : 0,
             data: {
               fkName: oldFk.name,
               sourceTableKey: k,
@@ -503,11 +670,12 @@ const ErdCanvasInner: React.FC = () => {
               onDelete: oldFk.onDelete,
               onUpdate: oldFk.onUpdate,
               status: 'deleted',
-              isHovered: hoveredEdgeId === edgeId,
+              isHovered,
               labels: fkLabels,
               onHover: setHoveredEdgeId,
-              onDeleteFk: () => {},
-              onRestoreFk: (id) => handleRestoreFkEdge(id),
+              onSelect: handleSelectEdge,
+              onDeleteFk: handleDeleteFkEdge,
+              onRestoreFk: handleRestoreFkEdge,
             },
           });
         }
@@ -515,112 +683,32 @@ const ErdCanvasInner: React.FC = () => {
     }
 
     return out;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadedTables, workingSpecs, originalSpecs, hoveredEdgeId, t]);
+  }, [
+    loadedTables,
+    workingSpecs,
+    originalSpecs,
+    hoveredEdgeId,
+    selectedEdgeId,
+    t,
+    handleSelectEdge,
+    handleDeleteFkEdge,
+    handleRestoreFkEdge,
+  ]);
 
-  const handleDeleteFkEdge = useCallback((edgeId: string) => {
-    const rest = edgeId.replace(/^fk:/, '');
-    const sep = rest.indexOf(':');
-    if (sep < 0) return;
-    const srcKey = rest.slice(0, sep);
-    const fkName = rest.slice(sep + 1);
+  useEffect(() => {
+    setRfEdges(derivedEdges);
+  }, [derivedEdges]);
 
-    setWorkingSpecs((prev) => {
-      const sp = prev[srcKey];
-      if (!sp) return prev;
-      return {
-        ...prev,
-        [srcKey]: {
-          ...sp,
-          foreignKeys: sp.foreignKeys.filter((fk) => fk.name !== fkName),
-        },
-      };
-    });
-    setHoveredEdgeId(null);
-  }, []);
+  const activeHighlightEdgeId = hoveredEdgeId ?? selectedEdgeId;
 
-  const handleRestoreFkEdge = useCallback(
-    (edgeId: string) => {
-      const rest = edgeId.replace(/^fk-del:/, '');
-      const sep = rest.indexOf(':');
-      if (sep < 0) return;
-      const srcKey = rest.slice(0, sep);
-      const fkName = rest.slice(sep + 1);
+  // Synchronize structural table changes & highlights into rfNodes while preserving live React Flow
+  // positions/measurements during drags (never depends on nodePositions or rfNodes!).
+  useEffect(() => {
+    const forceLayout = appliedLayoutVersionRef.current !== layoutVersion;
+    appliedLayoutVersionRef.current = layoutVersion;
 
-      const origFk = originalSpecs[srcKey]?.foreignKeys.find((f) => f.name === fkName);
-      if (!origFk) return;
-
-      setWorkingSpecs((prev) => {
-        const sp = prev[srcKey];
-        if (!sp || sp.foreignKeys.some((f) => f.name === fkName)) return prev;
-        return {
-          ...prev,
-          [srcKey]: {
-            ...sp,
-            foreignKeys: [...sp.foreignKeys, { ...origFk }],
-          },
-        };
-      });
-    },
-    [originalSpecs],
-  );
-
-  const handleEditNode = useCallback(
-    (key: string) => {
-      const sp = workingSpecs[key];
-      if (!sp) return;
-      const isNew = !originalSpecs[key];
-      setDesignerModal({
-        spec: cloneTableSpec(sp),
-        isNew,
-        originalKey: key,
-      });
-    },
-    [workingSpecs, originalSpecs],
-  );
-
-  const handleToggleDropNode = useCallback(
-    (key: string) => {
-      const sp = workingSpecs[key];
-      if (!sp) return;
-      const orig = originalSpecs[key];
-      if (!orig) {
-        // Brand-new unsaved table: remove completely
-        setLoadedTables((prev) => prev.filter((k) => k !== key));
-        setWorkingSpecs((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        setNodePositions((prev) => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
-        return;
-      }
-
-      const refSchema = orig.originalSchema ?? orig.schema;
-      const refName = orig.originalName ?? orig.name;
-      setDroppedTables((prev) => {
-        const exists = prev.some((d) => d.schema === refSchema && d.name === refName);
-        if (exists) {
-          return prev.filter((d) => !(d.schema === refSchema && d.name === refName));
-        }
-        return [...prev, { schema: refSchema, name: refName }];
-      });
-    },
-    [workingSpecs, originalSpecs],
-  );
-
-  const handleHideNode = useCallback((key: string) => {
-    setLoadedTables((prev) => prev.filter((k) => k !== key));
-  }, []);
-
-  // Build React Flow nodes with hover column highlights
-  const nodes: ErdTableNodeType[] = useMemo(() => {
-    const hoveredEdge = hoveredEdgeId
-      ? rawEdges.find((e) => e.id === hoveredEdgeId)
+    const activeEdge = activeHighlightEdgeId
+      ? derivedEdges.find((e) => e.id === activeHighlightEdgeId)
       : undefined;
 
     const nodeLabels = {
@@ -637,12 +725,20 @@ const ErdCanvasInner: React.FC = () => {
       dragHint: t('erd.dragHandleHint'),
     };
 
-    return loadedTables
-      .map((k, idx): ErdTableNodeType | null => {
+    const positionsSnapshot = nodePositionsRef.current;
+
+    setRfNodes((prev) => {
+      const prevMap = new Map(prev.map((n) => [n.id, n]));
+      const next: ErdTableNodeType[] = [];
+
+      loadedTables.forEach((k, idx) => {
         const spec = workingSpecs[k];
-        if (!spec) return null;
+        if (!spec) return;
+
         const orig = originalSpecs[k];
-        const origKey = orig ? tableKey(orig.originalSchema ?? orig.schema, orig.originalName ?? orig.name) : k;
+        const origKey = orig
+          ? tableKey(orig.originalSchema ?? orig.schema, orig.originalName ?? orig.name)
+          : k;
         const isDropped = droppedSet.has(k) || droppedSet.has(origKey);
 
         const status: ErdNodeStatus = isDropped
@@ -656,95 +752,143 @@ const ErdCanvasInner: React.FC = () => {
         const fkSourceColumns = spec.foreignKeys.flatMap((fk) => fk.sourceColumns);
         const highlightedColumns: string[] = [];
         let isHighlighted = false;
-        if (hoveredEdge?.data) {
-          if (hoveredEdge.data.sourceTableKey === k) {
+        if (activeEdge?.data) {
+          if (activeEdge.data.sourceTableKey === k) {
             isHighlighted = true;
-            highlightedColumns.push(hoveredEdge.data.sourceColumn);
+            highlightedColumns.push(activeEdge.data.sourceColumn);
           }
-          if (hoveredEdge.data.targetTableKey === k) {
+          if (activeEdge.data.targetTableKey === k) {
             isHighlighted = true;
-            highlightedColumns.push(hoveredEdge.data.targetColumn);
+            highlightedColumns.push(activeEdge.data.targetColumn);
           }
         }
 
-        return {
-          id: k,
-          type: 'erdTable',
-          position: nodePositions[k] ?? { x: (idx % 4) * 340, y: Math.floor(idx / 4) * 260 },
-          data: {
-            tableKey: k,
-            spec,
-            status,
-            fkSourceColumns,
-            highlightedColumns,
-            isHighlighted,
-            labels: nodeLabels,
-            onEdit: handleEditNode,
-            onToggleDrop: handleToggleDropNode,
-            onHideFromCanvas: handleHideNode,
-          },
+        const existing = prevMap.get(k);
+        const fallbackPos = positionsSnapshot[k] ?? {
+          x: (idx % 4) * 340,
+          y: Math.floor(idx / 4) * 260,
         };
-      })
-      .filter((n): n is ErdTableNodeType => n !== null);
+
+        const data: ErdTableNodeType['data'] = {
+          tableKey: k,
+          spec,
+          status,
+          fkSourceColumns,
+          highlightedColumns,
+          isHighlighted,
+          labels: nodeLabels,
+          onEdit: handleEditNode,
+          onToggleDrop: handleToggleDropNode,
+          onHideFromCanvas: handleHideNode,
+        };
+
+        if (existing && !forceLayout) {
+          next.push({
+            ...existing,
+            data,
+          });
+        } else {
+          next.push({
+            ...(existing ? { measured: existing.measured, selected: existing.selected } : {}),
+            id: k,
+            type: 'erdTable',
+            position: fallbackPos,
+            data,
+          });
+        }
+      });
+
+      return next;
+    });
   }, [
     loadedTables,
     workingSpecs,
     originalSpecs,
     droppedSet,
-    nodePositions,
-    hoveredEdgeId,
-    rawEdges,
+    activeHighlightEdgeId,
+    derivedEdges,
+    layoutVersion,
     t,
     handleEditNode,
     handleToggleDropNode,
     handleHideNode,
   ]);
 
+  // Apply React Flow changes directly without mutating Zustand or rebuilding nodes on every drag tick.
   const handleNodesChange = useCallback((changes: NodeChange<ErdTableNodeType>[]) => {
-    const posChanges = changes.filter(
-      (c): c is Extract<NodeChange<ErdTableNodeType>, { type: 'position' }> =>
-        c.type === 'position' && !!c.position,
-    );
-    if (posChanges.length === 0) return;
-
-    setNodePositions((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const ch of posChanges) {
-        if (!ch.position) continue;
-        const old = prev[ch.id];
-        const nx = Math.round(ch.position.x);
-        const ny = Math.round(ch.position.y);
-        if (!old || old.x !== nx || old.y !== ny) {
-          next[ch.id] = { x: nx, y: ny };
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
+    setRfNodes((nds) => applyNodeChanges(changes, nds));
   }, []);
 
-  const handleConnect = useCallback(
-    (conn: Connection) => {
-      if (!conn.source || !conn.target) return;
-      const srcCol = parseHandleColumn(conn.sourceHandle);
-      const tgtCol = parseHandleColumn(conn.targetHandle);
-      if (!srcCol || !tgtCol) return;
-      if (conn.source === conn.target && srcCol === tgtCol) return;
-
-      const srcSpec = workingSpecs[conn.source];
-      const tgtSpec = workingSpecs[conn.target];
-      if (!srcSpec || !tgtSpec) return;
-
-      setPendingFk({
-        sourceTable: srcSpec,
-        sourceColumn: srcCol,
-        targetTable: tgtSpec,
-        targetColumn: tgtCol,
+  // Commit final coordinates to local/store state ONLY after dragging finishes.
+  const handleNodeDragStop: OnNodeDrag<ErdTableNodeType> = useCallback(
+    (_event, _node, draggedNodes) => {
+      if (!draggedNodes || draggedNodes.length === 0) return;
+      setNodePositions((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const n of draggedNodes) {
+          const nx = Math.round(n.position.x);
+          const ny = Math.round(n.position.y);
+          const old = prev[n.id];
+          if (!old || old.x !== nx || old.y !== ny) {
+            next[n.id] = { x: nx, y: ny };
+            changed = true;
+          }
+        }
+        if (changed) {
+          nodePositionsRef.current = next;
+          return next;
+        }
+        return prev;
       });
     },
-    [workingSpecs],
+    [],
   );
+
+  const handleEdgesChange = useCallback((changes: EdgeChange<ErdFkEdgeType>[]) => {
+    setRfEdges((eds) => applyEdgeChanges(changes, eds));
+    for (const ch of changes) {
+      if (ch.type === 'select') {
+        if (ch.selected) {
+          setSelectedEdgeId(ch.id);
+        } else {
+          setSelectedEdgeId((prev) => (prev === ch.id ? null : prev));
+        }
+      }
+    }
+  }, []);
+
+  const handleEdgeClick = useCallback((_event: React.MouseEvent, edge: ErdFkEdgeType) => {
+    setSelectedEdgeId(edge.id);
+  }, []);
+
+  const handlePaneClick = useCallback(() => {
+    setSelectedEdgeId(null);
+    setHoveredEdgeId(null);
+  }, []);
+
+  const handleNodeClick = useCallback(() => {
+    setSelectedEdgeId(null);
+  }, []);
+
+  const handleConnect = useCallback((conn: Connection) => {
+    if (!conn.source || !conn.target) return;
+    const srcCol = parseHandleColumn(conn.sourceHandle);
+    const tgtCol = parseHandleColumn(conn.targetHandle);
+    if (!srcCol || !tgtCol) return;
+    if (conn.source === conn.target && srcCol === tgtCol) return;
+
+    const srcSpec = workingSpecsRef.current[conn.source];
+    const tgtSpec = workingSpecsRef.current[conn.target];
+    if (!srcSpec || !tgtSpec) return;
+
+    setPendingFk({
+      sourceTable: srcSpec,
+      sourceColumn: srcCol,
+      targetTable: tgtSpec,
+      targetColumn: tgtCol,
+    });
+  }, []);
 
   const handleConfirmFk = (sourceTableKey: string, fk: ForeignKeySpec) => {
     setWorkingSpecs((prev) => {
@@ -763,11 +907,11 @@ const ErdCanvasInner: React.FC = () => {
 
   const handleAutoLayout = (dir: 'LR' | 'TB' = layoutDir) => {
     setLayoutDir(dir);
-    const nextPos = computeAutoLayout(nodes, rawEdges, dir);
-    setNodePositions(nextPos);
+    const nextPos = computeAutoLayout(rfNodes, rfEdges, dir);
+    applyNewPositions(nextPos, true);
     setTimeout(() => {
       void fitView({ padding: 0.16, duration: 280 });
-    }, 40);
+    }, 60);
   };
 
   const handleAddTableClick = () => {
@@ -809,17 +953,22 @@ const ErdCanvasInner: React.FC = () => {
         const next = { ...prev };
         next[newKey] = next[oldKey] ?? { x: 80, y: 80 };
         delete next[oldKey];
+        nodePositionsRef.current = next;
         return next;
       });
     } else if (!loadedTables.includes(newKey)) {
       setLoadedTables((prev) => [...prev, newKey]);
-      setNodePositions((prev) => ({
-        ...prev,
-        [newKey]: {
-          x: 80 + (loadedTables.length % 4) * 320,
-          y: 80 + Math.floor(loadedTables.length / 4) * 260,
-        },
-      }));
+      setNodePositions((prev) => {
+        const next = {
+          ...prev,
+          [newKey]: {
+            x: 80 + (loadedTables.length % 4) * 320,
+            y: 80 + Math.floor(loadedTables.length / 4) * 260,
+          },
+        };
+        nodePositionsRef.current = next;
+        return next;
+      });
     }
 
     setDesignerModal(null);
@@ -980,11 +1129,11 @@ const ErdCanvasInner: React.FC = () => {
       setOriginalSpecs(doc.originalSpecs);
       setWorkingSpecs(doc.workingSpecs);
       setDroppedTables(doc.droppedTables);
-      setNodePositions(doc.nodePositions);
+      applyNewPositions(doc.nodePositions, true);
       setSuccessMsg(t('erd.jsonLoaded', { count: doc.loadedTables.length }));
       setTimeout(() => {
         void fitView({ padding: 0.16, duration: 250 });
-      }, 60);
+      }, 80);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('erd.jsonLoadError'));
     }
@@ -994,7 +1143,7 @@ const ErdCanvasInner: React.FC = () => {
     setExportMenuOpen(false);
     setErrorMsg(null);
     try {
-      const dataUrl = await exportErdToImage(nodes, format, theme === 'dark');
+      const dataUrl = await exportErdToImage(rfNodes, format, theme === 'dark');
       downloadDataUrl(dataUrl, `${selectedSchema || 'diagram'}_erd.${format}`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('common.error'));
@@ -1025,8 +1174,16 @@ const ErdCanvasInner: React.FC = () => {
   };
 
   const connMeta = connId ? metadata[connId] : undefined;
-  const databases =
-    connMeta?.databases ?? (activeConn ? [{ name: activeConn.database, isSystem: false }] : []);
+  const databases = useMemo(() => {
+    const raw = connMeta?.databases;
+    if (raw && raw.length > 0) {
+      const accessible = raw.filter((d) => d.hasAccess === true);
+      return accessible.length > 0 ? accessible : raw.filter((d) => d.hasAccess !== false);
+    }
+    return activeConn
+      ? [{ name: activeConn.database, isSystem: false, hasAccess: true, isOwner: false }]
+      : [];
+  }, [connMeta?.databases, activeConn]);
   const schemas = (connMeta?.schemasByDb[selectedDb] ?? []).filter((s) => !s.isSystem);
   const schemaList = schemas.length > 0 ? schemas.map((s) => s.name) : [defaultSchema];
   const availableSchemaTables =
@@ -1101,7 +1258,7 @@ const ErdCanvasInner: React.FC = () => {
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            disabled={nodes.length === 0}
+            disabled={rfNodes.length === 0}
             onClick={() => handleAutoLayout(layoutDir)}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
           >
@@ -1111,7 +1268,7 @@ const ErdCanvasInner: React.FC = () => {
 
           <button
             type="button"
-            disabled={nodes.length === 0}
+            disabled={rfNodes.length === 0}
             onClick={() => handleAutoLayout(layoutDir === 'LR' ? 'TB' : 'LR')}
             title={t('erd.toggleDirection')}
             className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 font-mono text-[10px] font-semibold hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
@@ -1121,7 +1278,7 @@ const ErdCanvasInner: React.FC = () => {
 
           <button
             type="button"
-            disabled={nodes.length === 0}
+            disabled={rfNodes.length === 0}
             onClick={() => void fitView({ padding: 0.16, duration: 250 })}
             title={t('erd.fitView')}
             className="rounded-lg border border-slate-200 bg-white p-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
@@ -1185,7 +1342,7 @@ const ErdCanvasInner: React.FC = () => {
           {/* JSON Save / Load */}
           <button
             type="button"
-            disabled={nodes.length === 0}
+            disabled={rfNodes.length === 0}
             onClick={handleSaveJson}
             title={t('erd.saveJson')}
             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
@@ -1215,7 +1372,7 @@ const ErdCanvasInner: React.FC = () => {
           <div className="relative">
             <button
               type="button"
-              disabled={nodes.length === 0}
+              disabled={rfNodes.length === 0}
               onClick={() => setExportMenuOpen((o) => !o)}
               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
             >
@@ -1281,7 +1438,7 @@ const ErdCanvasInner: React.FC = () => {
 
       {/* Canvas */}
       <div className="relative min-h-0 flex-1">
-        {nodes.length === 0 && !loading ? (
+        {loadedTables.length === 0 && !loading ? (
           <div className="flex h-full items-center justify-center p-8">
             <div className="max-w-md rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-xs dark:border-slate-700 dark:bg-slate-900">
               <Layers className="mx-auto mb-3 h-10 w-10 text-indigo-500" />
@@ -1311,72 +1468,31 @@ const ErdCanvasInner: React.FC = () => {
           </div>
         ) : (
           <ReactFlow
-            nodes={nodes}
-            edges={rawEdges}
+            nodes={rfNodes}
+            edges={rfEdges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             colorMode={theme}
             connectionMode={ConnectionMode.Loose}
+            elevateEdgesOnSelect={true}
             onNodesChange={handleNodesChange}
+            onNodeDragStop={handleNodeDragStop}
+            onEdgesChange={handleEdgesChange}
+            onEdgeClick={handleEdgeClick}
+            onPaneClick={handlePaneClick}
+            onNodeClick={handleNodeClick}
             onConnect={handleConnect}
-            fitView
-            fitViewOptions={{ padding: 0.16 }}
+            fitViewOptions={FIT_VIEW_OPTIONS}
             minZoom={0.15}
             maxZoom={2.5}
           >
-            {/* Crow's Foot SVG Markers */}
-            <svg style={{ position: 'absolute', width: 0, height: 0 }} aria-hidden="true">
-              <defs>
-                {MARKER_VARIANTS.map((v) => (
-                  <React.Fragment key={v.name}>
-                    <marker
-                      id={`erd-one-${v.name}`}
-                      markerWidth="14"
-                      markerHeight="14"
-                      viewBox="0 0 14 14"
-                      refX="12"
-                      refY="7"
-                      orient="auto-start-reverse"
-                    >
-                      <line x1="9" y1="2" x2="9" y2="12" stroke={v.color} strokeWidth="1.8" />
-                      <line x1="5" y1="2" x2="5" y2="12" stroke={v.color} strokeWidth="1.8" />
-                    </marker>
-                    <marker
-                      id={`erd-many-${v.name}`}
-                      markerWidth="16"
-                      markerHeight="16"
-                      viewBox="0 0 16 16"
-                      refX="2"
-                      refY="8"
-                      orient="auto-start-reverse"
-                    >
-                      <path
-                        d="M 14 2 L 2 8 L 14 14"
-                        fill="none"
-                        stroke={v.color}
-                        strokeWidth="1.8"
-                        strokeLinejoin="round"
-                      />
-                      <line x1="14" y1="3" x2="14" y2="13" stroke={v.color} strokeWidth="1.5" />
-                    </marker>
-                  </React.Fragment>
-                ))}
-              </defs>
-            </svg>
-
             <Background variant={BackgroundVariant.Dots} gap={18} size={1.2} />
             <Controls position="bottom-left" />
             <MiniMap
               position="bottom-right"
               pannable
               zoomable
-              nodeColor={(n) => {
-                const st = (n.data as ErdTableNodeType['data']).status;
-                if (st === 'new') return '#10b981';
-                if (st === 'modified') return '#f59e0b';
-                if (st === 'dropped') return '#f43f5e';
-                return '#6366f1';
-              }}
+              nodeColor={minimapNodeColor}
             />
           </ReactFlow>
         )}
@@ -1519,6 +1635,7 @@ const ErdCanvasInner: React.FC = () => {
                   const next = { ...prev };
                   next[newKey] = next[oldKey] ?? { x: 80, y: 80 };
                   delete next[oldKey];
+                  nodePositionsRef.current = next;
                   return next;
                 });
               } else if (!loadedTables.includes(newKey)) {
@@ -1553,8 +1670,13 @@ const ErdCanvasInner: React.FC = () => {
   );
 };
 
-export const ErdEditor: React.FC = () => (
-  <ReactFlowProvider>
-    <ErdCanvasInner />
-  </ReactFlowProvider>
-);
+export const ErdEditor: React.FC = () => {
+  const locale = useAppStore((s) => s.locale);
+  return (
+    <ErrorBoundary locale={locale} moduleName={translate(locale, 'tab.erd')}>
+      <ReactFlowProvider>
+        <ErdCanvasInner />
+      </ReactFlowProvider>
+    </ErrorBoundary>
+  );
+};

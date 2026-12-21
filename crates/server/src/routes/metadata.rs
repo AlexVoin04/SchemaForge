@@ -4,8 +4,9 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use schemaforge_db_core::{
-    generate_routine_script, generate_table_script, generate_view_script, DatabaseInfo, ObjectKind,
-    RoutineInfo, SchemaInfo, ScriptKind, TableDefinition, TableInfo, ViewInfo,
+    generate_routine_script, generate_table_script, generate_view_script, ConnectionCapabilities,
+    DatabaseInfo, ObjectKind, RoutineInfo, SchemaInfo, ScriptKind, TableDefinition, TableInfo,
+    ViewInfo,
 };
 
 use crate::auth::extract_session_token;
@@ -61,6 +62,19 @@ async fn require_driver(
         .get_driver(&token, conn_id)
         .await
         .ok_or_else(|| ApiError::not_found("Connection not found in current session"))
+}
+
+pub async fn get_capabilities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ConnectionCapabilities>, ApiError> {
+    let driver = require_driver(&state, &headers, &id).await?;
+    let caps = driver
+        .get_capabilities()
+        .await
+        .map_err(ApiError::from_admin_db_error)?;
+    Ok(Json(caps))
 }
 
 pub async fn list_databases(

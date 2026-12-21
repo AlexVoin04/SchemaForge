@@ -25,18 +25,19 @@ use uuid::Uuid;
 
 use crate::admin::{
     build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
-    build_permission_sql, ActivitySession, CreateDatabaseRequest, CreateRoleRequest,
-    DropDatabaseRequest, DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo,
+    build_permission_sql, is_role_deletable, is_system_role, ActivitySession,
+    CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest, DropRoleRequest,
+    PermissionEntry, PermissionRequest, RoleInfo, StudentSetupStepResult,
 };
 use crate::driver::{
     BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
 };
 use crate::error::DbError;
 use crate::models::{
-    CellValue, ColumnInfo, ColumnMeta, ConnectionConfig, ConstraintInfo, DatabaseInfo, DbEngine,
-    ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel, QueryMessage,
-    QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo, SslMode,
-    TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
+    CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
+    DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel,
+    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo,
+    SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
     TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
@@ -846,16 +847,89 @@ impl DatabaseDriver for PostgresDriver {
 
     // --- Stage 2: Metadata Introspection ---
 
+    async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+
+        let role_row = client
+            .query_one(
+                "SELECT current_user::text,
+                        r.rolsuper,
+                        r.rolcreatedb,
+                        r.rolcreaterole,
+                        CASE
+                            WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pg_read_all_stats')
+                            THEN pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')
+                            ELSE false
+                        END AS has_read_stats
+                 FROM pg_roles r
+                 WHERE r.rolname = current_user",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let current_user: String = role_row.get(0);
+        let rolsuper: bool = role_row.get(1);
+        let rolcreatedb: bool = role_row.get(2);
+        let rolcreaterole: bool = role_row.get(3);
+        let has_read_stats: bool = role_row.get(4);
+
+        let db_rows = client
+            .query(
+                "SELECT datname,
+                        (datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                         AND NOT datistemplate) AS is_owner,
+                        has_database_privilege(current_user, datname, 'CONNECT') AS has_access
+                 FROM pg_database
+                 WHERE datallowconn = true
+                 ORDER BY datname ASC",
+                &[],
+            )
+            .await
+            .map_err(map_pg_error)?;
+
+        let mut owned_databases = Vec::new();
+        let mut accessible_databases = Vec::new();
+        for r in db_rows {
+            let name: String = r.get(0);
+            let is_owner: bool = r.get(1);
+            let has_access: bool = r.get(2);
+            if is_owner {
+                owned_databases.push(name.clone());
+            }
+            if has_access {
+                accessible_databases.push(name);
+            }
+        }
+
+        Ok(ConnectionCapabilities {
+            engine: DbEngine::Postgres,
+            current_user,
+            is_admin: rolsuper,
+            can_create_db: rolsuper || rolcreatedb,
+            can_drop_any_db: rolsuper,
+            can_manage_roles: rolsuper || rolcreaterole,
+            can_view_activity: rolsuper || has_read_stats,
+            owned_databases,
+            accessible_databases,
+        })
+    }
+
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
         let pool = self.pool_for_db(None).await?;
         let client = pool.get().await.map_err(map_pool_error)?;
         let rows = client
             .query(
-                "SELECT datname,
-                        (datname IN ('template0', 'template1', 'postgres')) AS is_system
-                 FROM pg_database
-                 WHERE datallowconn = true
-                 ORDER BY is_system ASC, datname ASC",
+                "SELECT d.datname,
+                        (d.datname IN ('template0', 'template1', 'postgres')) AS is_system,
+                        has_database_privilege(current_user, d.datname, 'CONNECT') AS has_access,
+                        (d.datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                         AND NOT d.datistemplate) AS is_owner,
+                        pg_get_userbyid(d.datdba)::text AS owner_name
+                 FROM pg_database d
+                 WHERE d.datallowconn = true
+                 ORDER BY is_system ASC, d.datname ASC",
                 &[],
             )
             .await
@@ -866,6 +940,9 @@ impl DatabaseDriver for PostgresDriver {
             .map(|r| DatabaseInfo {
                 name: r.get::<_, String>(0),
                 is_system: r.get::<_, bool>(1),
+                has_access: r.get::<_, bool>(2),
+                is_owner: r.get::<_, bool>(3),
+                owner_name: r.get::<_, Option<String>>(4),
             })
             .collect())
     }
@@ -1647,19 +1724,50 @@ impl DatabaseDriver for PostgresDriver {
         let stmts = build_drop_database_sql(DbEngine::Postgres, req)?;
         let target = req.name.trim();
 
+        // Pick a maintenance/accessible DB that is NOT the target DB being dropped.
+        let mut candidate_dbs: Vec<String> = Vec::new();
+        if !target.eq_ignore_ascii_case(&self.default_database) {
+            candidate_dbs.push(self.default_database.clone());
+        }
+        if !target.eq_ignore_ascii_case("postgres") {
+            candidate_dbs.push("postgres".to_string());
+        }
+        if !target.eq_ignore_ascii_case("template1") {
+            candidate_dbs.push("template1".to_string());
+        }
+
         // Close and remove any cached pool pointing to the database being dropped
         if let Some(old_pool) = self.pools.write().await.remove(target) {
             old_pool.close();
         }
 
-        // Run DROP DATABASE on maintenance database (if target == default_database, try "postgres")
-        let admin_db = if target.eq_ignore_ascii_case(&self.default_database) {
-            "postgres"
-        } else {
-            &self.default_database
+        let mut last_err: Option<DbError> = None;
+        let mut client_opt = None;
+        for cand in &candidate_dbs {
+            match self.pool_for_db(Some(cand)).await {
+                Ok(pool) => match pool.get().await.map_err(map_pool_error) {
+                    Ok(c) => {
+                        client_opt = Some(c);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                },
+                Err(e) => last_err = Some(e),
+            }
+        }
+
+        let client = match client_opt {
+            Some(c) => c,
+            None => {
+                return Err(last_err.unwrap_or_else(|| {
+                    DbError::ConnectionFailed(
+                        "No accessible maintenance database available to drop target database"
+                            .to_string(),
+                    )
+                }))
+            }
         };
-        let pool = self.pool_for_db(Some(admin_db)).await?;
-        let client = pool.get().await.map_err(map_pool_error)?;
+
         for stmt in &stmts {
             client.batch_execute(stmt).await.map_err(map_pg_error)?;
         }
@@ -1682,7 +1790,8 @@ impl DatabaseDriver for PostgresDriver {
                              JOIN pg_roles m ON m.oid = am.roleid
                              WHERE am.member = r.oid),
                             ARRAY[]::text[]
-                        ) AS member_of
+                        ) AS member_of,
+                        current_user::text AS current_role_name
                  FROM pg_roles r
                  WHERE r.rolname NOT LIKE 'pg_%'
                  ORDER BY r.rolcanlogin DESC, r.rolname ASC",
@@ -1694,21 +1803,30 @@ impl DatabaseDriver for PostgresDriver {
         Ok(rows
             .into_iter()
             .map(|r| {
+                let name: String = r.get(0);
                 let can_login: bool = r.get(1);
+                let current_role: String = r.get(6);
+                let role_type = if can_login {
+                    "LOGIN ROLE".to_string()
+                } else {
+                    "GROUP ROLE".to_string()
+                };
+                let is_system = is_system_role(DbEngine::Postgres, &name, &role_type);
+                let is_deletable =
+                    is_role_deletable(DbEngine::Postgres, &name, &role_type, &current_role);
                 RoleInfo {
-                    name: r.get(0),
+                    name,
                     is_login: can_login,
                     is_superuser: r.get(2),
                     can_create_db: r.get(3),
+                    is_db_creator: false,
                     can_create_role: r.get(4),
                     is_disabled: false,
-                    role_type: if can_login {
-                        "LOGIN ROLE".to_string()
-                    } else {
-                        "GROUP ROLE".to_string()
-                    },
+                    role_type,
                     member_of: r.get::<_, Vec<String>>(5),
                     default_database: None,
+                    is_system,
+                    is_deletable,
                 }
             })
             .collect())
@@ -1886,6 +2004,42 @@ impl DatabaseDriver for PostgresDriver {
             .await
             .map_err(map_pg_error)?;
         Ok(row.get::<_, bool>(0))
+    }
+
+    async fn execute_admin_steps(
+        &self,
+        statements: &[String],
+    ) -> Result<Vec<StudentSetupStepResult>, DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        let mut results = Vec::with_capacity(statements.len());
+        for stmt in statements {
+            match client.batch_execute(stmt).await {
+                Ok(()) => results.push(StudentSetupStepResult {
+                    sql: stmt.clone(),
+                    ok: true,
+                    error: None,
+                }),
+                Err(e) => {
+                    let mapped = map_pg_error(e);
+                    results.push(StudentSetupStepResult {
+                        sql: stmt.clone(),
+                        ok: false,
+                        error: Some(mapped.to_string()),
+                    });
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    async fn execute_secret_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+        let pool = self.pool_for_db(None).await?;
+        let client = pool.get().await.map_err(map_pool_error)?;
+        for stmt in statements {
+            client.batch_execute(stmt).await.map_err(map_pg_error)?;
+        }
+        Ok(())
     }
 }
 

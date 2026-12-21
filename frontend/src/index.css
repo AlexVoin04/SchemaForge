@@ -43,3 +43,18 @@
   opacity: 1 !important;
   transform: scale(1.3);
 }
+
+/* Ensure elevated edges and their EdgeLabelRenderer cards stack cleanly above table nodes */
+.react-flow__edgelabel-renderer {
+  z-index: auto;
+  pointer-events: none;
+}
+
+.react-flow__edges {
+  pointer-events: none;
+}
+
+.react-flow__edge.selected,
+.react-flow__edge:hover {
+  z-index: 1000 !important;
+}

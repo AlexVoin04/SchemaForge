@@ -32,6 +32,14 @@
       "host": "postgres-dev",
       "port": 5432,
       "sslMode": "prefer"
+    },
+    {
+      "id": "mssql-egor",
+      "name": "ЕГОР SQL Server",
+      "engine": "mssql",
+      "host": "212.15.59.170",
+      "port": 27433,
+      "trustServerCertificate": true
     }
   ]
 }

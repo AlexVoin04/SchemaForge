@@ -3619,6 +3619,7 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "ipnet",
+ "rand 0.9.5",
  "rust_decimal",
  "rust_xlsxwriter",
  "rustls",
