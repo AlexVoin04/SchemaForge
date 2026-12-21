@@ -31,6 +31,7 @@ interface StudentSetupModalProps {
   roles: RoleInfo[];
   databases: DatabaseInfo[];
   locale: Locale;
+  initialSelectedLogins?: string[];
   onClose: () => void;
   onApplied: () => void | Promise<void>;
 }
@@ -78,6 +79,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
   roles,
   databases,
   locale,
+  initialSelectedLogins,
   onClose,
   onApplied,
 }) => {
@@ -106,7 +108,13 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
   );
 
   const [roleName, setRoleName] = useState('student_role');
-  const [selectedLogins, setSelectedLogins] = useState<string[]>(() => selectableLogins);
+  const [selectedLogins, setSelectedLogins] = useState<string[]>(() => {
+    if (initialSelectedLogins && initialSelectedLogins.length > 0) {
+      const allowed = new Set(selectableLogins);
+      return initialSelectedLogins.filter((name) => allowed.has(name));
+    }
+    return selectableLogins;
+  });
   const [search, setSearch] = useState('');
   const [removeDbCreator, setRemoveDbCreator] = useState(true);
   const [grantCreateAnyDb, setGrantCreateAnyDb] = useState(true);
@@ -126,9 +134,12 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
     setSelectedLogins((prev) => {
       const allowed = new Set(selectableLogins);
       const filtered = prev.filter((name) => allowed.has(name));
+      if (initialSelectedLogins && initialSelectedLogins.length > 0) {
+        return filtered;
+      }
       return filtered.length > 0 ? filtered : selectableLogins;
     });
-  }, [selectableLogins]);
+  }, [selectableLogins, initialSelectedLogins]);
 
   const filteredLogins = useMemo(() => {
     const q = search.trim().toLowerCase();
