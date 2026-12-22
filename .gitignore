@@ -12,7 +12,11 @@ frontend/.vite
 .env.*
 presets.json
 
-# Build artifacts & OS noise
+# Build & release artifacts & OS noise
+/release-assets
+/portable
+release-notes.md
+SHA256SUMS.txt
 *.exe
 *.msi
 *.log

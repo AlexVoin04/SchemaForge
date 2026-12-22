@@ -280,3 +280,68 @@ cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 docker build -t schemaforge:latest .
 ```
+
+---
+
+## 7. Выпуск релиза через GitHub Actions (CI/CD)
+
+В репозитории настроены два воркфлоу:
+- **CI** ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) — запускается на `push` и `pull_request` в `main`: проверяет сборку, i18n-паритет и тесты фронтенда, `check`/`test`/`clippy` для Rust-ядра и сервера (Linux), `check`/`test`/`clippy` для Windows Desktop (Tauri с `tauri/custom-protocol`), а также тестовую сборку `Dockerfile`.
+- **CD / Release** ([`.github/workflows/release.yml`](.github/workflows/release.yml)) — запускается при пуше тега `v*` (или вручную через `workflow_dispatch` от существующего тега `v*`): сверяет версии во всех файлах, собирает Windows Portable `.zip`, NSIS-установщик (`currentUser`, без UAC) и `SHA256SUMS.txt`, публикует Docker-образ в **GHCR** (`ghcr.io/<owner>/<repo>`) и создаёт **GitHub Release** с описанием на русском языке.
+
+### 7.1 В каких файлах нужно поднять версию перед релизом
+
+Джоба `validate` автоматически остановит релиз, если версия в теге `vX.Y.Z` не совпадает хотя бы с одним из файлов:
+
+| Файл | Поле | Примечание |
+| --- | --- | --- |
+| [`Cargo.toml`](Cargo.toml) | `[workspace.package].version` | Все крейты (`db-core`, `server`, `desktop`) наследуют `version.workspace = true` |
+| [`crates/desktop/tauri.conf.json`](crates/desktop/tauri.conf.json) | `"version"` | Версия приложения и имени NSIS-установщика |
+| [`frontend/package.json`](frontend/package.json) | `"version"` | Версия фронтенд-пакета |
+
+### 7.2 Коммит, создание тега и публикация (PowerShell 5.1)
+
+Выполните команды **построчно** (подставьте нужную версию вместо `0.1.0`):
+
+```powershell
+git checkout main
+git pull origin main
+git status
+```
+
+Если версии в файлах менялись, закоммитьте их (при первом релизе `0.1.0` версии уже выставлены в `0.1.0`):
+
+```powershell
+git add Cargo.toml crates/desktop/tauri.conf.json frontend/package.json
+git commit -m "chore(release): bump version to 0.1.0"
+```
+
+Отправьте `main`, создайте тег и запушьте его в GitHub (именно пуш тега запускает `Release`):
+
+```powershell
+git push origin main
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+> Для пререлиза используйте SemVer-суффикс, например `v0.1.0-rc.1` (тогда релиз пометится как **Pre-release**, а Docker-тег `:latest` не будет перезаписан).
+
+### 7.3 Однократная настройка в интерфейсе GitHub
+
+1. **Права GitHub Actions:** откройте в репозитории **`Settings → Actions → General → Workflow permissions`**:
+   - Воркфлоу запрашивают права точечно (`packages: write` для GHCR, `contents: write` для GitHub Release), но в организациях политика по умолчанию может ограничивать запись — убедитесь, что Actions включены и разрешена выдача прав записи для `GITHUB_TOKEN` (*Read and write permissions* или разрешение явных `permissions:` в YAML).
+2. **Публичная видимость Docker-образа в GHCR (после первого пуша тега):**
+   - После первого успешного прогона `Release` откройте вкладку **`Packages`** в профиле/репозитории → выберите пакет **`schemaforge`** → **`Package settings`** → **`Change visibility`** → **`Public`**.
+   - Пока пакет приватный, сервер учебного заведения не сможет скачать образ командой `docker pull` без `docker login ghcr.io`.
+
+### 7.4 Запуск предсобранного образа из GHCR на сервере
+
+На сервере учебного заведения локальная сборка больше не нужна — используйте готовый [`docker-compose.ghcr.yml`](docker-compose.ghcr.yml):
+
+```powershell
+Copy-Item presets.example.json presets.json
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+После запуска откройте в браузере **`http://localhost:8080`** (или `http://<IP-сервера>:8080`).
