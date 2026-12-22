@@ -1,5 +1,10 @@
 .git
+.github
 target
+release-assets
+portable
+release-notes.md
+SHA256SUMS.txt
 frontend/node_modules
 frontend/dist
 frontend/.vite

@@ -1,0 +1,384 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create GitHub Release with Windows assets and release notes"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  validate:
+    name: Validate Tag & Versions
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      is_prerelease: ${{ steps.check.outputs.is_prerelease }}
+      image_name: ${{ steps.check.outputs.image_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate tag format and version parity
+        id: check
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${REF_TYPE}" != "tag" ]]; then
+            echo "::error::Release workflow must run on a version tag vX.Y.Z (got ref_type='${REF_TYPE}', ref_name='${REF_NAME}')."
+            echo "Подсказка: запустите workflow вручную, выбрав существующий тег vX.Y.Z в 'Use workflow from', или запушьте тег:"
+            echo "  git tag vX.Y.Z"
+            echo "  git push origin vX.Y.Z"
+            exit 1
+          fi
+
+          TAG="${REF_NAME}"
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid tag format '${TAG}'. Expected SemVer tag matching ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ (e.g. v0.1.0 or v0.1.0-rc.1)."
+            exit 1
+          fi
+
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="false"
+          if [[ "${VERSION}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          IMAGE_NAME="$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
+          python3 - "${VERSION}" <<'PY'
+          import json
+          import pathlib
+          import sys
+          import tomllib
+
+          expected = sys.argv[1]
+          mismatches = []
+          found = {}
+
+          root_cargo = tomllib.loads(pathlib.Path("Cargo.toml").read_text(encoding="utf-8"))
+          ws_version = root_cargo.get("workspace", {}).get("package", {}).get("version")
+          found["Cargo.toml ([workspace.package].version)"] = ws_version
+          if ws_version != expected:
+              mismatches.append(("Cargo.toml ([workspace.package].version)", ws_version))
+
+          for crate_toml in sorted(pathlib.Path("crates").glob("*/Cargo.toml")):
+              data = tomllib.loads(crate_toml.read_text(encoding="utf-8"))
+              pkg_ver = data.get("package", {}).get("version")
+              if isinstance(pkg_ver, dict) and pkg_ver.get("workspace") is True:
+                  resolved = ws_version
+                  label = f"{crate_toml} (workspace -> {resolved})"
+              else:
+                  resolved = pkg_ver
+                  label = str(crate_toml)
+              found[label] = resolved
+              if resolved != expected:
+                  mismatches.append((label, resolved))
+
+          tauri_conf = json.loads(
+              pathlib.Path("crates/desktop/tauri.conf.json").read_text(encoding="utf-8")
+          )
+          tauri_ver = tauri_conf.get("version")
+          found["crates/desktop/tauri.conf.json (.version)"] = tauri_ver
+          if tauri_ver != expected:
+              mismatches.append(("crates/desktop/tauri.conf.json (.version)", tauri_ver))
+
+          pkg_json = json.loads(
+              pathlib.Path("frontend/package.json").read_text(encoding="utf-8")
+          )
+          frontend_ver = pkg_json.get("version")
+          found["frontend/package.json (.version)"] = frontend_ver
+          if frontend_ver != expected:
+              mismatches.append(("frontend/package.json (.version)", frontend_ver))
+
+          print(f"Expected version from tag: {expected}")
+          for k, v in found.items():
+              print(f"  - {k}: {v}")
+
+          if mismatches:
+              print("\n::error::Version mismatch detected between Git tag and project files:")
+              for k, v in mismatches:
+                  print(f"  * {k} = {v!r}, expected {expected!r}")
+              sys.exit(1)
+
+          print("All project version files match the release tag.")
+          PY
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "image_name=${IMAGE_NAME}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Validated release metadata:"
+          echo "  tag=${TAG}"
+          echo "  version=${VERSION}"
+          echo "  is_prerelease=${IS_PRERELEASE}"
+          echo "  image_name=${IMAGE_NAME}"
+
+  build-windows:
+    name: Build Windows Desktop (Portable & NSIS)
+    runs-on: windows-latest
+    needs: [validate]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Setup Rust 1.90.0
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+
+      - name: Install prebuilt tauri-cli 2.9.1
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cargo binstall --no-confirm tauri-cli@2.9.1
+          cargo tauri --version
+
+      - name: Build Windows Desktop & NSIS installer
+        working-directory: crates/desktop
+        shell: pwsh
+        run: |
+          # tauri.conf.json runs beforeBuildCommand ("npm run build --prefix ../frontend") once
+          # and enables tauri/custom-protocol automatically so schemaforge.exe embeds frontend/dist.
+          cargo tauri build --bundles nsis
+
+      - name: Verify build outputs and package release assets
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $version = $env:RELEASE_VERSION
+          $exePath = Resolve-Path "target\release\schemaforge.exe" -ErrorAction SilentlyContinue
+          if (-not $exePath -or (Get-Item $exePath).Length -le 0) {
+            throw "Expected non-empty target\release\schemaforge.exe, but file is missing or empty."
+          }
+
+          if (-not (Test-Path "frontend\dist\index.html")) {
+            throw "Expected frontend\dist\index.html to be generated by beforeBuildCommand."
+          }
+
+          $nsisDir = "target\release\bundle\nsis"
+          $nsisInstallers = @(Get-ChildItem -Path $nsisDir -Filter "*_x64-setup.exe" -File -ErrorAction SilentlyContinue)
+          if ($nsisInstallers.Count -ne 1) {
+            throw "Expected exactly one *_x64-setup.exe in $nsisDir, found $($nsisInstallers.Count)."
+          }
+          $nsisFile = $nsisInstallers[0]
+          if ($nsisFile.Length -le 0) {
+            throw "NSIS installer $($nsisFile.FullName) is empty."
+          }
+
+          $assetsDir = "release-assets"
+          New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+
+          # 1. Copy NSIS installer
+          $setupName = "SchemaForge-$version-windows-x64-setup.exe"
+          $setupDest = Join-Path $assetsDir $setupName
+          Copy-Item -Path $nsisFile.FullName -Destination $setupDest -Force
+
+          # 2. Assemble Portable archive
+          $portableFolderName = "SchemaForge-$version-windows-x64-portable"
+          $portableDir = Join-Path "portable" $portableFolderName
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+
+          Copy-Item -Path $exePath -Destination (Join-Path $portableDir "schemaforge.exe") -Force
+          Copy-Item -Path "presets.example.json" -Destination (Join-Path $portableDir "presets.example.json") -Force
+          if (Test-Path "docs\USER_GUIDE.md") {
+            Copy-Item -Path "docs\USER_GUIDE.md" -Destination (Join-Path $portableDir "USER_GUIDE.md") -Force
+          }
+
+          $readmeLines = @(
+            "SchemaForge $version - Portable-версия для Windows (x64)",
+            "=========================================================",
+            "",
+            "Запуск:",
+            "- Распакуйте архив в любую папку и запустите schemaforge.exe.",
+            "- Права администратора и установка не требуются.",
+            "- Требуется Microsoft Edge WebView2 Runtime (встроен в Windows 10 и Windows 11).",
+            "",
+            "Настройка пресетов серверов:",
+            "- При необходимости скопируйте presets.example.json в presets.json рядом с schemaforge.exe",
+            "  и укажите серверы вашего учебного заведения.",
+            "- Пароли подключений хранятся только в оперативной памяти и никогда не записываются на диск.",
+            "",
+            "SmartScreen:",
+            "- Сборка не имеет платной цифровой подписи. Если Windows Defender SmartScreen покажет",
+            "  предупреждение при первом запуске, нажмите 'Подробнее' -> 'Выполнить в любом случае'."
+          )
+          $readmeText = ($readmeLines -join "`n") + "`n"
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $readmePath = Join-Path (Resolve-Path $portableDir).Path "README-PORTABLE.txt"
+          [System.IO.File]::WriteAllText($readmePath, $readmeText, $utf8NoBom)
+
+          $portableZipName = "SchemaForge-$version-windows-x64-portable.zip"
+          $portableZipDest = Join-Path (Resolve-Path $assetsDir).Path $portableZipName
+          Compress-Archive -Path $portableDir -DestinationPath $portableZipDest -Force
+
+          if ((Get-Item $portableZipDest).Length -le 0) {
+            throw "Portable archive $portableZipDest is empty."
+          }
+
+          # 3. Generate SHA256SUMS.txt (<lowercase_sha256>  <filename>\n)
+          $assetFiles = Get-ChildItem -Path $assetsDir -File | Sort-Object Name
+          $hashLines = foreach ($f in $assetFiles) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $sumsPath = Join-Path (Resolve-Path $assetsDir).Path "SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumsPath, (($hashLines -join "`n") + "`n"), $utf8NoBom)
+
+          Write-Host "Prepared release assets:"
+          Get-ChildItem -Path $assetsDir -File | Select-Object Name, Length | Format-Table -AutoSize
+          Write-Host "SHA256SUMS.txt:"
+          Get-Content -Path $sumsPath
+
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-docker:
+    name: Publish Docker Image (GHCR)
+    runs-on: ubuntu-latest
+    needs: [validate]
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (tags & OCI labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.validate.outputs.image_name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ needs.validate.outputs.is_prerelease == 'false' }}
+          labels: |
+            org.opencontainers.image.title=SchemaForge
+            org.opencontainers.image.description=Cross-DBMS client (PostgreSQL & Microsoft SQL Server) for educational institutions
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.validate.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build and push Docker image to GHCR
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  create-release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [validate, build-windows, publish-docker]
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository (full history for changelog)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Windows release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets
+
+      - name: Generate Russian release notes
+        run: |
+          python3 .github/scripts/generate-release-notes.py \
+            --tag "${{ needs.validate.outputs.tag }}" \
+            --version "${{ needs.validate.outputs.version }}" \
+            --is-prerelease "${{ needs.validate.outputs.is_prerelease }}" \
+            --repo "${{ github.repository }}" \
+            --image "${{ needs.validate.outputs.image_name }}" \
+            --digest "${{ needs.publish-docker.outputs.digest }}" \
+            --assets-dir "release-assets" \
+            --output "release-notes.md"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.validate.outputs.tag }}
+          name: SchemaForge ${{ needs.validate.outputs.tag }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.validate.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.validate.outputs.is_prerelease == 'false' && 'true' || 'false' }}
+          files: release-assets/*
+          fail_on_unmatched_files: true
