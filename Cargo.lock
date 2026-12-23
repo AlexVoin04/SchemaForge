@@ -3607,7 +3607,7 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemaforge-db-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "bb8",
@@ -3641,7 +3641,7 @@ dependencies = [
 
 [[package]]
 name = "schemaforge-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rand 0.9.5",
  "schemaforge-db-core",
@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "schemaforge-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",

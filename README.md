@@ -82,17 +82,30 @@
 
 ### Вариант 1 — Docker Compose (Web-режим)
 
-1. При необходимости скопируйте `presets.example.json` в свой `presets.json` и укажите учебные серверы (см. подробности в [BUILD.md](BUILD.md)).
-2. Запустите контейнер:
+1. Скопируйте `.env.example` в `.env` (чтобы переключиться между локальной сборкой и готовым образом `ghcr.io/alexvoin04`, задать порт или путь к `presets.json`):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+2. При необходимости скопируйте `presets.example.json` в `presets.json`, укажите учебные серверы и пропишите `PRESETS_HOST_PATH=./presets.json` в `.env` (см. подробности в [BUILD.md](BUILD.md)).
+3. Запустите контейнер (локальная сборка по умолчанию при пустом `SCHEMAFORGE_REGISTRY`):
 
 ```powershell
 docker compose up -d --build --force-recreate
 ```
 
-3. Откройте в браузере **`http://localhost:8080`** (не открывайте `http://0.0.0.0:8080` — это адрес прослушивания внутри контейнера).
+Либо запустите готовый образ из GHCR без исходников (через `docker-compose.ghcr.yml`):
 
-Для ограничения списка разрешённых серверов БД в локальной сети задайте переменные окружения в `docker-compose.yml`:
-- `PRESETS_PATH` — путь к смонтированному файлу `presets.json` (с опцией `"lockCustomHosts": true`, чтобы запретить произвольные хосты);
+```powershell
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+4. Откройте в браузере **`http://localhost:8080`** (не открывайте `http://0.0.0.0:8080` — это адрес прослушивания внутри контейнера).
+
+Для ограничения списка разрешённых серверов БД в локальной сети задайте переменные в `.env` / `docker-compose.yml`:
+- `PRESETS_HOST_PATH` — путь на хосте к `presets.json` (монтируется в `/app/presets.json:ro`; с опцией `"lockCustomHosts": true` запрещает произвольные хосты);
 - `ALLOWED_DB_HOSTS` — белый список IP, подсетей CIDR и хостов (например, `10.20.0.10,10.20.0.0/24`).
 
 Чтобы одновременно поднять локальные тестовые контейнеры PostgreSQL 16 (`postgres-dev`) и SQL Server 2022 (`mssql-dev`):
@@ -121,7 +134,9 @@ cd crates\desktop
 cargo tauri build
 ```
 
-Готовый установщик: `target\release\bundle\nsis\SchemaForge_0.1.0_x64-setup.exe`.
+Готовый установщик: `target\release\bundle\nsis\SchemaForge_0.2.0_x64-setup.exe`.
+
+> **Управление списком серверов из интерфейса:** на экране подключения можно добавлять, редактировать, удалять, импортировать и экспортировать конфигурации серверов (`presets.json`). В Desktop-версии `presets.json` создаётся автоматически рядом с `schemaforge.exe` (или в `%LOCALAPPDATA%\SchemaForge\user-presets.json`, если папка защищена от записи). Пароли никогда не сохраняются в конфигурации.
 
 ---
 

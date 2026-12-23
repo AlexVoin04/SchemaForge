@@ -1,18 +1,27 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookmarkPlus,
   CheckCircle2,
   Database,
+  Download,
   Eye,
   EyeOff,
+  FileJson,
   Globe,
+  Info,
   Loader2,
   Lock,
   Monitor,
   Moon,
+  Pencil,
   PlugZap,
+  Plus,
   Server,
   ShieldCheck,
   Sun,
+  Trash2,
+  Upload,
+  User,
   X,
   XCircle,
 } from 'lucide-react';
@@ -23,15 +32,27 @@ import type {
   ConnectionRequest,
   DbEngine,
   MssqlAuthMode,
+  PresetImportMode,
   PresetServer,
+  PresetServerInput,
   ServerInfo,
   SslMode,
 } from '../types/api';
+import { PresetsExportModal, PresetsImportModal } from './PresetsTransferModals';
+import { ServerPresetModal } from './ServerPresetModal';
 import { Badge, Button, inputClasses, selectClasses } from './ui';
 
 interface ConnectionScreenProps {
   modalMode?: boolean;
   onClose?: () => void;
+}
+
+function shortenPath(fullPath: string): string {
+  const normalized = fullPath.replace(/\\/g, '/');
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length <= 2) return fullPath;
+  const sep = fullPath.includes('\\') ? '\\' : '/';
+  return `…${sep}${parts.slice(-2).join(sep)}`;
 }
 
 export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = false, onClose }) => {
@@ -41,28 +62,59 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
     theme,
     locale,
     presets,
+    browserPresets,
     doNotSaveOnThisPc,
     toggleTheme,
     toggleLocale,
     setDoNotSaveOnThisPc,
     connect,
+    addServerPreset,
+    updateServerPreset,
+    deleteServerPreset,
+    importServerPresets,
   } = useAppStore();
 
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
     translate(locale, key, params);
 
-  const hint = useMemo(() => loadLastConnectionHint(), []);
-  const hasPresets = presets.servers.length > 0;
   const locked = presets.lockCustomHosts;
+
+  const allServers = useMemo<PresetServer[]>(() => {
+    if (mode === 'desktop') {
+      return presets.servers;
+    }
+    const systemServers: PresetServer[] = presets.servers.map((s) => ({
+      ...s,
+      editable: false,
+      source: 'system',
+      isBrowserLocal: false,
+    }));
+    if (locked) {
+      return systemServers;
+    }
+    const systemIds = new Set(systemServers.map((s) => s.id));
+    const localUserServers = browserPresets
+      .filter((s) => !systemIds.has(s.id))
+      .map((s) => ({
+        ...s,
+        editable: true,
+        source: 'user' as const,
+        isBrowserLocal: true,
+      }));
+    return [...systemServers, ...localUserServers];
+  }, [mode, presets.servers, browserPresets, locked]);
+
+  const hint = useMemo(() => loadLastConnectionHint(), []);
+  const hasPresets = allServers.length > 0;
 
   const initialPreset = useMemo<PresetServer | null>(() => {
     if (!hasPresets) return null;
     if (hint?.presetId) {
-      const found = presets.servers.find((s) => s.id === hint.presetId);
+      const found = allServers.find((s) => s.id === hint.presetId);
       if (found) return found;
     }
-    return presets.servers[0];
-  }, [hasPresets, hint, presets.servers]);
+    return allServers[0];
+  }, [hasPresets, hint, allServers]);
 
   const [entryMode, setEntryMode] = useState<'preset' | 'manual'>(
     locked || hasPresets ? 'preset' : 'manual',
@@ -76,7 +128,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
   const [host, setHost] = useState(initialPreset?.host ?? hint?.host ?? '127.0.0.1');
   const [port, setPort] = useState<number>(initialPreset?.port ?? hint?.port ?? 5432);
   const [database, setDatabase] = useState(initialPreset?.defaultDatabase ?? hint?.database ?? '');
-  const [username, setUsername] = useState(hint?.username ?? '');
+  const [username, setUsername] = useState(
+    initialPreset?.defaultUsername ?? hint?.username ?? '',
+  );
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [sslMode, setSslMode] = useState<SslMode>(initialPreset?.sslMode ?? 'prefer');
@@ -92,7 +146,47 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
   const [testResult, setTestResult] = useState<ServerInfo | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const selectedPreset = presets.servers.find((p) => p.id === selectedPresetId) ?? null;
+  // Preset management modal state
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [presetModalInitial, setPresetModalInitial] = useState<Partial<PresetServerInput> | undefined>(
+    undefined,
+  );
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [presetNotice, setPresetNotice] = useState<string | null>(null);
+
+  const selectedPreset = allServers.find((p) => p.id === selectedPresetId) ?? null;
+
+  // Keep selectedPresetId valid if list changes (e.g., deletion or import)
+  useEffect(() => {
+    if (allServers.length === 0) {
+      if (selectedPresetId) setSelectedPresetId('');
+      if (!locked && entryMode === 'preset') {
+        setEntryMode('manual');
+      }
+      return;
+    }
+    if (!selectedPresetId || !allServers.some((s) => s.id === selectedPresetId)) {
+      const first = allServers[0];
+      setSelectedPresetId(first.id);
+      if (entryMode === 'preset' || locked) {
+        setEngine(first.engine);
+        setHost(first.host);
+        setPort(first.port);
+        setDatabase(first.defaultDatabase ?? '');
+        if (first.defaultUsername) {
+          setUsername(first.defaultUsername);
+        }
+        setSslMode(first.sslMode);
+        setTrustServerCertificate(first.trustServerCertificate);
+        setMssqlAuth(first.mssqlAuth ?? 'sqlLogin');
+      }
+    }
+  }, [allServers, selectedPresetId, entryMode, locked]);
+
   const effectiveEngine: DbEngine =
     entryMode === 'preset' && selectedPreset ? selectedPreset.engine : engine;
 
@@ -106,11 +200,15 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
     setHost(preset.host);
     setPort(preset.port);
     setDatabase(preset.defaultDatabase ?? '');
+    if (preset.defaultUsername) {
+      setUsername(preset.defaultUsername);
+    }
     setSslMode(preset.sslMode);
     setTrustServerCertificate(preset.trustServerCertificate);
     setMssqlAuth(preset.mssqlAuth ?? 'sqlLogin');
     setTestResult(null);
     setErrorMsg(null);
+    setConfirmDeleteId(null);
   };
 
   const handleEngineSwitch = (next: DbEngine) => {
@@ -125,6 +223,86 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
     setErrorMsg(null);
   };
 
+  const openAddPresetModal = () => {
+    setEditingPresetId(null);
+    setPresetModalInitial(undefined);
+    setPresetModalOpen(true);
+    setConfirmDeleteId(null);
+  };
+
+  const openSaveFromManualModal = () => {
+    setEditingPresetId(null);
+    setPresetModalInitial({
+      name: name.trim() || `${host.trim() || '127.0.0.1'}:${Number(port) || (engine === 'postgres' ? 5432 : 1433)}`,
+      engine,
+      host: host.trim() || '127.0.0.1',
+      port: Number(port) || (engine === 'postgres' ? 5432 : 1433),
+      defaultDatabase: database.trim() || undefined,
+      defaultUsername: username.trim() || undefined,
+      sslMode,
+      trustServerCertificate,
+      mssqlAuth,
+    });
+    setPresetModalOpen(true);
+    setConfirmDeleteId(null);
+  };
+
+  const openEditPresetModal = (preset: PresetServer) => {
+    setEditingPresetId(preset.id);
+    setPresetModalInitial({
+      name: preset.name,
+      engine: preset.engine,
+      host: preset.host,
+      port: preset.port,
+      defaultDatabase: preset.defaultDatabase,
+      defaultUsername: preset.defaultUsername,
+      sslMode: preset.sslMode,
+      trustServerCertificate: preset.trustServerCertificate,
+      mssqlAuth: preset.mssqlAuth,
+    });
+    setPresetModalOpen(true);
+    setConfirmDeleteId(null);
+  };
+
+  const handleSavePreset = async (input: PresetServerInput) => {
+    let saved: PresetServer;
+    if (editingPresetId) {
+      saved = await updateServerPreset(editingPresetId, input);
+    } else {
+      saved = await addServerPreset(input);
+    }
+    selectPreset(saved);
+    setPresetNotice(t('presets.savedToast', { name: saved.name }));
+  };
+
+  const handleDeletePreset = async (id: string) => {
+    setDeletingId(id);
+    setErrorMsg(null);
+    try {
+      await deleteServerPreset(id);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      setErrorMsg(formatError(err));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleImportPresets = async (
+    servers: PresetServerInput[],
+    importMode: PresetImportMode,
+  ) => {
+    const summary = await importServerPresets(servers, importMode);
+    setPresetNotice(
+      t('presets.importSummary', {
+        added: summary.added,
+        updated: summary.updated,
+        skipped: summary.skipped,
+      }),
+    );
+    return summary;
+  };
+
   const buildRequest = (): ConnectionRequest | null => {
     if (locked || entryMode === 'preset') {
       if (!selectedPreset) {
@@ -134,6 +312,22 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
       if (!isWindowsIntegrated && !username.trim()) {
         setErrorMsg(t('login.usernameRequired'));
         return null;
+      }
+      // Browser-local servers in Web/Docker mode are sent as normal connection requests
+      // (without presetId) so the server always enforces ALLOWED_DB_HOSTS.
+      if (selectedPreset.isBrowserLocal) {
+        return {
+          name: name.trim() || selectedPreset.name,
+          engine: selectedPreset.engine,
+          host: selectedPreset.host,
+          port: selectedPreset.port,
+          database: database.trim(),
+          username: isWindowsIntegrated ? '' : username.trim(),
+          password: isWindowsIntegrated ? undefined : password,
+          sslMode: selectedPreset.sslMode,
+          trustServerCertificate: selectedPreset.trustServerCertificate,
+          mssqlAuth: selectedPreset.engine === 'mssql' ? mssqlAuth : undefined,
+        };
       }
       return {
         name: name.trim() || undefined,
@@ -271,8 +465,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
       {/* Main content */}
       <form onSubmit={handleSubmit} className="grid grid-cols-1 md:grid-cols-12">
         {/* Left column: Presets */}
-        <div className="border-b border-[var(--border)] bg-[var(--bg-sidebar)] p-4 md:col-span-5 md:border-b-0 md:border-r">
-          <div className="mb-2.5 flex items-center justify-between">
+        <div className="flex flex-col border-b border-[var(--border)] bg-[var(--bg-sidebar)] p-4 md:col-span-5 md:border-b-0 md:border-r">
+          <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
               {t('login.presetsTitle')}
             </h2>
@@ -284,61 +478,215 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
             )}
           </div>
 
+          {/* Compact server management toolbar */}
+          {(!locked || hasPresets) && (
+            <div className="mb-2.5 flex flex-wrap items-center gap-1">
+              {!locked && (
+                <>
+                  <Button variant="secondary" size="xs" onClick={openAddPresetModal}>
+                    <Plus className="h-3 w-3" />
+                    {t('presets.addButton')}
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => setImportModalOpen(true)}>
+                    <Upload className="h-3 w-3" />
+                    {t('presets.importButton')}
+                  </Button>
+                </>
+              )}
+              {hasPresets && (
+                <Button variant="ghost" size="xs" onClick={() => setExportModalOpen(true)}>
+                  <Download className="h-3 w-3" />
+                  {t('presets.exportButton')}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {presetNotice && (
+            <div className="mb-2.5 flex items-start justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--run)]">
+              <span>{presetNotice}</span>
+              <button
+                type="button"
+                onClick={() => setPresetNotice(null)}
+                className="shrink-0 opacity-70 hover:opacity-100"
+                aria-label={t('common.close')}
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
+
           {hasPresets ? (
-            <div className="space-y-1.5">
-              {presets.servers.map((preset) => {
+            <div className="max-h-[340px] space-y-1.5 overflow-y-auto pr-0.5">
+              {allServers.map((preset) => {
                 const active = entryMode === 'preset' && selectedPresetId === preset.id;
+                const isConfirmingDelete = confirmDeleteId === preset.id;
                 return (
-                  <button
+                  <div
                     key={preset.id}
-                    type="button"
-                    onClick={() => selectPreset(preset)}
-                    className={`relative w-full rounded-[var(--radius-sm)] border px-3 py-2 text-left transition-colors ${
+                    className={`group relative rounded-[var(--radius-sm)] border transition-colors ${
                       active
                         ? 'border-[var(--border-strong)] border-l-2 border-l-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
                         : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text)] hover:bg-[var(--bg-hover)]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <Server
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
-                          }`}
-                        />
-                        <span className="truncate text-xs font-medium">{preset.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => selectPreset(preset)}
+                      className="w-full px-3 py-2 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Server
+                            className={`h-3.5 w-3.5 shrink-0 ${
+                              active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                            }`}
+                          />
+                          <span className="truncate text-xs font-medium">{preset.name}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {!preset.editable && (
+                            <span
+                              title={t('presets.systemPresetTooltip')}
+                              className="text-[var(--text-muted)]"
+                            >
+                              <Lock className="h-3 w-3" />
+                            </span>
+                          )}
+                          <Badge tone="neutral" className="font-mono text-[9px] uppercase">
+                            {preset.engine === 'postgres' ? 'PG' : 'MSSQL'}
+                          </Badge>
+                        </div>
                       </div>
-                      <Badge tone="neutral" className="shrink-0 font-mono text-[9px] uppercase">
-                        {preset.engine === 'postgres' ? 'PG' : 'MSSQL'}
-                      </Badge>
-                    </div>
-                    <div className="mt-1 pl-5 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
-                      {preset.host}:{preset.port}
-                      {preset.defaultDatabase ? ` / ${preset.defaultDatabase}` : ''}
-                    </div>
-                  </button>
+                      <div className="mt-1 flex items-center justify-between gap-2 pl-5">
+                        <span className="truncate font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                          {preset.host}:{preset.port}
+                          {preset.defaultDatabase ? ` / ${preset.defaultDatabase}` : ''}
+                        </span>
+                      </div>
+                      {preset.defaultUsername && (
+                        <div className="mt-0.5 flex items-center gap-1 pl-5 text-[11px] text-[var(--text-muted)]">
+                          <User className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate font-mono">{preset.defaultUsername}</span>
+                        </div>
+                      )}
+                    </button>
+
+                    {preset.editable && !locked && !isConfirmingDelete && (
+                      <div className="absolute bottom-1.5 right-1.5 flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          title={t('presets.editTooltip')}
+                          aria-label={t('presets.editTooltip')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditPresetModal(preset);
+                          }}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </Button>
+                        <Button
+                          variant="danger-ghost"
+                          size="icon-xs"
+                          title={t('presets.deleteTooltip')}
+                          aria-label={t('presets.deleteTooltip')}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(preset.id);
+                          }}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    )}
+
+                    {isConfirmingDelete && (
+                      <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px]">
+                        <span className="truncate text-[var(--danger)]">
+                          {t('presets.deleteConfirmPrompt', { name: preset.name })}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            disabled={deletingId === preset.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            {t('common.cancel')}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="xs"
+                            disabled={deletingId === preset.id}
+                            onClick={() => void handleDeletePreset(preset.id)}
+                          >
+                            {deletingId === preset.id && (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            )}
+                            {t('common.delete')}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
           ) : (
-            <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] p-3 text-xs text-[var(--text-muted)]">
-              {t('login.noPresets')}
+            <div className="rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3.5 text-xs">
+              <div className="font-medium text-[var(--text)]">{t('presets.emptyTitle')}</div>
+              <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+                {locked ? t('login.noPresets') : t('presets.emptyDescription')}
+              </p>
+              {!locked && (
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  <Button variant="secondary" size="xs" onClick={openAddPresetModal}>
+                    <Plus className="h-3 w-3" />
+                    {t('presets.addServerButton')}
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => setImportModalOpen(true)}>
+                    <FileJson className="h-3 w-3" />
+                    {t('presets.importJsonButton')}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
-          {locked && (
-            <div className="mt-3 flex gap-2 rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] p-2.5 text-xs text-[var(--warning)]">
-              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{t('login.lockedBanner')}</span>
-            </div>
-          )}
+          <div className="mt-auto space-y-2 pt-3">
+            {locked && (
+              <div className="flex gap-2 rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] p-2.5 text-xs text-[var(--warning)]">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{t('login.lockedBanner')}</span>
+              </div>
+            )}
 
-          {presets.allowlistActive && (
-            <div className="mt-2.5 flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] px-2.5 py-2 text-xs text-[var(--run)]">
-              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-              <span>{t('login.allowlistActive')}</span>
-            </div>
-          )}
+            {presets.allowlistActive && (
+              <div className="flex items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--run-border)] bg-[var(--run-subtle)] px-2.5 py-2 text-xs text-[var(--run)]">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                <span>{t('login.allowlistActive')}</span>
+              </div>
+            )}
+
+            {mode === 'web' && !locked && doNotSaveOnThisPc && (
+              <div className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <span>{t('presets.webSessionOnlyHint')}</span>
+              </div>
+            )}
+
+            {mode === 'desktop' && presets.presetsFilePath && (
+              <div
+                title={presets.presetsFilePath}
+                className="truncate font-mono text-[10px] text-[var(--text-muted)]"
+              >
+                {t('presets.configFileLabel', {
+                  path: shortenPath(presets.presetsFilePath),
+                })}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Right column: Form */}
@@ -358,7 +706,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
                 onClick={() => setEntryMode('preset')}
                 className={`rounded-[3px] px-2.5 py-1 text-xs font-medium transition-colors ${
                   entryMode === 'preset'
-                    ? 'bg-[var(--bg-canvas)] text-[var(--text)] border border-[var(--border)]'
+                    ? 'border border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text)]'
                     : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text)] disabled:opacity-40'
                 }`}
               >
@@ -373,7 +721,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
                 }}
                 className={`rounded-[3px] px-2.5 py-1 text-xs font-medium transition-colors ${
                   entryMode === 'manual'
-                    ? 'bg-[var(--bg-canvas)] text-[var(--text)] border border-[var(--border)]'
+                    ? 'border border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text)]'
                     : 'border border-transparent text-[var(--text-secondary)] hover:text-[var(--text)]'
                 }`}
               >
@@ -619,33 +967,74 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
           )}
 
           {/* Action buttons */}
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
-            <Button
-              variant="secondary"
-              size="md"
-              disabled={testing || connecting}
-              onClick={handleTest}
-            >
-              {testing ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <PlugZap className="h-3.5 w-3.5" />
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <div>
+              {!locked && entryMode === 'manual' && (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={testing || connecting}
+                  onClick={openSaveFromManualModal}
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  {t('presets.saveToServers')}
+                </Button>
               )}
-              {testing ? t('login.testing') : t('login.testButton')}
-            </Button>
+            </div>
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="md"
-              disabled={testing || connecting}
-            >
-              {connecting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {connecting ? t('login.connecting') : t('login.connectButton')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={testing || connecting}
+                onClick={handleTest}
+              >
+                {testing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <PlugZap className="h-3.5 w-3.5" />
+                )}
+                {testing ? t('login.testing') : t('login.testButton')}
+              </Button>
+
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={testing || connecting}
+              >
+                {connecting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {connecting ? t('login.connecting') : t('login.connectButton')}
+              </Button>
+            </div>
           </div>
         </div>
       </form>
+
+      <ServerPresetModal
+        open={presetModalOpen}
+        mode={mode}
+        locale={locale}
+        editingId={editingPresetId}
+        initialValues={presetModalInitial}
+        onClose={() => setPresetModalOpen(false)}
+        onSave={handleSavePreset}
+      />
+
+      <PresetsExportModal
+        open={exportModalOpen}
+        locale={locale}
+        servers={allServers}
+        onClose={() => setExportModalOpen(false)}
+      />
+
+      <PresetsImportModal
+        open={importModalOpen}
+        locale={locale}
+        existingServers={allServers}
+        onClose={() => setImportModalOpen(false)}
+        onImport={handleImportPresets}
+      />
     </div>
   );
 

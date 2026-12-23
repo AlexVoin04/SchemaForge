@@ -31,6 +31,11 @@ import type {
   ObjectKind,
   PermissionEntry,
   PermissionRequest,
+  PresetDeleteResponse,
+  PresetImportMode,
+  PresetImportResponse,
+  PresetMutationResponse,
+  PresetServerInput,
   PresetsResponse,
   QueryResult,
   ResetPasswordRequest,
@@ -240,6 +245,25 @@ async function requestNdjsonStream<E>(
 export const apiClient = {
   fetchHealth: () => request<HealthResponse>('/api/health'),
   fetchPresets: () => request<PresetsResponse>('/api/presets'),
+  createPresetServer: (payload: PresetServerInput) =>
+    request<PresetMutationResponse>('/api/presets/servers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updatePresetServer: (id: string, payload: PresetServerInput) =>
+    request<PresetMutationResponse>(`/api/presets/servers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deletePresetServer: (id: string) =>
+    request<PresetDeleteResponse>(`/api/presets/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  importPresetServers: (payload: { mode: PresetImportMode; servers: PresetServerInput[] }) =>
+    request<PresetImportResponse>('/api/presets/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   fetchSession: () => request<SessionInfo>('/api/session'),
   logoutSession: () =>
     request<{ ok: boolean; closedConnections: number }>('/api/session/logout', {

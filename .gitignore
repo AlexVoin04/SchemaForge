@@ -10,7 +10,9 @@ frontend/.vite
 # Environment & local secrets
 .env
 .env.*
+!.env.example
 presets.json
+user-presets.json
 
 # Build & release artifacts & OS noise
 /release-assets

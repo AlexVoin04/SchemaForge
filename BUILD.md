@@ -82,46 +82,95 @@ cargo tauri build
 
 **Готовый установщик:**
 ```text
-target\release\bundle\nsis\SchemaForge_0.1.0_x64-setup.exe
+target\release\bundle\nsis\SchemaForge_0.2.0_x64-setup.exe
 ```
 
 ---
 
 ### 2.4 Проверка работы без прав администратора
 
-1. На иконках `SchemaForge_0.1.0_x64-setup.exe` и `schemaforge.exe` не должно быть значка щита UAC.
+1. На иконках `SchemaForge_0.2.0_x64-setup.exe` и `schemaforge.exe` не должно быть значка щита UAC.
 2. Под обычной учётной записью Windows (Standard User) установщик ставится в `%LOCALAPPDATA%\SchemaForge` без запроса пароля администратора.
 3. Локальный API-сервер привязывается к `127.0.0.1:0` (не открывает внешний порт и не требует правил Windows Firewall / `urlacl`).
 4. Доступ к локальному API защищён одноразовым 256-битным токеном `X-SchemaForge-Token`.
 5. По умолчанию включён флаг **«Не сохранять данные на этом ПК»**; пароли никогда не пишутся на диск.
 
+### 2.5 Где хранится `presets.json` в Desktop и Web / Docker
+
+SchemaForge поддерживает добавление, редактирование, удаление, импорт и экспорт серверов прямо из интерфейса экрана подключения (пароли **никогда** не сохраняются, не принимаются и не экспортируются — сохраняется только необязательный `defaultUsername`):
+
+| Сценарий запуска | Откуда читаются серверы | Куда сохраняются изменения из UI |
+| --- | --- | --- |
+| **Windows Portable** (папка пользователя / флешка с правом записи) | `<папка_с_exe>\presets.json` | Автоматически создаётся и обновляется **`<папка_с_exe>\presets.json`** при первом добавлении или импорте |
+| **Windows NSIS (`currentUser`)** | `%LOCALAPPDATA%\SchemaForge\presets.json` | Автоматически создаётся и обновляется **`%LOCALAPPDATA%\SchemaForge\presets.json`** |
+| **Общий компьютерный класс** (`PRESETS_PATH` или папка с `schemaforge.exe` только на чтение) | Серверы из `PRESETS_PATH` / read-only `presets.json` помечаются как системные (`editable: false`, значок замка) | Личные серверы пользователя сохраняются в **`%LOCALAPPDATA%\SchemaForge\user-presets.json`** (на Linux/macOS — `~/.config/SchemaForge/user-presets.json`) и объединяются при выдаче |
+| **Web / Docker** (`mode: "web"`) | Общие серверы из смонтированного `/app/presets.json` (`:ro`, только чтение; сервер никогда не пишет на диск) | Если `lockCustomHosts: false`, личные серверы хранятся в браузере (`localStorage`, либо только в `sessionStorage` при включённом «Не сохранять данные на этом ПК»). Перенос между ПК — через **«Экспорт» / «Импорт» `.json`** (например, на флешке) |
+
+> **Безопасность:** если в системном `presets.json` задано `"lockCustomHosts": true`, редактирование, добавление и импорт серверов полностью блокируются (`403 CUSTOM_HOSTS_LOCKED`), а пользовательские файлы `user-presets.json` не могут обойти ограничение.
+
 ---
 
 ## 3. Сборка и запуск Docker-образа
 
-В [docker-compose.yml](docker-compose.yml) для сервиса `schemaforge` одновременно указаны `image: schemaforge:latest` и `build`, поэтому `docker compose` и прямой `docker build -t schemaforge:latest .` работают с одним и тем же образом.
+### 3.1 Настройка через `.env` (переключение между GHCR и локальной сборкой)
 
-### 3.1 Пересборка и перезапуск (одна команда)
+В корне репозитория лежит шаблон [`.env.example`](.env.example). Скопируйте его в `.env` (файл `.env` добавлен в `.gitignore` и `.dockerignore` и не попадает в Git или Docker-образ):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Основные переменные `.env`:
+
+| Переменная | По умолчанию | Описание |
+| --- | --- | --- |
+| `SCHEMAFORGE_REGISTRY` | *(пусто)* | Пусто = локальный образ `schemaforge:<tag>`; `ghcr.io/alexvoin04` = готовый образ из GHCR |
+| `SCHEMAFORGE_TAG` | `latest` | Тег Docker-образа (например, `latest` или `0.2.0`) |
+| `SCHEMAFORGE_PORT` | `8080` | Порт на хосте (`http://localhost:<порт>`) |
+| `PRESETS_HOST_PATH` | `./presets.example.json` | Путь к файлу пресетов на хосте (монтируется в `/app/presets.json:ro`) |
+| `ALLOWED_DB_HOSTS` | *(пусто)* | Белый список хостов/IP/CIDR (`10.20.0.10,10.20.0.0/24`) |
+| `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
+| `COOKIE_SECURE` | `false` | Установите `true` за HTTPS reverse-proxy |
+| `RUST_LOG` | `info` | Уровень логирования (`error`, `warn`, `info`, `debug`) |
+
+**Режим A — локальная сборка из исходников** (`SCHEMAFORGE_REGISTRY=` пусто в `.env`):
 
 ```powershell
 docker compose up -d --build --force-recreate
 ```
 
-> **Примечание:** открывайте приложение в браузере по адресу **`http://localhost:8080`** (а не `http://0.0.0.0:8080`, который выводится в логе привязки сокета внутри контейнера). После обновления версии нажмите **`Ctrl + Shift + R`**, чтобы сбросить кэш браузера.
-
-Проверка статуса и здоровья сервиса:
+**Режим B — готовый образ из GHCR** (установите `SCHEMAFORGE_REGISTRY=ghcr.io/alexvoin04` в `.env`):
 
 ```powershell
+docker compose pull
+docker compose up -d
+```
+
+**Запуск на сервере без исходников** (только `docker-compose.ghcr.yml`, `.env` и `presets.json` — без секции `build:`):
+
+```powershell
+Copy-Item .env.example .env
+Copy-Item presets.example.json presets.json
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+> **Примечание:** открывайте приложение в браузере по адресу **`http://localhost:8080`** (а не `http://0.0.0.0:8080`, который выводится в логе привязки сокета внутри контейнера). После обновления версии нажмите **`Ctrl + Shift + R`**, чтобы сбросить кэш браузера.
+
+Проверка подстановки конфигурации, статуса и здоровья сервиса:
+
+```powershell
+docker compose config
 docker compose logs -f schemaforge
 curl.exe http://localhost:8080/api/health
 ```
 
-### 3.2 Переменные окружения
+### 3.2 Переменные окружения контейнера
 
 | Переменная | По умолчанию | Описание |
 | --- | --- | --- |
 | `BIND_ADDR` | `0.0.0.0:8080` | Адрес и порт HTTP-сервера внутри контейнера |
-| `PRESETS_PATH` | `/app/presets.json` | Путь к JSON-файлу пресетов серверов |
+| `PRESETS_PATH` | `/app/presets.json` | Путь к JSON-файлу пресетов серверов внутри контейнера |
 | `ALLOWED_DB_HOSTS` | *(пусто)* | SSRF-политика: IP, CIDR, хосты и маски (`*.db.college.local`) через запятую с DNS-проверкой |
 | `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
 | `COOKIE_SECURE` | `false` | Поставьте `true` за HTTPS reverse-proxy |
@@ -130,7 +179,7 @@ curl.exe http://localhost:8080/api/health
 
 ### 3.3 Настройка `presets.json` для учебной аудитории
 
-Скопируйте `presets.example.json` в `presets.json` и укажите серверы лаборатории:
+Скопируйте `presets.example.json` в `presets.json`, укажите `PRESETS_HOST_PATH=./presets.json` в `.env` и заполните серверы лаборатории (либо сформируйте файл прямо через кнопку **«Экспорт»** в интерфейсе SchemaForge с галочкой `lockCustomHosts: true`):
 
 ```json
 {
@@ -152,25 +201,25 @@ curl.exe http://localhost:8080/api/health
       "host": "10.20.0.11",
       "port": 1433,
       "defaultDatabase": "edu_db",
-      "sslMode": "require",
+      "defaultUsername": "24.101-01",
       "trustServerCertificate": true
     }
   ]
 }
 ```
 
-При `"lockCustomHosts": true` студенты выбирают только пресеты из списка; попытки указать произвольный хост/порт отклоняются сервером с кодом `403 CUSTOM_HOSTS_LOCKED`.
+При `"lockCustomHosts": true` студенты выбирают только пресеты из списка; попытки указать произвольный хост/порт или изменить пресеты отклоняются сервером с кодом `403 CUSTOM_HOSTS_LOCKED`.
 
 ### 3.4 Пример `docker-compose.yml` для локальной сети учебного заведения
 
 ```yaml
 services:
   schemaforge:
-    image: schemaforge:latest
+    image: ${SCHEMAFORGE_REGISTRY:-ghcr.io/alexvoin04}/schemaforge:${SCHEMAFORGE_TAG:-0.2.0}
     container_name: schemaforge-lab
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${SCHEMAFORGE_PORT:-8080}:8080"
     environment:
       BIND_ADDR: "0.0.0.0:8080"
       PRESETS_PATH: "/app/presets.json"
@@ -179,7 +228,7 @@ services:
       COOKIE_SECURE: "false"
       RUST_LOG: "info"
     volumes:
-      - ./presets.json:/app/presets.json:ro
+      - ${PRESETS_HOST_PATH:-./presets.json}:/app/presets.json:ro
     read_only: true
     tmpfs:
       - /tmp:size=512M
@@ -301,7 +350,7 @@ docker build -t schemaforge:latest .
 
 ### 7.2 Коммит, создание тега и публикация (PowerShell 5.1)
 
-Выполните команды **построчно** (подставьте нужную версию вместо `0.1.0`):
+Выполните команды **построчно** (подставьте нужную версию вместо `0.2.0`):
 
 ```powershell
 git checkout main
@@ -309,22 +358,22 @@ git pull origin main
 git status
 ```
 
-Если версии в файлах менялись, закоммитьте их (при первом релизе `0.1.0` версии уже выставлены в `0.1.0`):
+Если версии в файлах менялись, закоммитьте их:
 
 ```powershell
-git add Cargo.toml crates/desktop/tauri.conf.json frontend/package.json
-git commit -m "chore(release): bump version to 0.1.0"
+git add Cargo.toml Cargo.lock crates/desktop/tauri.conf.json frontend/package.json frontend/package-lock.json
+git commit -m "chore(release): bump version to 0.2.0"
 ```
 
 Отправьте `main`, создайте тег и запушьте его в GitHub (именно пуш тега запускает `Release`):
 
 ```powershell
 git push origin main
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
-> Для пререлиза используйте SemVer-суффикс, например `v0.1.0-rc.1` (тогда релиз пометится как **Pre-release**, а Docker-тег `:latest` не будет перезаписан).
+> Для пререлиза используйте SemVer-суффикс, например `v0.2.0-rc.1` (тогда релиз пометится как **Pre-release**, а Docker-тег `:latest` не будет перезаписан).
 
 ### 7.3 Однократная настройка в интерфейсе GitHub
 
@@ -336,12 +385,13 @@ git push origin v0.1.0
 
 ### 7.4 Запуск предсобранного образа из GHCR на сервере
 
-На сервере учебного заведения локальная сборка больше не нужна — используйте готовый [`docker-compose.ghcr.yml`](docker-compose.ghcr.yml):
+На сервере учебного заведения локальная сборка больше не нужна — используйте готовый [`docker-compose.ghcr.yml`](docker-compose.ghcr.yml) и `.env`:
 
 ```powershell
+Copy-Item .env.example .env
 Copy-Item presets.example.json presets.json
 docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-После запуска откройте в браузере **`http://localhost:8080`** (или `http://<IP-сервера>:8080`).
+В файле `.env` при необходимости укажите `PRESETS_HOST_PATH=./presets.json`, нужный порт (`SCHEMAFORGE_PORT`) и тег релиза (`SCHEMAFORGE_TAG=0.2.0`). После запуска откройте в браузере **`http://localhost:8080`** (или `http://<IP-сервера>:8080`).

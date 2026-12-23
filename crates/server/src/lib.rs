@@ -14,19 +14,20 @@ use axum::http::header::{AUTHORIZATION, CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::http::{HeaderName, HeaderValue, Method};
 use axum::Router;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, RwLock};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::auth::DESKTOP_TOKEN_HEADER;
-use crate::config::{ServerConfig, ServerMode};
+use crate::config::{PresetsStore, ServerConfig, ServerMode};
 use crate::session::{spawn_cleanup_task, SessionManager};
 use crate::uploads::UploadStore;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<ServerConfig>,
+    pub presets: Arc<RwLock<PresetsStore>>,
     pub sessions: SessionManager,
     pub uploads: UploadStore,
 }
@@ -131,8 +132,10 @@ pub async fn start_server(config: ServerConfig) -> std::io::Result<ServerHandle>
         }
     });
 
+    let presets_store = config.build_presets_store();
     let state = AppState {
         config: Arc::new(config),
+        presets: Arc::new(RwLock::new(presets_store)),
         sessions: sessions.clone(),
         uploads: uploads.clone(),
     };
@@ -177,12 +180,15 @@ mod tests {
             allowed_hosts: AllowedHosts::unrestricted(),
             presets_path: PathBuf::from("presets.json"),
             presets,
+            presets_store: None,
             session_ttl_secs: 3600,
             cookie_secure: false,
             cors_origins: vec![],
         };
+        let presets_store = config.build_presets_store();
         AppState {
             config: Arc::new(config),
+            presets: Arc::new(RwLock::new(presets_store)),
             sessions: SessionManager::new(Duration::from_secs(3600)),
             uploads: UploadStore::new(),
         }
@@ -263,6 +269,7 @@ mod tests {
                 host: "10.0.0.10".to_string(),
                 port: 5432,
                 default_database: Some("college".to_string()),
+                default_username: None,
                 trust_server_certificate: false,
                 ssl_mode: SslMode::Prefer,
                 mssql_auth: MssqlAuthMode::SqlLogin,
@@ -308,6 +315,7 @@ mod tests {
                 host: "10.0.0.20".to_string(),
                 port: 1433,
                 default_database: Some("edu_db".to_string()),
+                default_username: None,
                 trust_server_certificate: true,
                 ssl_mode: SslMode::Require,
                 mssql_auth: MssqlAuthMode::SqlLogin,
@@ -1614,5 +1622,585 @@ mod tests {
         assert_eq!(apply_json["ok"], true);
         assert_eq!(apply_json["failedSteps"], 0);
         assert!(apply_json["succeededSteps"].as_u64().unwrap() >= 4);
+    }
+
+    #[tokio::test]
+    async fn presets_desktop_crud_autocreates_file_strips_password_and_updates_rwlock() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "schemaforge-presets-crud-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let presets_file = tmp_dir.join("presets.json");
+        let fallback_file = tmp_dir.join("user-presets.json");
+        let desktop_token = "desktop-test-token-123".to_string();
+
+        let store = PresetsStore::resolve_for_desktop(
+            presets_file.clone(),
+            None,
+            fallback_file,
+        );
+        let config = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            mode: ServerMode::Desktop {
+                desktop_token: desktop_token.clone(),
+            },
+            allowed_hosts: AllowedHosts::unrestricted(),
+            presets_path: presets_file.clone(),
+            presets: store.effective_config(),
+            presets_store: Some(store),
+            session_ttl_secs: 3600,
+            cookie_secure: false,
+            cors_origins: vec![],
+        };
+        let presets_arc = Arc::new(RwLock::new(config.build_presets_store()));
+        let state = AppState {
+            config: Arc::new(config),
+            presets: Arc::clone(&presets_arc),
+            sessions: SessionManager::new(Duration::from_secs(3600)),
+            uploads: UploadStore::new(),
+        };
+        let app = build_router(state);
+
+        // Initially file does not exist yet
+        assert!(!presets_file.exists());
+        let list_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/presets")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_res.status(), StatusCode::OK);
+        let list_json: serde_json::Value =
+            serde_json::from_slice(&list_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(list_json["canManageServerPresets"], true);
+        assert_eq!(
+            list_json["presetsFilePath"].as_str().unwrap(),
+            presets_file.display().to_string()
+        );
+        assert_eq!(list_json["servers"].as_array().unwrap().len(), 0);
+
+        // POST /api/presets/servers auto-creates presets.json and strips password
+        let create_payload = serde_json::json!({
+            "name": "Lab PostgreSQL",
+            "engine": "postgres",
+            "host": "10.20.0.10",
+            "port": 5432,
+            "defaultDatabase": "college",
+            "defaultUsername": "24.101-01",
+            "sslMode": "prefer",
+            "password": "TOP-SECRET-DO-NOT-SAVE"
+        });
+        let create_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/servers")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(create_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(create_res.status(), StatusCode::CREATED);
+        let create_json: serde_json::Value =
+            serde_json::from_slice(&create_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let created_id = create_json["server"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created_id, "lab-postgresql");
+        assert_eq!(create_json["server"]["defaultUsername"], "24.101-01");
+        assert_eq!(create_json["server"]["editable"], true);
+        assert_eq!(create_json["server"]["source"], "user");
+        assert!(create_json["server"].get("password").is_none());
+
+        assert!(presets_file.exists());
+        let file_text = std::fs::read_to_string(&presets_file).unwrap();
+        assert!(!file_text.contains("TOP-SECRET-DO-NOT-SAVE"));
+        assert!(!file_text.contains("\"password\""));
+        assert!(file_text.contains("24.101-01"));
+
+        // Live RwLock immediately resolves newly created presetId for connections
+        let snapshot = presets_arc.read().await.effective_config();
+        let connect_req: routes::connections::ConnectRequest =
+            serde_json::from_value(serde_json::json!({
+                "presetId": created_id,
+                "database": "",
+                "username": "24.101-01",
+                "password": "pw"
+            }))
+            .unwrap();
+        let resolved =
+            routes::connections::resolve_connection_config(connect_req, &snapshot).unwrap();
+        assert_eq!(resolved.config.host, "10.20.0.10");
+        assert_eq!(resolved.config.port, 5432);
+        assert_eq!(resolved.config.database, "college");
+
+        // PUT /api/presets/servers/{id}
+        let update_payload = serde_json::json!({
+            "name": "Lab PostgreSQL Updated",
+            "engine": "postgres",
+            "host": "10.20.0.99",
+            "port": 5433,
+            "defaultDatabase": "edu2",
+            "defaultUsername": "24.101-02",
+            "sslMode": "require",
+            "password": "STILL-IGNORED"
+        });
+        let update_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/api/presets/servers/{created_id}"))
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(update_payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(update_res.status(), StatusCode::OK);
+        let update_json: serde_json::Value =
+            serde_json::from_slice(&update_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(update_json["server"]["host"], "10.20.0.99");
+        assert_eq!(update_json["server"]["port"], 5433);
+        assert_eq!(update_json["server"]["defaultUsername"], "24.101-02");
+
+        // POST /api/presets/import (merge)
+        let import_merge = serde_json::json!({
+            "mode": "merge",
+            "servers": [
+                {
+                    "id": created_id,
+                    "name": "Lab PG Merged",
+                    "engine": "postgres",
+                    "host": "10.20.0.100",
+                    "port": 5432,
+                    "password": "DROP-THIS"
+                },
+                {
+                    "id": "lab-mssql",
+                    "name": "Lab MSSQL",
+                    "engine": "mssql",
+                    "host": "10.20.0.11",
+                    "port": 1433,
+                    "trustServerCertificate": true
+                }
+            ]
+        });
+        let merge_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/import")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(import_merge.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(merge_res.status(), StatusCode::OK);
+        let merge_json: serde_json::Value =
+            serde_json::from_slice(&merge_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(merge_json["added"], 1);
+        assert_eq!(merge_json["updated"], 1);
+        assert_eq!(merge_json["skipped"], 0);
+        assert_eq!(merge_json["servers"].as_array().unwrap().len(), 2);
+
+        // POST /api/presets/import (replace)
+        let import_replace = serde_json::json!({
+            "mode": "replace",
+            "servers": [
+                {
+                    "name": "Fresh Only Server",
+                    "engine": "mssql",
+                    "host": "10.30.0.1",
+                    "port": 1433,
+                    "trustServerCertificate": true,
+                    "password": "NEVER-STORED"
+                }
+            ]
+        });
+        let replace_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/import")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(import_replace.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replace_res.status(), StatusCode::OK);
+        let replace_json: serde_json::Value =
+            serde_json::from_slice(&replace_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(replace_json["added"], 1);
+        assert_eq!(replace_json["servers"].as_array().unwrap().len(), 1);
+        let replaced_id = replace_json["servers"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // DELETE /api/presets/servers/{id}
+        let del_res = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/presets/servers/{replaced_id}"))
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::OK);
+        let del_json: serde_json::Value =
+            serde_json::from_slice(&del_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(del_json["presets"]["servers"].as_array().unwrap().len(), 0);
+
+        let final_file_text = std::fs::read_to_string(&presets_file).unwrap();
+        assert!(!final_file_text.contains("NEVER-STORED"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn presets_web_mode_blocks_mutations_and_hides_file_path() {
+        let presets = PresetsConfig {
+            lock_custom_hosts: false,
+            servers: vec![PresetServer {
+                id: "org-pg".to_string(),
+                name: "Org PG".to_string(),
+                engine: DbEngine::Postgres,
+                host: "10.0.0.5".to_string(),
+                port: 5432,
+                default_database: Some("edu".to_string()),
+                default_username: None,
+                trust_server_certificate: false,
+                ssl_mode: SslMode::Prefer,
+                mssql_auth: MssqlAuthMode::SqlLogin,
+            }],
+        };
+        let app = build_router(test_state(ServerMode::Web, presets));
+
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/presets")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let get_json: serde_json::Value =
+            serde_json::from_slice(&get_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(get_json["canManageServerPresets"], false);
+        assert!(get_json.get("presetsFilePath").is_none());
+        assert_eq!(get_json["servers"][0]["editable"], false);
+        assert_eq!(get_json["servers"][0]["source"], "system");
+
+        let server_body = serde_json::json!({
+            "name": "Hacker",
+            "engine": "postgres",
+            "host": "127.0.0.1",
+            "port": 5432
+        })
+        .to_string();
+
+        let post_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/servers")
+                    .header("content-type", "application/json")
+                    .body(Body::from(server_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_res.status(), StatusCode::FORBIDDEN);
+
+        let put_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/presets/servers/org-pg")
+                    .header("content-type", "application/json")
+                    .body(Body::from(server_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(put_res.status(), StatusCode::FORBIDDEN);
+
+        let del_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/presets/servers/org-pg")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::FORBIDDEN);
+
+        let import_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/import")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"mode":"merge","servers":[]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_res.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn presets_desktop_locked_custom_hosts_blocks_mutations_with_403() {
+        let desktop_token = "locked-desktop-token".to_string();
+        let presets = PresetsConfig {
+            lock_custom_hosts: true,
+            servers: vec![PresetServer {
+                id: "locked-mssql".to_string(),
+                name: "Locked SQL".to_string(),
+                engine: DbEngine::Mssql,
+                host: "10.0.0.20".to_string(),
+                port: 1433,
+                default_database: Some("master".to_string()),
+                default_username: None,
+                trust_server_certificate: true,
+                ssl_mode: SslMode::Prefer,
+                mssql_auth: MssqlAuthMode::SqlLogin,
+            }],
+        };
+        let app = build_router(test_state(
+            ServerMode::Desktop {
+                desktop_token: desktop_token.clone(),
+            },
+            presets,
+        ));
+
+        let get_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/presets")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let get_json: serde_json::Value =
+            serde_json::from_slice(&get_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(get_json["canManageServerPresets"], false);
+        assert_eq!(get_json["servers"][0]["editable"], false);
+
+        let post_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/servers")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "Extra",
+                            "engine": "postgres",
+                            "host": "127.0.0.1",
+                            "port": 5432
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_res.status(), StatusCode::FORBIDDEN);
+        let body = post_res.into_body().collect().await.unwrap().to_bytes();
+        assert!(String::from_utf8_lossy(&body).contains("CUSTOM_HOSTS_LOCKED"));
+    }
+
+    #[tokio::test]
+    async fn presets_readonly_file_falls_back_to_user_presets_and_protects_system_servers() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "schemaforge-presets-ro-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let ro_presets_file = tmp_dir.join("presets.json");
+        let user_fallback_file = tmp_dir.join("fallback").join("user-presets.json");
+
+        std::fs::write(
+            &ro_presets_file,
+            r#"{
+              "lockCustomHosts": false,
+              "servers": [
+                {
+                  "id": "sys-pg",
+                  "name": "System PG",
+                  "engine": "postgres",
+                  "host": "10.0.0.10",
+                  "port": 5432
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let mut perms = std::fs::metadata(&ro_presets_file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro_presets_file, perms).unwrap();
+
+        let desktop_token = "ro-fallback-token".to_string();
+        let store = PresetsStore::resolve_for_desktop(
+            ro_presets_file.clone(),
+            None,
+            user_fallback_file.clone(),
+        );
+        assert!(!store.single_file_mode);
+        assert_eq!(store.writable_path.as_deref(), Some(user_fallback_file.as_path()));
+
+        let config = ServerConfig {
+            bind_addr: "127.0.0.1:0".parse().unwrap(),
+            mode: ServerMode::Desktop {
+                desktop_token: desktop_token.clone(),
+            },
+            allowed_hosts: AllowedHosts::unrestricted(),
+            presets_path: user_fallback_file.clone(),
+            presets: store.effective_config(),
+            presets_store: Some(store),
+            session_ttl_secs: 3600,
+            cookie_secure: false,
+            cors_origins: vec![],
+        };
+        let state = AppState {
+            presets: Arc::new(RwLock::new(config.build_presets_store())),
+            config: Arc::new(config),
+            sessions: SessionManager::new(Duration::from_secs(3600)),
+            uploads: UploadStore::new(),
+        };
+        let app = build_router(state);
+
+        // Adding a user server writes to user-presets.json and merges with system preset
+        let post_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/servers")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "name": "My Local DB",
+                            "engine": "mssql",
+                            "host": "127.0.0.1",
+                            "port": 1433,
+                            "trustServerCertificate": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(post_res.status(), StatusCode::CREATED);
+        assert!(user_fallback_file.exists());
+        let post_json: serde_json::Value =
+            serde_json::from_slice(&post_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let servers = post_json["presets"]["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0]["id"], "sys-pg");
+        assert_eq!(servers[0]["source"], "system");
+        assert_eq!(servers[0]["editable"], false);
+        assert_eq!(servers[1]["source"], "user");
+        assert_eq!(servers[1]["editable"], true);
+
+        // Editing or deleting system preset is forbidden (403)
+        let del_sys_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/presets/servers/sys-pg")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_sys_res.status(), StatusCode::FORBIDDEN);
+
+        // Importing a server colliding with system id skips it
+        let import_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/presets/import")
+                    .header(DESKTOP_TOKEN_HEADER, &desktop_token)
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "mode": "merge",
+                            "servers": [
+                                {
+                                    "id": "sys-pg",
+                                    "name": "Attempt Overwrite",
+                                    "engine": "postgres",
+                                    "host": "9.9.9.9",
+                                    "port": 5432
+                                }
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_res.status(), StatusCode::OK);
+        let import_json: serde_json::Value =
+            serde_json::from_slice(&import_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(import_json["skipped"], 1);
+        assert_eq!(import_json["added"], 0);
+
+        // Cleanup (restore writable permission first on Windows)
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut cleanup_perms = std::fs::metadata(&ro_presets_file).unwrap().permissions();
+            cleanup_perms.set_readonly(false);
+            let _ = std::fs::set_permissions(&ro_presets_file, cleanup_perms);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

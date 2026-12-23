@@ -8,6 +8,8 @@ export type RuntimeMode = 'web' | 'desktop';
 
 export type WorkspaceTab = 'sql' | 'data' | 'designer' | 'erd' | 'transfer' | 'admin';
 
+export type PresetSource = 'system' | 'user';
+
 export interface PresetServer {
   id: string;
   name: string;
@@ -15,15 +17,55 @@ export interface PresetServer {
   host: string;
   port: number;
   defaultDatabase?: string;
+  defaultUsername?: string;
   trustServerCertificate: boolean;
   sslMode: SslMode;
   mssqlAuth: MssqlAuthMode;
+  editable?: boolean;
+  source?: PresetSource;
+  /** True only for browser-stored user presets in Web/Docker mode */
+  isBrowserLocal?: boolean;
 }
 
 export interface PresetsResponse {
   lockCustomHosts: boolean;
   servers: PresetServer[];
   allowlistActive: boolean;
+  canManageServerPresets: boolean;
+  presetsFilePath?: string;
+}
+
+export interface PresetServerInput {
+  id?: string;
+  name: string;
+  engine: DbEngine;
+  host: string;
+  port: number;
+  defaultDatabase?: string;
+  defaultUsername?: string;
+  trustServerCertificate: boolean;
+  sslMode: SslMode;
+  mssqlAuth: MssqlAuthMode;
+}
+
+export type PresetImportMode = 'merge' | 'replace';
+
+export interface PresetMutationResponse {
+  server: PresetServer;
+  presets: PresetsResponse;
+}
+
+export interface PresetDeleteResponse {
+  deletedId: string;
+  presets: PresetsResponse;
+}
+
+export interface PresetImportResponse {
+  added: number;
+  updated: number;
+  skipped: number;
+  servers: PresetServer[];
+  presets: PresetsResponse;
 }
 
 export interface HealthResponse {

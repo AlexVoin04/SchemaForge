@@ -10,7 +10,7 @@ pub mod ws;
 
 use axum::extract::{DefaultBodyLimit, State};
 use axum::middleware;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 
@@ -37,6 +37,12 @@ pub fn api_router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/health", get(health))
         .route("/presets", get(presets::list_presets))
+        .route("/presets/servers", post(presets::create_preset_server))
+        .route(
+            "/presets/servers/{id}",
+            put(presets::update_preset_server).delete(presets::delete_preset_server),
+        )
+        .route("/presets/import", post(presets::import_preset_servers))
         .route("/session", get(session::get_session))
         .route("/session/logout", post(session::logout_session))
         .route("/query/cancel", post(connections::cancel_query_global))

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use schemaforge_db_core::AllowedHosts;
-use schemaforge_server::config::{load_presets, ServerConfig, ServerMode};
+use schemaforge_server::config::{
+    default_user_presets_path, PresetsStore, ServerConfig, ServerMode,
+};
 use schemaforge_server::session::generate_token;
 use schemaforge_server::start_server;
 use serde::Serialize;
@@ -30,32 +32,30 @@ fn get_desktop_config(state: State<'_, DesktopState>) -> DesktopConfig {
     state.config.clone()
 }
 
-/// Resolves `presets.json` next to `schemaforge.exe` (portable & per-user install),
-/// falling back to `PRESETS_PATH` environment variable if set.
-fn resolve_presets_path() -> PathBuf {
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            let beside_exe = dir.join("presets.json");
-            if beside_exe.exists() {
-                return beside_exe;
-            }
-        }
-    }
+/// Resolves `<exe_dir>/presets.json` and optional `PRESETS_PATH` environment variable.
+fn resolve_desktop_presets() -> (PathBuf, PresetsStore) {
+    let exe_presets_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|dir| dir.join("presets.json")))
+        .unwrap_or_else(|| PathBuf::from("presets.json"));
 
-    if let Ok(env_path) = std::env::var("PRESETS_PATH") {
-        let trimmed = env_path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
+    let env_presets_path = std::env::var("PRESETS_PATH")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
 
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            return dir.join("presets.json");
-        }
-    }
-
-    PathBuf::from("presets.json")
+    let fallback_user_path = default_user_presets_path();
+    let store = PresetsStore::resolve_for_desktop(
+        exe_presets_path.clone(),
+        env_presets_path,
+        fallback_user_path,
+    );
+    let primary_path = store
+        .writable_path
+        .clone()
+        .unwrap_or(exe_presets_path);
+    (primary_path, store)
 }
 
 fn main() {
@@ -67,14 +67,8 @@ fn main() {
         .init();
 
     let desktop_token = generate_token();
-    let presets_path = resolve_presets_path();
-    let presets = match load_presets(&presets_path) {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!(error = %e, "failed to load presets.json; falling back to empty unlocked config");
-            Default::default()
-        }
-    };
+    let (presets_path, presets_store) = resolve_desktop_presets();
+    let presets = presets_store.effective_config();
     let allowed_hosts = match AllowedHosts::from_env() {
         Ok(a) => a,
         Err(e) => {
@@ -91,6 +85,7 @@ fn main() {
         allowed_hosts,
         presets_path,
         presets,
+        presets_store: Some(presets_store),
         session_ttl_secs: 3600,
         cookie_secure: false,
         cors_origins: Vec::new(),

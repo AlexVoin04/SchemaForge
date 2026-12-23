@@ -2,8 +2,8 @@
 # No local Rust or Node.js build is required on the target server.
 #
 # Quick start:
-#   1. Copy presets.example.json -> presets.json and configure your lab DB servers.
-#   2. (Optional) Pin a specific release tag instead of :latest, e.g. :0.1.0
+#   1. Copy .env.example -> .env and presets.example.json -> presets.json (set PRESETS_HOST_PATH=./presets.json).
+#   2. (Optional) Pin a specific release tag in .env instead of :latest, e.g. SCHEMAFORGE_TAG=0.2.0
 #   3. Run:
 #        docker compose -f docker-compose.ghcr.yml pull
 #        docker compose -f docker-compose.ghcr.yml up -d
@@ -11,7 +11,7 @@
 
 services:
   schemaforge:
-    image: ghcr.io/alexvoin04/schemaforge:${SCHEMAFORGE_TAG:-latest}
+    image: ${SCHEMAFORGE_REGISTRY:-ghcr.io/alexvoin04}/schemaforge:${SCHEMAFORGE_TAG:-latest}
     container_name: schemaforge
     restart: unless-stopped
     ports:
@@ -24,7 +24,7 @@ services:
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
-      - ./presets.json:/app/presets.json:ro
+      - ${PRESETS_HOST_PATH:-./presets.example.json}:/app/presets.json:ro
     read_only: true
     tmpfs:
       - /tmp:size=512M
