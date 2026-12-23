@@ -10,7 +10,9 @@ frontend/dist
 frontend/.vite
 .env
 .env.*
+!.env.example
 presets.json
+user-presets.json
 *.exe
 *.msi
 *.log

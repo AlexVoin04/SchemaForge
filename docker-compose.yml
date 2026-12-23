@@ -1,13 +1,13 @@
 services:
   schemaforge:
-    image: schemaforge:latest
+    image: ${SCHEMAFORGE_REGISTRY:+${SCHEMAFORGE_REGISTRY}/}schemaforge:${SCHEMAFORGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
     container_name: schemaforge
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "${SCHEMAFORGE_PORT:-8080}:8080"
     environment:
       BIND_ADDR: "0.0.0.0:8080"
       PRESETS_PATH: "${PRESETS_PATH:-/app/presets.json}"
@@ -16,7 +16,7 @@ services:
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
-      - ./presets.json:/app/presets.json:ro
+      - ${PRESETS_HOST_PATH:-./presets.example.json}:/app/presets.json:ro
 
   postgres-dev:
     image: postgres:16-alpine

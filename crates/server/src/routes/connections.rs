@@ -210,7 +210,11 @@ pub async fn test_connection(
     State(state): State<AppState>,
     Json(req): Json<ConnectRequest>,
 ) -> Result<Json<ServerInfo>, ApiError> {
-    let resolved = resolve_connection_config(req, &state.config.presets)?;
+    let presets_snapshot = {
+        let store = state.presets.read().await;
+        store.effective_config()
+    };
+    let resolved = resolve_connection_config(req, &presets_snapshot)?;
 
     tracing::info!(
         engine = %resolved.config.engine,
@@ -240,7 +244,11 @@ pub async fn create_connection(
     headers: HeaderMap,
     Json(req): Json<ConnectRequest>,
 ) -> Result<Response, ApiError> {
-    let resolved = resolve_connection_config(req, &state.config.presets)?;
+    let presets_snapshot = {
+        let store = state.presets.read().await;
+        store.effective_config()
+    };
+    let resolved = resolve_connection_config(req, &presets_snapshot)?;
 
     let engine = resolved.config.engine;
     let host = resolved.config.host.clone();

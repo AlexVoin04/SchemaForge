@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import packageJson from '../../package.json';
 import { apiClient, bootstrapRuntime, clearSessionToken, setSessionToken } from '../api/client';
 import type { Locale } from '../i18n';
 import type {
@@ -7,6 +8,9 @@ import type {
   ConnectionSummary,
   DatabaseInfo,
   ExplainResult,
+  PresetImportMode,
+  PresetServer,
+  PresetServerInput,
   PresetsResponse,
   QueryResult,
   RoutineInfo,
@@ -20,6 +24,14 @@ import type {
   ViewInfo,
   WorkspaceTab,
 } from '../types/api';
+import { ensureUniquePresetId, mergeBrowserPresets } from '../utils/presetsTransfer';
+import {
+  clearUserPresetsOnEndSession,
+  hasPersistedUserPresets,
+  loadUserPresets,
+  migrateUserPresetsStorage,
+  saveUserPresets,
+} from '../utils/userPresetsStorage';
 
 export type Theme = 'dark' | 'light';
 
@@ -275,6 +287,7 @@ interface AppState {
   doNotSaveOnThisPc: boolean;
 
   presets: PresetsResponse;
+  browserPresets: PresetServer[];
   session: SessionInfo | null;
   connections: ConnectionSummary[];
   activeConnectionId: string | null;
@@ -322,6 +335,15 @@ interface AppState {
   connect: (req: ConnectionRequest) => Promise<void>;
   disconnect: (id: string) => Promise<void>;
   endSession: () => Promise<void>;
+
+  // Server presets management (Desktop -> presets.json, Web -> localStorage/sessionStorage)
+  addServerPreset: (input: PresetServerInput) => Promise<PresetServer>;
+  updateServerPreset: (id: string, input: PresetServerInput) => Promise<PresetServer>;
+  deleteServerPreset: (id: string) => Promise<void>;
+  importServerPresets: (
+    servers: PresetServerInput[],
+    importMode: PresetImportMode,
+  ) => Promise<{ added: number; updated: number; skipped: number }>;
 
   // SQL IDE actions
   openSqlTab: (opts?: {
@@ -405,16 +427,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   bootstrapped: false,
   bootstrapError: null,
   mode: 'web',
-  version: '0.1.0',
+  version: packageJson.version,
   theme: initialTheme,
   locale: readInitialLocale(),
-  doNotSaveOnThisPc: true,
+  doNotSaveOnThisPc: !hasPersistedUserPresets(),
 
   presets: {
     lockCustomHosts: false,
     servers: [],
     allowlistActive: false,
+    canManageServerPresets: false,
   },
+  browserPresets: [],
   session: null,
   connections: [],
   activeConnectionId: null,
@@ -452,12 +476,17 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       const firstConn = conns.connections[0] ?? null;
       const initialTabs = firstConn ? [createSqlTabObj(firstConn)] : [];
+      const loadedBrowserPresets =
+        mode === 'web' && !presets.lockCustomHosts
+          ? loadUserPresets(get().doNotSaveOnThisPc)
+          : [];
       set({
         bootstrapped: true,
         bootstrapError: null,
         mode,
         version: health.version,
         presets,
+        browserPresets: loadedBrowserPresets,
         session,
         connections: conns.connections,
         activeConnectionId: firstConn?.id ?? null,
@@ -520,7 +549,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         // ignore
       }
     }
-    set({ doNotSaveOnThisPc: value });
+    const migrated =
+      get().mode === 'web' && !get().presets.lockCustomHosts
+        ? migrateUserPresetsStorage(value)
+        : get().browserPresets;
+    set({ doNotSaveOnThisPc: value, browserPresets: migrated });
   },
 
   setActiveConnectionId: (id) => {
@@ -686,17 +719,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Proceed with local cleanup even if backend request already expired.
     } finally {
       clearSessionToken();
+      const noPersist = get().doNotSaveOnThisPc;
+      let remainingBrowserPresets = get().browserPresets;
       try {
         sessionStorage.clear();
-        if (get().doNotSaveOnThisPc) {
+        if (noPersist) {
           localStorage.removeItem(STORAGE_RECENT_KEY);
         }
+        remainingBrowserPresets = clearUserPresetsOnEndSession(noPersist);
       } catch {
         // ignore
       }
       set({
         connections: [],
         activeConnectionId: null,
+        browserPresets:
+          get().mode === 'web' && !get().presets.lockCustomHosts ? remainingBrowserPresets : [],
         session: {
           active: false,
           connectionCount: 0,
@@ -723,6 +761,120 @@ export const useAppStore = create<AppState>((set, get) => ({
         metadata: {},
       });
     }
+  },
+
+  addServerPreset: async (input) => {
+    const state = get();
+    if (state.presets.lockCustomHosts) {
+      throw new Error('Custom hosts are locked by administrator configuration');
+    }
+
+    if (state.mode === 'desktop' && state.presets.canManageServerPresets) {
+      const res = await apiClient.createPresetServer(input);
+      set({ presets: res.presets });
+      return res.server;
+    }
+
+    const taken = new Set<string>([
+      ...state.presets.servers.map((s) => s.id),
+      ...state.browserPresets.map((s) => s.id),
+    ]);
+    const id = ensureUniquePresetId(input.id, input.name, input.engine, input.host, taken);
+    const created: PresetServer = {
+      id,
+      name: input.name.trim(),
+      engine: input.engine,
+      host: input.host.trim(),
+      port: input.port,
+      defaultDatabase: input.defaultDatabase?.trim() || undefined,
+      defaultUsername: input.defaultUsername?.trim() || undefined,
+      trustServerCertificate: input.trustServerCertificate,
+      sslMode: input.sslMode,
+      mssqlAuth: input.mssqlAuth,
+      editable: true,
+      source: 'user',
+      isBrowserLocal: true,
+    };
+    const next = [...state.browserPresets, created];
+    saveUserPresets(next, state.doNotSaveOnThisPc);
+    set({ browserPresets: next });
+    return created;
+  },
+
+  updateServerPreset: async (id, input) => {
+    const state = get();
+    if (state.presets.lockCustomHosts) {
+      throw new Error('Custom hosts are locked by administrator configuration');
+    }
+
+    if (state.mode === 'desktop' && state.presets.canManageServerPresets) {
+      const res = await apiClient.updatePresetServer(id, input);
+      set({ presets: res.presets });
+      return res.server;
+    }
+
+    let updated: PresetServer | null = null;
+    const next = state.browserPresets.map((s) => {
+      if (s.id !== id) return s;
+      updated = {
+        ...s,
+        name: input.name.trim(),
+        engine: input.engine,
+        host: input.host.trim(),
+        port: input.port,
+        defaultDatabase: input.defaultDatabase?.trim() || undefined,
+        defaultUsername: input.defaultUsername?.trim() || undefined,
+        trustServerCertificate: input.trustServerCertificate,
+        sslMode: input.sslMode,
+        mssqlAuth: input.mssqlAuth,
+        editable: true,
+        source: 'user',
+        isBrowserLocal: true,
+      };
+      return updated;
+    });
+    if (!updated) {
+      throw new Error(`Server preset '${id}' not found`);
+    }
+    saveUserPresets(next, state.doNotSaveOnThisPc);
+    set({ browserPresets: next });
+    return updated;
+  },
+
+  deleteServerPreset: async (id) => {
+    const state = get();
+    if (state.presets.lockCustomHosts) {
+      throw new Error('Custom hosts are locked by administrator configuration');
+    }
+
+    if (state.mode === 'desktop' && state.presets.canManageServerPresets) {
+      const res = await apiClient.deletePresetServer(id);
+      set({ presets: res.presets });
+      return;
+    }
+
+    const next = state.browserPresets.filter((s) => s.id !== id);
+    saveUserPresets(next, state.doNotSaveOnThisPc);
+    set({ browserPresets: next });
+  },
+
+  importServerPresets: async (servers, importMode) => {
+    const state = get();
+    if (state.presets.lockCustomHosts) {
+      throw new Error('Custom hosts are locked by administrator configuration');
+    }
+
+    if (state.mode === 'desktop' && state.presets.canManageServerPresets) {
+      const res = await apiClient.importPresetServers({ mode: importMode, servers });
+      set({ presets: res.presets });
+      return { added: res.added, updated: res.updated, skipped: res.skipped };
+    }
+
+    const systemIds = new Set(state.presets.servers.map((s) => s.id));
+    const merged = mergeBrowserPresets(state.browserPresets, systemIds, servers, importMode);
+    saveUserPresets(merged.servers, state.doNotSaveOnThisPc);
+    set({ browserPresets: merged.servers });
+    return { added: merged.added, updated: merged.updated, skipped: merged.skipped };
   },
 
   openSqlTab: (opts) => {
