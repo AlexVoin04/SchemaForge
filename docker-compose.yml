@@ -16,7 +16,7 @@ services:
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       RUST_LOG: "${RUST_LOG:-info}"
     volumes:
-      - ./presets.example.json:/app/presets.json:ro
+      - ./presets.json:/app/presets.json:ro
 
   postgres-dev:
     image: postgres:16-alpine
