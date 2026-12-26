@@ -9,9 +9,9 @@ use crate::admin::{
 use crate::error::DbError;
 use crate::models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, DatabaseInfo, DbEngine,
-    ExplainOptions, ExplainResult, QueryOptions, QueryResult, RoutineInfo, SchemaInfo, ServerInfo,
-    TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
-    TableMutationRequest, TableMutationResult, ViewInfo,
+    ExplainOptions, ExplainResult, QueryOptions, QueryResult, RoutineInfo, SchemaInfo,
+    SecretString, ServerInfo, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
+    TableMutationPreview, TableMutationRequest, TableMutationResult, ViewInfo,
 };
 
 #[derive(Debug, Clone)]
@@ -314,5 +314,27 @@ pub trait DatabaseDriver: Send + Sync {
             "execute_secret_ddl is not implemented for {}",
             self.engine()
         )))
+    }
+
+    /// Re-authenticates against the database server using a dedicated short-lived connection
+    /// with the active connection's host/port/database/TLS settings and the provided current
+    /// password. Used to verify the current password before changing it on engines (such as
+    /// PostgreSQL) whose `ALTER ROLE ... WITH PASSWORD` does not check the old password.
+    async fn verify_current_password(
+        &self,
+        _username: &str,
+        _current_password: &SecretString,
+    ) -> Result<(), DbError> {
+        Err(DbError::Unsupported(format!(
+            "verify_current_password is not implemented for {}",
+            self.engine()
+        )))
+    }
+
+    /// Updates the in-memory password stored by the driver and refreshes its connection pool(s)
+    /// after a user successfully changes their own password so subsequent pool connections do not
+    /// fail with stale credentials.
+    async fn update_session_password(&self, _new_password: &SecretString) -> Result<(), DbError> {
+        Ok(())
     }
 }

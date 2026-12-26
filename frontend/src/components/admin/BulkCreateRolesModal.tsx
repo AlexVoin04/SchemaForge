@@ -562,6 +562,9 @@ export const BulkCreateRolesModal: React.FC<BulkCreateRolesModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setShowFixedPwd((v) => !v)}
+                        aria-label={showFixedPwd ? t('password.hidePassword') : t('password.showPassword')}
+                        title={showFixedPwd ? t('password.hidePassword') : t('password.showPassword')}
+                        aria-pressed={showFixedPwd}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
                       >
                         {showFixedPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}

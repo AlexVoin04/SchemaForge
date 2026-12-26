@@ -322,6 +322,7 @@
   "grid.previewHint": "Все изменения будут выполнены атомарно внутри одной транзакции. При ошибке произойдёт полный откат (ROLLBACK).",
   "grid.applySuccess": "Изменения применены в транзакции: вставлено {ins}, обновлено {upd}, удалено {del} ({ms} мс).",
   "grid.newRowBadge": "НОВАЯ",
+  "grid.resizeColumnHint": "Потяните для изменения ширины • Двойной клик — автоподбор ширины",
 
   "ddl.previewSql": "Предпросмотр SQL",
   "ddl.applyToDb": "Применить к БД",
@@ -766,6 +767,15 @@
   "password.newLabel": "Новый пароль",
   "password.confirmLabel": "Подтверждение нового пароля",
   "password.mismatchError": "Пароли не совпадают.",
+  "password.invalidCurrentError": "Неверный текущий пароль.",
+  "password.showPassword": "Показать пароль",
+  "password.hidePassword": "Скрыть пароль",
+  "password.showCurrent": "Показать текущий пароль",
+  "password.hideCurrent": "Скрыть текущий пароль",
+  "password.showNew": "Показать новый пароль",
+  "password.hideNew": "Скрыть новый пароль",
+  "password.showConfirm": "Показать подтверждение пароля",
+  "password.hideConfirm": "Скрыть подтверждение пароля",
   "password.submitBtn": "Обновить пароль",
   "password.changeSuccess": "Пароль успешно изменён.",
 

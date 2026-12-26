@@ -30,8 +30,9 @@ use crate::models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
     DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel,
     MssqlAuthMode, QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo,
-    ServerInfo, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
-    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    SecretString, ServerInfo, SslMode, TableDataRequest, TableDataResponse, TableDefinition,
+    TableInfo, TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo,
+    ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
 use crate::sql::crud_gen::decode_hex_bytes;
@@ -119,7 +120,74 @@ impl Drop for CancelGuard {
     }
 }
 
+fn build_tiberius_config(cfg: &ConnectionConfig) -> Result<Config, DbError> {
+    let mut tiberius_cfg = Config::new();
+    tiberius_cfg.host(&cfg.host);
+    tiberius_cfg.port(cfg.port);
+    if !cfg.database.is_empty() {
+        tiberius_cfg.database(&cfg.database);
+    }
+    if !cfg.application_name.is_empty() {
+        tiberius_cfg.application_name(&cfg.application_name);
+    }
+
+    if cfg.trust_server_certificate {
+        tiberius_cfg.trust_cert();
+    }
+
+    tiberius_cfg.encryption(match cfg.ssl_mode {
+        SslMode::Disable => EncryptionLevel::Off,
+        SslMode::Prefer | SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+            EncryptionLevel::Required
+        }
+    });
+
+    let auth = match cfg.mssql_auth {
+        MssqlAuthMode::SqlLogin => {
+            let password = cfg
+                .password
+                .as_ref()
+                .map(|p| p.expose_secret())
+                .unwrap_or_default();
+            AuthMethod::sql_server(cfg.username.clone(), password.to_string())
+        }
+        MssqlAuthMode::WindowsIntegrated => {
+            #[cfg(windows)]
+            {
+                AuthMethod::Integrated
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(DbError::Unsupported(
+                    "Windows Integrated Authentication (SSPI) is only available in the Windows Desktop build".to_string(),
+                ));
+            }
+        }
+        MssqlAuthMode::WindowsCredentials => {
+            #[cfg(windows)]
+            {
+                let password = cfg
+                    .password
+                    .as_ref()
+                    .map(|p| p.expose_secret())
+                    .unwrap_or_default();
+                AuthMethod::windows(cfg.username.clone(), password.to_string())
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(DbError::Unsupported(
+                    "Windows SSPI credential authentication is only available in the Windows Desktop build".to_string(),
+                ));
+            }
+        }
+    };
+    tiberius_cfg.authentication(auth);
+
+    Ok(tiberius_cfg)
+}
+
 pub struct MssqlDriver {
+    base_config: RwLock<ConnectionConfig>,
     default_database: String,
     pool: RwLock<Option<Pool<MssqlManager>>>,
     active_cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
@@ -127,68 +195,7 @@ pub struct MssqlDriver {
 
 impl MssqlDriver {
     pub async fn new(cfg: ConnectionConfig) -> Result<Self, DbError> {
-        let mut tiberius_cfg = Config::new();
-        tiberius_cfg.host(&cfg.host);
-        tiberius_cfg.port(cfg.port);
-        if !cfg.database.is_empty() {
-            tiberius_cfg.database(&cfg.database);
-        }
-        if !cfg.application_name.is_empty() {
-            tiberius_cfg.application_name(&cfg.application_name);
-        }
-
-        if cfg.trust_server_certificate {
-            tiberius_cfg.trust_cert();
-        }
-
-        tiberius_cfg.encryption(match cfg.ssl_mode {
-            SslMode::Disable => EncryptionLevel::Off,
-            SslMode::Prefer | SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
-                EncryptionLevel::Required
-            }
-        });
-
-        let auth = match cfg.mssql_auth {
-            MssqlAuthMode::SqlLogin => {
-                let password = cfg
-                    .password
-                    .as_ref()
-                    .map(|p| p.expose_secret())
-                    .unwrap_or_default();
-                AuthMethod::sql_server(cfg.username.clone(), password.to_string())
-            }
-            MssqlAuthMode::WindowsIntegrated => {
-                #[cfg(windows)]
-                {
-                    AuthMethod::Integrated
-                }
-                #[cfg(not(windows))]
-                {
-                    return Err(DbError::Unsupported(
-                        "Windows Integrated Authentication (SSPI) is only available in the Windows Desktop build".to_string(),
-                    ));
-                }
-            }
-            MssqlAuthMode::WindowsCredentials => {
-                #[cfg(windows)]
-                {
-                    let password = cfg
-                        .password
-                        .as_ref()
-                        .map(|p| p.expose_secret())
-                        .unwrap_or_default();
-                    AuthMethod::windows(cfg.username.clone(), password.to_string())
-                }
-                #[cfg(not(windows))]
-                {
-                    return Err(DbError::Unsupported(
-                        "Windows SSPI credential authentication is only available in the Windows Desktop build".to_string(),
-                    ));
-                }
-            }
-        };
-        tiberius_cfg.authentication(auth);
-
+        let tiberius_cfg = build_tiberius_config(&cfg)?;
         let connect_timeout = Duration::from_secs(cfg.connect_timeout_secs.max(1));
         let manager = MssqlManager {
             config: tiberius_cfg,
@@ -202,8 +209,10 @@ impl MssqlDriver {
             .await
             .map_err(|e| DbError::PoolError(e.to_string()))?;
 
+        let default_database = cfg.database.clone();
         Ok(Self {
-            default_database: cfg.database,
+            base_config: RwLock::new(cfg),
+            default_database,
             pool: RwLock::new(Some(pool)),
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
         })
@@ -2857,6 +2866,35 @@ impl DatabaseDriver for MssqlDriver {
             conn.broken = true;
         }
         res
+    }
+
+    async fn update_session_password(&self, new_password: &SecretString) -> Result<(), DbError> {
+        let updated_cfg = {
+            let mut cfg = self.base_config.write().await;
+            if cfg.mssql_auth != MssqlAuthMode::SqlLogin {
+                return Ok(());
+            }
+            cfg.password = Some(new_password.clone());
+            cfg.clone()
+        };
+
+        let tiberius_cfg = build_tiberius_config(&updated_cfg)?;
+        let connect_timeout = Duration::from_secs(updated_cfg.connect_timeout_secs.max(1));
+        let manager = MssqlManager {
+            config: tiberius_cfg,
+            connect_timeout,
+        };
+
+        let new_pool = Pool::builder()
+            .max_size(8)
+            .connection_timeout(connect_timeout)
+            .build(manager)
+            .await
+            .map_err(|e| DbError::PoolError(e.to_string()))?;
+
+        let mut pool_guard = self.pool.write().await;
+        *pool_guard = Some(new_pool);
+        Ok(())
     }
 }
 

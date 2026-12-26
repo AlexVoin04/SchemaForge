@@ -25,9 +25,9 @@ use uuid::Uuid;
 
 use crate::admin::{
     build_create_database_sql, build_create_role_sql, build_drop_database_sql, build_drop_role_sql,
-    build_permission_sql, is_role_deletable, is_system_role, ActivitySession,
-    CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest, DropRoleRequest,
-    PermissionEntry, PermissionRequest, RoleInfo, StudentSetupStepResult,
+    build_permission_sql, is_role_deletable, is_system_role, sanitize_secret_from_message,
+    ActivitySession, CreateDatabaseRequest, CreateRoleRequest, DropDatabaseRequest,
+    DropRoleRequest, PermissionEntry, PermissionRequest, RoleInfo, StudentSetupStepResult,
 };
 use crate::driver::{
     BulkInsertError, BulkInsertOutcome, BulkInsertProgress, DatabaseDriver, RowStreamEvent,
@@ -36,9 +36,9 @@ use crate::error::DbError;
 use crate::models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
     DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel,
-    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, ServerInfo,
-    SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
-    TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, SecretString,
+    ServerInfo, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
+    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
 use crate::sql::crud_gen::{
@@ -238,7 +238,7 @@ impl Drop for CancelGuard {
 }
 
 pub struct PostgresDriver {
-    base_config: ConnectionConfig,
+    base_config: RwLock<ConnectionConfig>,
     default_database: String,
     pools: RwLock<HashMap<String, Pool>>,
     tls: PgTlsMode,
@@ -258,7 +258,7 @@ impl PostgresDriver {
         pools.insert(default_database.clone(), pool);
 
         Ok(Self {
-            base_config: config,
+            base_config: RwLock::new(config),
             default_database,
             pools: RwLock::new(pools),
             tls,
@@ -276,12 +276,13 @@ impl PostgresDriver {
             return Ok(pool.clone());
         }
 
+        let cfg_snapshot = self.base_config.read().await.clone();
         let mut pools = self.pools.write().await;
         if let Some(pool) = pools.get(target_db) {
             return Ok(pool.clone());
         }
 
-        let new_pool = create_pg_pool(&self.base_config, target_db, &self.tls)?;
+        let new_pool = create_pg_pool(&cfg_snapshot, target_db, &self.tls)?;
         pools.insert(target_db.to_string(), new_pool.clone());
         Ok(new_pool)
     }
@@ -292,6 +293,92 @@ impl PostgresDriver {
             PgTlsMode::Rustls(connector) => token.cancel_query(connector.clone()).await,
         };
         res.map_err(|e| DbError::ConnectionFailed(format!("failed to cancel query: {e}")))
+    }
+}
+
+/// Builds a direct, non-pooled `tokio_postgres::Config` for verifying the user's current password
+/// against the exact same server (`host`, `port`, `database`, `ssl_mode`) before executing
+/// `ALTER ROLE ... WITH PASSWORD`.
+pub(crate) fn build_pg_reauth_config(
+    base_cfg: &ConnectionConfig,
+    database: &str,
+    fallback_username: &str,
+    current_password: &SecretString,
+) -> Result<(tokio_postgres::Config, Duration), DbError> {
+    if current_password.is_empty() {
+        return Err(DbError::InvalidConfig(
+            "Current password must not be empty".to_string(),
+        ));
+    }
+
+    let auth_user = if !base_cfg.username.trim().is_empty() {
+        base_cfg.username.trim()
+    } else {
+        fallback_username.trim()
+    };
+    if auth_user.is_empty() {
+        return Err(DbError::AuthenticationFailed(
+            "Username is required to verify current password".to_string(),
+        ));
+    }
+
+    let dbname = if database.trim().is_empty() {
+        "postgres"
+    } else {
+        database.trim()
+    };
+
+    let timeout = Duration::from_secs(base_cfg.connect_timeout_secs.clamp(2, 15));
+    let mut cfg = tokio_postgres::Config::new();
+    cfg.host(&base_cfg.host);
+    cfg.port(base_cfg.port);
+    cfg.dbname(dbname);
+    cfg.user(auth_user);
+    cfg.password(current_password.expose_secret());
+    if !base_cfg.application_name.is_empty() {
+        cfg.application_name(&base_cfg.application_name);
+    }
+    cfg.connect_timeout(timeout);
+    cfg.ssl_mode(match base_cfg.ssl_mode {
+        SslMode::Disable => tokio_postgres::config::SslMode::Disable,
+        SslMode::Prefer => tokio_postgres::config::SslMode::Prefer,
+        SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull => {
+            tokio_postgres::config::SslMode::Require
+        }
+    });
+
+    Ok((cfg, timeout))
+}
+
+fn sanitize_pg_auth_error(err: DbError, secret: &str) -> DbError {
+    match err {
+        DbError::AuthenticationFailed(msg) => {
+            DbError::AuthenticationFailed(sanitize_secret_from_message(&msg, &[secret]))
+        }
+        DbError::ConnectionFailed(msg) => {
+            DbError::ConnectionFailed(sanitize_secret_from_message(&msg, &[secret]))
+        }
+        DbError::InvalidConfig(msg) => {
+            DbError::InvalidConfig(sanitize_secret_from_message(&msg, &[secret]))
+        }
+        DbError::QueryFailed {
+            message,
+            code,
+            detail,
+            hint,
+            position,
+            line,
+            column,
+        } => DbError::QueryFailed {
+            message: sanitize_secret_from_message(&message, &[secret]),
+            code,
+            detail: detail.map(|d| sanitize_secret_from_message(&d, &[secret])),
+            hint: hint.map(|h| sanitize_secret_from_message(&h, &[secret])),
+            position,
+            line,
+            column,
+        },
+        other => other,
     }
 }
 
@@ -2190,6 +2277,78 @@ impl DatabaseDriver for PostgresDriver {
         }
         Ok(())
     }
+
+    async fn verify_current_password(
+        &self,
+        username: &str,
+        current_password: &SecretString,
+    ) -> Result<(), DbError> {
+        let cfg_snapshot = self.base_config.read().await.clone();
+        let (pg_cfg, timeout) =
+            build_pg_reauth_config(&cfg_snapshot, &self.default_database, username, current_password)?;
+        let secret = current_password.expose_secret();
+
+        let res: Result<(), DbError> = match &self.tls {
+            PgTlsMode::Disabled => {
+                let (client, connection) = tokio::time::timeout(timeout, pg_cfg.connect(NoTls))
+                    .await
+                    .map_err(|_| DbError::Timeout(timeout.as_millis() as u64))?
+                    .map_err(map_pg_error)?;
+                let conn_task = tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                let check = tokio::time::timeout(timeout, client.simple_query("SELECT 1")).await;
+                drop(client);
+                let _ = tokio::time::timeout(Duration::from_secs(1), conn_task).await;
+                match check {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(map_pg_error(e)),
+                    Err(_) => Err(DbError::Timeout(timeout.as_millis() as u64)),
+                }
+            }
+            PgTlsMode::Rustls(connector) => {
+                let (client, connection) =
+                    tokio::time::timeout(timeout, pg_cfg.connect(connector.clone()))
+                        .await
+                        .map_err(|_| DbError::Timeout(timeout.as_millis() as u64))?
+                        .map_err(map_pg_error)?;
+                let conn_task = tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                let check = tokio::time::timeout(timeout, client.simple_query("SELECT 1")).await;
+                drop(client);
+                let _ = tokio::time::timeout(Duration::from_secs(1), conn_task).await;
+                match check {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(map_pg_error(e)),
+                    Err(_) => Err(DbError::Timeout(timeout.as_millis() as u64)),
+                }
+            }
+        };
+
+        res.map_err(|e| sanitize_pg_auth_error(e, secret))
+    }
+
+    async fn update_session_password(&self, new_password: &SecretString) -> Result<(), DbError> {
+        let updated_cfg = {
+            let mut cfg = self.base_config.write().await;
+            cfg.password = Some(new_password.clone());
+            cfg.clone()
+        };
+
+        let fresh_default_pool = create_pg_pool(&updated_cfg, &self.default_database, &self.tls)?;
+        let old_pools: Vec<Pool> = {
+            let mut pools = self.pools.write().await;
+            let drained: Vec<Pool> = pools.drain().map(|(_, p)| p).collect();
+            pools.insert(self.default_database.clone(), fresh_default_pool);
+            drained
+        };
+
+        for old_pool in old_pools {
+            old_pool.close();
+        }
+        Ok(())
+    }
 }
 
 async fn execute_pg_multi_insert(
@@ -2246,4 +2405,96 @@ async fn execute_pg_multi_insert(
         .await
         .map_err(|e| map_pg_error_with_params(e, &sql_params))?;
     Ok(affected as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::MssqlAuthMode;
+
+    fn sample_pg_config(ssl_mode: SslMode) -> ConnectionConfig {
+        ConnectionConfig {
+            engine: DbEngine::Postgres,
+            host: "127.0.0.1".to_string(),
+            port: 5432,
+            database: "edu_db".to_string(),
+            username: "student_01".to_string(),
+            password: Some(SecretString::new("OriginalPass!1")),
+            ssl_mode,
+            trust_server_certificate: false,
+            mssql_auth: MssqlAuthMode::SqlLogin,
+            connect_timeout_secs: 10,
+            application_name: "SchemaForge".to_string(),
+        }
+    }
+
+    #[test]
+    fn pg_reauth_config_rejects_empty_password_and_preserves_connection_params() {
+        let base = sample_pg_config(SslMode::Require);
+        let empty = SecretString::new("");
+        assert!(build_pg_reauth_config(&base, "edu_db", "fallback_user", &empty).is_err());
+
+        let valid = SecretString::new("CandidatePass!2");
+        let (cfg, timeout) =
+            build_pg_reauth_config(&base, "edu_db", "fallback_user", &valid).unwrap();
+        assert_eq!(timeout, Duration::from_secs(10));
+        assert_eq!(cfg.get_user(), Some("student_01"));
+        assert_eq!(cfg.get_dbname(), Some("edu_db"));
+        assert_eq!(cfg.get_ports(), &[5432]);
+        assert_eq!(cfg.get_ssl_mode(), tokio_postgres::config::SslMode::Require);
+
+        // Falls back to provided username when base_config.username is empty
+        let mut no_user_cfg = sample_pg_config(SslMode::Disable);
+        no_user_cfg.username.clear();
+        let (fallback_cfg, _) =
+            build_pg_reauth_config(&no_user_cfg, "", "pg_student", &valid).unwrap();
+        assert_eq!(fallback_cfg.get_user(), Some("pg_student"));
+        assert_eq!(fallback_cfg.get_dbname(), Some("postgres"));
+        assert_eq!(
+            fallback_cfg.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Disable
+        );
+    }
+
+    #[test]
+    fn sanitize_pg_auth_error_never_leaks_secret() {
+        let secret = "TopSecretPgPass!99";
+        let err = DbError::AuthenticationFailed(format!(
+            "password authentication failed for password {secret}"
+        ));
+        let cleaned = sanitize_pg_auth_error(err, secret);
+        assert!(!cleaned.to_string().contains(secret));
+        assert!(matches!(cleaned, DbError::AuthenticationFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn update_session_password_replaces_in_memory_secret_and_pool() {
+        let base = sample_pg_config(SslMode::Disable);
+        let driver = PostgresDriver::new(base).unwrap();
+        assert_eq!(
+            driver
+                .base_config
+                .read()
+                .await
+                .password
+                .as_ref()
+                .map(|s| s.expose_secret().to_string()),
+            Some("OriginalPass!1".to_string())
+        );
+
+        let updated = SecretString::new("UpdatedPass!2");
+        driver.update_session_password(&updated).await.unwrap();
+
+        assert_eq!(
+            driver
+                .base_config
+                .read()
+                .await
+                .password
+                .as_ref()
+                .map(|s| s.expose_secret().to_string()),
+            Some("UpdatedPass!2".to_string())
+        );
+        assert!(driver.pools.read().await.contains_key("edu_db"));
+    }
 }
