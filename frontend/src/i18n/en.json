@@ -323,6 +323,8 @@
   "grid.applySuccess": "Transaction committed: {ins} inserted, {upd} updated, {del} deleted ({ms} ms).",
   "grid.newRowBadge": "NEW",
   "grid.resizeColumnHint": "Drag to resize column • Double-click to auto-fit width",
+  "grid.schemaChangedWarning": "Table schema has changed. Save or discard your pending edits before refreshing.",
+  "grid.schemaChangedRefresh": "Refresh structure (discard edits)",
 
   "ddl.previewSql": "Preview SQL",
   "ddl.applyToDb": "Apply to DB",

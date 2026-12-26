@@ -64,6 +64,7 @@ import {
   toggleAutoFitColumnWidth,
   type EditingCellTarget,
 } from '../utils/dataGridHelpers';
+import { doesSchemaChangeAffectTable } from '../utils/sqlHelpers';
 import {
   cellToEditableString,
   CellValueModal,
@@ -426,7 +427,8 @@ function cellsEqual(a: CellValue, b: CellValue): boolean {
 }
 
 export const EditableDataGrid: React.FC = () => {
-  const { locale, connections, dataGridTarget, openTransfer } = useAppStore();
+  const { locale, connections, dataGridTarget, schemaRevision, lastSchemaChange, openTransfer } =
+    useAppStore();
   const activeConn = connections.find((c) => c.id === dataGridTarget?.connectionId);
   const engine: DbEngine = activeConn?.engine ?? 'postgres';
   const t = useCallback(
@@ -473,6 +475,8 @@ export const EditableDataGrid: React.FC = () => {
   const [copiedSql, setCopiedSql] = useState(false);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const lastSeenSchemaRevisionRef = useRef<number>(schemaRevision);
+  const [schemaOutdated, setSchemaOutdated] = useState(false);
 
   const clearPendingChanges = useCallback(() => {
     setEditedCells({});
@@ -489,6 +493,7 @@ export const EditableDataGrid: React.FC = () => {
     setAppliedFilters([]);
     setColumnSizing({});
     clearPendingChanges();
+    setSchemaOutdated(false);
     setSuccessMsg(null);
     setError(null);
   }, [
@@ -517,6 +522,7 @@ export const EditableDataGrid: React.FC = () => {
         },
       );
       setData(res);
+      setSchemaOutdated(false);
     } catch (err) {
       setSuccessMsg(null);
       setError(
@@ -762,6 +768,20 @@ export const EditableDataGrid: React.FC = () => {
     const upd = Object.keys(editedCells).filter((rk) => !deletedRows[rk]).length;
     return { ins, upd, del, total: ins + upd + del };
   }, [deletedRows, editedCells, newRows.length]);
+
+  // Reload table metadata & rows when DDL alters the open table (or prompt if unsaved edits exist)
+  useEffect(() => {
+    if (schemaRevision === lastSeenSchemaRevisionRef.current) return;
+    lastSeenSchemaRevisionRef.current = schemaRevision;
+    if (!dataGridTarget || !doesSchemaChangeAffectTable(lastSchemaChange, dataGridTarget)) {
+      return;
+    }
+    if (pendingCounts.total === 0 && !editingCell) {
+      void fetchData();
+    } else {
+      setSchemaOutdated(true);
+    }
+  }, [schemaRevision, lastSchemaChange, dataGridTarget, pendingCounts.total, editingCell, fetchData]);
 
   const handlePreviewSql = async () => {
     if (!dataGridTarget || pendingCounts.total === 0) return;
@@ -1241,6 +1261,37 @@ export const EditableDataGrid: React.FC = () => {
       )}
 
       {/* Warnings / Status Banners */}
+      {schemaOutdated && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('grid.schemaChangedWarning')}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={loading}
+              onClick={() => {
+                clearPendingChanges();
+                setSchemaOutdated(false);
+                void fetchData();
+              }}
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              {t('grid.schemaChangedRefresh')}
+            </Button>
+            <button
+              type="button"
+              onClick={() => setSchemaOutdated(false)}
+              className="rounded p-0.5 hover:opacity-75"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {data && !hasPk && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />

@@ -183,6 +183,15 @@ export interface SchemaChangeEvent {
   connectionId: string;
   database: string;
   schemas: string[];
+  refreshDatabase?: boolean;
+  includeSchemas?: boolean;
+  includeTables?: boolean;
+  includeViews?: boolean;
+  includeRoutines?: boolean;
+  /** True when DDL might affect arbitrary tables even if not parsed explicitly. */
+  broadTableChange?: boolean;
+  affectedTables?: Array<{ schema?: string; name: string }>;
+  revision: number;
   timestamp: number;
 }
 
@@ -308,6 +317,7 @@ interface AppState {
   designerTarget: TableDesignerTarget | null;
   erdTarget: ErdTarget | null;
   metadataRefreshToken: number;
+  schemaRevision: number;
   lastSchemaChange: SchemaChangeEvent | null;
   erdWorkspaceByConn: Record<string, ErdSavedCanvasState>;
 
@@ -387,7 +397,14 @@ interface AppState {
   notifySchemaChanged: (change: {
     connectionId: string;
     database: string;
-    schemas: string[];
+    schemas?: string[];
+    refreshDatabase?: boolean;
+    includeSchemas?: boolean;
+    includeTables?: boolean;
+    includeViews?: boolean;
+    includeRoutines?: boolean;
+    broadTableChange?: boolean;
+    affectedTables?: Array<{ schema?: string; name: string }>;
   }) => void;
   setErdWorkspaceState: (connId: string, state: ErdSavedCanvasState) => void;
 
@@ -416,6 +433,10 @@ interface AppState {
     schema: string,
     table: string,
     def: TableDefinition,
+  ) => void;
+  updateConnectionMetadata: (
+    connId: string,
+    updater: (prev: ConnectionMetadataCache) => ConnectionMetadataCache,
   ) => void;
   clearConnectionMetadata: (connId: string) => void;
 }
@@ -454,6 +475,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   designerTarget: null,
   erdTarget: null,
   metadataRefreshToken: 0,
+  schemaRevision: 0,
   lastSchemaChange: null,
   erdWorkspaceByConn: {},
   transferTarget: null,
@@ -756,6 +778,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         capabilitiesByConn: {},
         databasesByConnection: {},
         metadataRefreshToken: 0,
+        schemaRevision: 0,
         lastSchemaChange: null,
         erdWorkspaceByConn: {},
         metadata: {},
@@ -978,13 +1001,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   notifySchemaChanged: (change) => {
-    set((state) => ({
-      metadataRefreshToken: state.metadataRefreshToken + 1,
-      lastSchemaChange: {
-        ...change,
-        timestamp: Date.now(),
-      },
-    }));
+    set((state) => {
+      const nextRev = state.schemaRevision + 1;
+      return {
+        metadataRefreshToken: state.metadataRefreshToken + 1,
+        schemaRevision: nextRev,
+        lastSchemaChange: {
+          ...change,
+          schemas: change.schemas ?? [],
+          revision: nextRev,
+          timestamp: Date.now(),
+        },
+      };
+    });
   },
 
   setErdWorkspaceState: (connId, workspace) => {
@@ -1160,6 +1189,25 @@ export const useAppStore = create<AppState>((set, get) => ({
             ...prev,
             tableDetailsByKey: { ...prev.tableDetailsByKey, [key]: def },
           },
+        },
+      };
+    });
+  },
+
+  updateConnectionMetadata: (connId, updater) => {
+    set((state) => {
+      const prev = state.metadata[connId] ?? emptyMetaCache();
+      const next = updater(prev);
+      return {
+        databasesByConnection: next.databases
+          ? {
+              ...state.databasesByConnection,
+              [connId]: next.databases,
+            }
+          : state.databasesByConnection,
+        metadata: {
+          ...state.metadata,
+          [connId]: next,
         },
       };
     });

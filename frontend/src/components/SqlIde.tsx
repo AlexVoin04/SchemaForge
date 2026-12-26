@@ -43,7 +43,7 @@ import {
   type SqlFileEncoding,
 } from '../utils/sqlFileUtils';
 import {
-  containsDatabaseDdl,
+  detectDdlChanges,
   getAccessibleDatabasesForConnection,
 } from '../utils/sqlHelpers';
 import { CellValueModal, renderCellDisplay } from './CellRenderer';
@@ -298,6 +298,7 @@ export const SqlIde: React.FC = () => {
     openTransfer,
     refreshDatabases,
     refreshCapabilities,
+    notifySchemaChanged,
   } = useAppStore();
 
   const t = useCallback(
@@ -470,7 +471,7 @@ export const SqlIde: React.FC = () => {
           ? crypto.randomUUID()
           : `q-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-      const hasDbDdl = containsDatabaseDdl(sqlToRun);
+      const ddlChanges = detectDdlChanges(sqlToRun);
 
       updateSqlTab(tab.id, {
         running: true,
@@ -544,13 +545,40 @@ export const SqlIde: React.FC = () => {
         });
       } finally {
         setStopping(false);
-        if (hasDbDdl) {
+        if (ddlChanges.hasDatabaseDdl) {
           void refreshDatabases(tab.connectionId);
           void refreshCapabilities(tab.connectionId);
         }
+        if (ddlChanges.hasObjectDdl) {
+          notifySchemaChanged({
+            connectionId: tab.connectionId,
+            database: tab.database,
+            schemas: ddlChanges.affectedSchemas,
+            refreshDatabase: true,
+            includeSchemas: ddlChanges.hasSchemaDdl,
+            includeTables:
+              ddlChanges.hasTableDdl ||
+              ddlChanges.hasIndexDdl ||
+              ddlChanges.hasTriggerDdl ||
+              ddlChanges.hasTypeDdl ||
+              ddlChanges.hasSchemaDdl,
+            includeViews: ddlChanges.hasViewDdl || ddlChanges.hasSchemaDdl,
+            includeRoutines: ddlChanges.hasRoutineDdl || ddlChanges.hasSchemaDdl,
+            broadTableChange: ddlChanges.hasTableDdl || ddlChanges.hasSchemaDdl || ddlChanges.hasTypeDdl,
+            affectedTables: ddlChanges.affectedTables,
+          });
+        }
       }
     },
-    [addQueryHistory, getSqlToExecute, refreshCapabilities, refreshDatabases, t, updateSqlTab],
+    [
+      addQueryHistory,
+      getSqlToExecute,
+      notifySchemaChanged,
+      refreshCapabilities,
+      refreshDatabases,
+      t,
+      updateSqlTab,
+    ],
   );
 
   // Support autoRun when opened via Object Explorer "Select Top 1000 Rows"
@@ -580,7 +608,7 @@ export const SqlIde: React.FC = () => {
     if (!activeTab) return;
     const sqlToExplain = getSqlToExecute().trim();
     if (!sqlToExplain) return;
-    const hasDbDdl = analyze && containsDatabaseDdl(sqlToExplain);
+    const ddlChanges = analyze ? detectDdlChanges(sqlToExplain) : null;
 
     updateSqlTab(activeTab.id, {
       explainLoading: true,
@@ -619,9 +647,28 @@ export const SqlIde: React.FC = () => {
         bottomTab: 'messages',
       });
     } finally {
-      if (hasDbDdl) {
+      if (ddlChanges?.hasDatabaseDdl) {
         void refreshDatabases(activeTab.connectionId);
         void refreshCapabilities(activeTab.connectionId);
+      }
+      if (ddlChanges?.hasObjectDdl) {
+        notifySchemaChanged({
+          connectionId: activeTab.connectionId,
+          database: activeTab.database,
+          schemas: ddlChanges.affectedSchemas,
+          refreshDatabase: true,
+          includeSchemas: ddlChanges.hasSchemaDdl,
+          includeTables:
+            ddlChanges.hasTableDdl ||
+            ddlChanges.hasIndexDdl ||
+            ddlChanges.hasTriggerDdl ||
+            ddlChanges.hasTypeDdl ||
+            ddlChanges.hasSchemaDdl,
+          includeViews: ddlChanges.hasViewDdl || ddlChanges.hasSchemaDdl,
+          includeRoutines: ddlChanges.hasRoutineDdl || ddlChanges.hasSchemaDdl,
+          broadTableChange: ddlChanges.hasTableDdl || ddlChanges.hasSchemaDdl || ddlChanges.hasTypeDdl,
+          affectedTables: ddlChanges.affectedTables,
+        });
       }
     }
   };

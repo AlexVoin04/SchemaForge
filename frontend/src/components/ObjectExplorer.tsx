@@ -40,6 +40,14 @@ import {
   useAppStore,
 } from '../store/useAppStore';
 import type { ConnectionSummary, DatabaseInfo, ObjectKind, ScriptKind } from '../types/api';
+import {
+  applyPrunedExpandedKeys,
+  pruneDeletedTables,
+  refreshConnectionTree,
+  refreshDatabaseSubtree,
+  refreshSchemaSubtree,
+  type ExplorerRefreshFetchers,
+} from '../utils/objectExplorerRefresh';
 import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
 import { Button, inputClasses } from './ui';
 
@@ -94,7 +102,8 @@ export const ObjectExplorer: React.FC = () => {
     setViewsCache,
     setRoutinesCache,
     setTableDetailCache,
-    clearConnectionMetadata,
+    updateConnectionMetadata,
+    notifySchemaChanged,
   } = useAppStore();
 
   const t = (key: TranslationKey, params?: Record<string, string | number>) =>
@@ -103,7 +112,10 @@ export const ObjectExplorer: React.FC = () => {
   const [sidebarWidth, setSidebarWidth] = useState(280);
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const expandedRef = useRef<Record<string, boolean>>({});
+  expandedRef.current = expanded;
   const [loadingKeys, setLoadingKeys] = useState<Record<string, boolean>>({});
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [showSystem, setShowSystem] = useState(false);
@@ -148,12 +160,31 @@ export const ObjectExplorer: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConnectionId]);
 
-  // Auto-refresh expanded schema table lists after DDL changes from Table Designer / ERD
+  // Auto-refresh expanded/cached tree nodes after DDL changes from SQL IDE / Table Designer / ERD
   useEffect(() => {
     if (!metadataRefreshToken || !lastSchemaChange) return;
-    for (const sc of lastSchemaChange.schemas) {
-      if (!sc) continue;
-      void loadTables(lastSchemaChange.connectionId, lastSchemaChange.database, sc);
+    const change = lastSchemaChange;
+    const affectedTableNames = (change.affectedTables ?? []).map((t) => t.name);
+
+    if (change.refreshDatabase) {
+      void handleRefreshDatabase(change.connectionId, change.database, {
+        includeCachedSchemas: true,
+        refreshViews: change.includeViews,
+        refreshRoutines: change.includeRoutines,
+        affectedTableNames,
+      });
+      return;
+    }
+
+    const uniqueSchemas = Array.from(new Set(change.schemas.filter(Boolean)));
+    if (uniqueSchemas.length === 0) return;
+    for (const sc of uniqueSchemas) {
+      void handleRefreshSchema(change.connectionId, change.database, sc, {
+        refreshTables: change.includeTables ?? true,
+        refreshViews: change.includeViews,
+        refreshRoutines: change.includeRoutines,
+        affectedTableNames,
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metadataRefreshToken]);
@@ -204,13 +235,43 @@ export const ObjectExplorer: React.FC = () => {
     }
   };
 
+  const refreshFetchers: ExplorerRefreshFetchers = {
+    listDatabases: async (connId) => (await apiClient.listDatabases(connId)).databases,
+    listSchemas: async (connId, database) => (await apiClient.listSchemas(connId, database)).schemas,
+    listTables: async (connId, database, schema) =>
+      (await apiClient.listTables(connId, schema, database)).tables,
+    listViews: async (connId, database, schema) =>
+      (await apiClient.listViews(connId, schema, database)).views,
+    listRoutines: async (connId, database, schema) =>
+      (await apiClient.listRoutines(connId, schema, database)).routines,
+    getTableDetails: async (connId, database, schema, table) =>
+      apiClient.getTableDetails(connId, schema, table, database),
+    loadCapabilities: async (connId) => loadCapabilities(connId),
+  };
+
   const loadTables = async (connId: string, database: string, schema: string) => {
     const key = `folder:tables:${connId}:${database}:${schema}`;
     setKeyLoading(key, true);
     setErrorBanner(null);
     try {
       const res = await apiClient.listTables(connId, schema, database);
-      setTablesCache(connId, database, schema, res.tables);
+      const currentMeta = useAppStore.getState().metadata[connId];
+      if (currentMeta) {
+        const pruned = pruneDeletedTables(
+          currentMeta,
+          expandedRef.current,
+          connId,
+          database,
+          schema,
+          res.tables,
+        );
+        updateConnectionMetadata(connId, () => pruned.cache);
+        if (pruned.prunedKeys.length > 0) {
+          setExpanded((prev) => applyPrunedExpandedKeys(prev, pruned.prunedKeys));
+        }
+      } else {
+        setTablesCache(connId, database, schema, res.tables);
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : t('common.error'));
     } finally {
@@ -275,16 +336,120 @@ export const ObjectExplorer: React.FC = () => {
 
   const handleRefreshAll = async () => {
     if (!activeConnectionId) return;
-    clearConnectionMetadata(activeConnectionId);
-    await Promise.all([
-      loadDatabases(activeConnectionId),
-      loadCapabilities(activeConnectionId),
-    ]);
+    setRefreshingAll(true);
+    try {
+      await handleRefreshConnection(activeConnectionId);
+    } finally {
+      setRefreshingAll(false);
+    }
   };
 
   const handleRefreshConnection = async (connId: string) => {
-    clearConnectionMetadata(connId);
-    await Promise.all([loadDatabases(connId), loadCapabilities(connId)]);
+    const connKey = `conn:${connId}`;
+    setKeyLoading(connKey, true);
+    setErrorBanner(null);
+    try {
+      const currentMeta = useAppStore.getState().metadata[connId];
+      const res = await refreshConnectionTree(
+        refreshFetchers,
+        connId,
+        currentMeta,
+        expandedRef.current,
+      );
+      updateConnectionMetadata(connId, () => res.cache);
+      if (res.prunedKeys.length > 0) {
+        setExpanded((prev) => applyPrunedExpandedKeys(prev, res.prunedKeys));
+      }
+      if (res.errors.length > 0) {
+        setErrorBanner(res.errors[0]);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setKeyLoading(connKey, false);
+    }
+  };
+
+  const handleRefreshDatabase = async (
+    connId: string,
+    database: string,
+    options?: {
+      includeCachedSchemas?: boolean;
+      refreshViews?: boolean;
+      refreshRoutines?: boolean;
+      affectedTableNames?: string[];
+    },
+  ) => {
+    const dbKey = `db:${connId}:${database}`;
+    setKeyLoading(dbKey, true);
+    setErrorBanner(null);
+    try {
+      const currentMeta = useAppStore.getState().metadata[connId];
+      const res = await refreshDatabaseSubtree(
+        refreshFetchers,
+        connId,
+        database,
+        currentMeta,
+        expandedRef.current,
+        options,
+      );
+      updateConnectionMetadata(connId, () => res.cache);
+      if (res.prunedKeys.length > 0) {
+        setExpanded((prev) => applyPrunedExpandedKeys(prev, res.prunedKeys));
+      }
+      if (res.errors.length > 0) {
+        setErrorBanner(res.errors[0]);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setKeyLoading(dbKey, false);
+    }
+  };
+
+  const handleRefreshSchema = async (
+    connId: string,
+    database: string,
+    schema: string,
+    options?: {
+      refreshTables?: boolean;
+      refreshViews?: boolean;
+      refreshRoutines?: boolean;
+      affectedTableNames?: string[];
+    },
+  ) => {
+    const tblKey = `folder:tables:${connId}:${database}:${schema}`;
+    const viewKey = `folder:views:${connId}:${database}:${schema}`;
+    const rtKey = `folder:routines:${connId}:${database}:${schema}`;
+    if (options?.refreshTables) setKeyLoading(tblKey, true);
+    if (options?.refreshViews) setKeyLoading(viewKey, true);
+    if (options?.refreshRoutines) setKeyLoading(rtKey, true);
+    setErrorBanner(null);
+    try {
+      const currentMeta = useAppStore.getState().metadata[connId];
+      const res = await refreshSchemaSubtree(
+        refreshFetchers,
+        connId,
+        database,
+        schema,
+        currentMeta,
+        expandedRef.current,
+        options,
+      );
+      updateConnectionMetadata(connId, () => res.cache);
+      if (res.prunedKeys.length > 0) {
+        setExpanded((prev) => applyPrunedExpandedKeys(prev, res.prunedKeys));
+      }
+      if (res.errors.length > 0) {
+        setErrorBanner(res.errors[0]);
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      if (options?.refreshTables) setKeyLoading(tblKey, false);
+      if (options?.refreshViews) setKeyLoading(viewKey, false);
+      if (options?.refreshRoutines) setKeyLoading(rtKey, false);
+    }
   };
 
   const handleScriptAction = async (
@@ -343,14 +508,32 @@ export const ObjectExplorer: React.FC = () => {
         database: dangerModal.database,
         maxRows: 100,
       });
-      const { conn, database, schema, objectKind } = dangerModal;
+      const { conn, database, schema, name, objectKind } = dangerModal;
       setDangerModal(null);
       if (objectKind === 'table') {
-        await loadTables(conn.id, database, schema);
+        notifySchemaChanged({
+          connectionId: conn.id,
+          database,
+          schemas: [schema],
+          includeTables: true,
+          affectedTables: [{ schema, name }],
+        });
       } else if (objectKind === 'view') {
-        await loadViews(conn.id, database, schema);
+        notifySchemaChanged({
+          connectionId: conn.id,
+          database,
+          schemas: [schema],
+          includeTables: false,
+          includeViews: true,
+        });
       } else {
-        await loadRoutines(conn.id, database, schema);
+        notifySchemaChanged({
+          connectionId: conn.id,
+          database,
+          schemas: [schema],
+          includeTables: false,
+          includeRoutines: true,
+        });
       }
     } catch (err) {
       const msg =
@@ -404,10 +587,11 @@ export const ObjectExplorer: React.FC = () => {
           <Button
             variant="ghost"
             size="icon-xs"
+            disabled={refreshingAll || !activeConnectionId}
             onClick={() => void handleRefreshAll()}
             title={t('common.refresh')}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshingAll ? 'animate-spin text-[var(--accent)]' : ''}`} />
           </Button>
           <Button
             variant="ghost"
@@ -1321,7 +1505,7 @@ export const ObjectExplorer: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setCtxMenu(null);
-                        void loadSchemas(ctxMenu.conn.id, ctxMenu.database);
+                        void handleRefreshDatabase(ctxMenu.conn.id, ctxMenu.database);
                       }}
                       className={menuItemCls}
                     >
@@ -1387,8 +1571,28 @@ export const ObjectExplorer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      const isTablesFolder = ctxMenu.objectKind === 'tablesFolder';
+                      const sc = ctxMenu.schema!;
                       setCtxMenu(null);
-                      void loadTables(ctxMenu.conn.id, ctxMenu.database, ctxMenu.schema!);
+                      if (isTablesFolder) {
+                        void handleRefreshSchema(ctxMenu.conn.id, ctxMenu.database, sc, {
+                          refreshTables: true,
+                        });
+                      } else {
+                        void handleRefreshSchema(ctxMenu.conn.id, ctxMenu.database, sc, {
+                          refreshTables: true,
+                          refreshViews: Boolean(
+                            expandedRef.current[
+                              `folder:views:${ctxMenu.conn.id}:${ctxMenu.database}:${sc}`
+                            ],
+                          ),
+                          refreshRoutines: Boolean(
+                            expandedRef.current[
+                              `folder:routines:${ctxMenu.conn.id}:${ctxMenu.database}:${sc}`
+                            ],
+                          ),
+                        });
+                      }
                     }}
                     className={menuItemCls}
                   >

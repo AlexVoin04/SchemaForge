@@ -551,10 +551,24 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
         onApplySuccess?.(draft, result);
       }
 
+      const affectedTables: Array<{ schema?: string; name: string }> = [];
+      if (originalSpec.name && !isNewTable) {
+        affectedTables.push({ schema: originalSpec.schema, name: originalSpec.name });
+      }
+      if (updatedDef) {
+        affectedTables.push({ schema: updatedDef.schema, name: updatedDef.name });
+      } else if (draft.name) {
+        affectedTables.push({ schema: draft.schema, name: draft.name });
+      }
+
       notifySchemaChanged({
         connectionId: effectiveConnId,
         database: selectedDb,
-        schemas: [draft.schema, originalSpec.schema].filter(Boolean),
+        schemas: Array.from(
+          new Set([draft.schema, originalSpec.schema, updatedDef?.schema ?? ''].filter(Boolean)),
+        ),
+        includeTables: true,
+        affectedTables,
       });
 
       setPreviewModal(null);
