@@ -1,6 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff, KeyRound, Loader2, X } from 'lucide-react';
-import { apiClient } from '../api/client';
+import { apiClient, ApiError } from '../api/client';
 import { translate, type Locale, type TranslationKey } from '../i18n';
 import type { ConnectionSummary } from '../types/api';
 import { Button, inputClasses } from './ui';
@@ -25,9 +25,12 @@ export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [currentPasswordError, setCurrentPasswordError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
@@ -42,6 +45,7 @@ export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
     e.preventDefault();
     if (!canSubmit) return;
     setSubmitting(true);
+    setCurrentPasswordError(null);
     setError(null);
     try {
       await apiClient.changeOwnPassword(connection.id, {
@@ -53,7 +57,11 @@ export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
       setNewPassword('');
       setConfirmPassword('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.error'));
+      if (err instanceof ApiError && err.code === 'INVALID_CURRENT_PASSWORD') {
+        setCurrentPasswordError(t('password.invalidCurrentError'));
+      } else {
+        setError(err instanceof Error ? err.message : t('common.error'));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -101,48 +109,115 @@ export const ChangeOwnPasswordModal: React.FC<ChangeOwnPasswordModalProps> = ({
                 </label>
                 <div className="relative">
                   <input
-                    type={showPasswords ? 'text' : 'password'}
+                    type={showCurrentPassword ? 'text' : 'password'}
                     autoFocus
+                    autoComplete="current-password"
                     value={oldPassword}
-                    onChange={(e) => setOldPassword(e.target.value)}
-                    className={inputClasses('w-full h-8 pr-8 font-mono')}
+                    onChange={(e) => {
+                      setOldPassword(e.target.value);
+                      if (currentPasswordError) setCurrentPasswordError(null);
+                    }}
+                    aria-invalid={currentPasswordError !== null}
+                    className={inputClasses(
+                      `w-full h-8 pr-8 font-mono ${
+                        currentPasswordError
+                          ? 'border-[var(--danger)] focus:border-[var(--danger)]'
+                          : ''
+                      }`,
+                    )}
                   />
                   <button
                     type="button"
-                    onClick={() => setShowPasswords((v) => !v)}
+                    onClick={() => setShowCurrentPassword((v) => !v)}
+                    aria-label={
+                      showCurrentPassword ? t('password.hideCurrent') : t('password.showCurrent')
+                    }
+                    title={
+                      showCurrentPassword ? t('password.hideCurrent') : t('password.showCurrent')
+                    }
+                    aria-pressed={showCurrentPassword}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
                   >
-                    {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {showCurrentPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 </div>
+                {currentPasswordError && (
+                  <p className="mt-1 flex items-center gap-1 text-[11px] text-[var(--danger)]">
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                    <span>{currentPasswordError}</span>
+                  </p>
+                )}
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                   {t('password.newLabel')}
                 </label>
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className={inputClasses('w-full h-8 font-mono')}
-                />
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className={inputClasses('w-full h-8 pr-8 font-mono')}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((v) => !v)}
+                    aria-label={showNewPassword ? t('password.hideNew') : t('password.showNew')}
+                    title={showNewPassword ? t('password.hideNew') : t('password.showNew')}
+                    aria-pressed={showNewPassword}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    {showNewPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
                   {t('password.confirmLabel')}
                 </label>
-                <input
-                  type={showPasswords ? 'text' : 'password'}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className={inputClasses(
-                    `w-full h-8 font-mono ${
-                      mismatch ? 'border-[var(--danger)] focus:border-[var(--danger)]' : ''
-                    }`,
-                  )}
-                />
+                <div className="relative">
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    aria-invalid={mismatch}
+                    className={inputClasses(
+                      `w-full h-8 pr-8 font-mono ${
+                        mismatch ? 'border-[var(--danger)] focus:border-[var(--danger)]' : ''
+                      }`,
+                    )}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    aria-label={
+                      showConfirmPassword ? t('password.hideConfirm') : t('password.showConfirm')
+                    }
+                    title={
+                      showConfirmPassword ? t('password.hideConfirm') : t('password.showConfirm')
+                    }
+                    aria-pressed={showConfirmPassword}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
+                  >
+                    {showConfirmPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
                 {mismatch && (
                   <p className="mt-1 text-[11px] text-[var(--danger)]">
                     {t('password.mismatchError')}

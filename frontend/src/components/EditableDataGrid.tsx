@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   createColumnHelper,
   flexRender,
   getCoreRowModel,
   useReactTable,
+  type CellContext,
+  type ColumnSizingState,
+  type HeaderContext,
 } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -33,11 +36,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
-import { translate, type TranslationKey } from '../i18n';
+import { translate, type Locale, type TranslationKey } from '../i18n';
 import { useAppStore } from '../store/useAppStore';
 import type {
   CellValue,
   ColumnInfo,
+  DbEngine,
   FilterOperator,
   FilterSpec,
   RowDelete,
@@ -48,8 +52,23 @@ import type {
   TableMutationPreview,
 } from '../types/api';
 import {
+  ACTIONS_COLUMN_WIDTH,
+  computeAutoFitColumnWidth,
+  DEFAULT_COLUMN_WIDTH,
+  findNextEditableCell,
+  getEditorSessionKey,
+  isSameEditingCell,
+  isStrictlyReadOnlyIdentity,
+  MAX_COLUMN_WIDTH,
+  MIN_COLUMN_WIDTH,
+  toggleAutoFitColumnWidth,
+  type EditingCellTarget,
+} from '../utils/dataGridHelpers';
+import { doesSchemaChangeAffectTable } from '../utils/sqlHelpers';
+import {
   cellToEditableString,
   CellValueModal,
+  isTextLikeDataType,
   renderCellDisplay,
   stringToCellValue,
 } from './CellRenderer';
@@ -60,7 +79,329 @@ interface GridRowModel {
   rowKey: string;
   originalIndex?: number;
   cells: CellValue[];
+  explicitCols?: Set<string>;
 }
+
+interface GridColumnMeta {
+  col?: ColumnInfo;
+  colIdx?: number;
+}
+
+interface GridTableMeta {
+  engine: DbEngine;
+  hasPk: boolean;
+  locale: Locale;
+  page: number;
+  pageSize: number;
+  sort: SortSpec[];
+  deletedRows: Record<string, boolean>;
+  editedCells: Record<string, Record<string, CellValue>>;
+  editingCell: EditingCellTarget | null;
+  t: (key: TranslationKey, params?: Record<string, string | number>) => string;
+  toggleSort: (colName: string) => void;
+  toggleDeleteRow: (row: GridRowModel) => void;
+  startInlineEdit: (target: EditingCellTarget) => void;
+  cancelInlineEdit: () => void;
+  commitInlineEdit: (
+    row: GridRowModel,
+    col: ColumnInfo,
+    draftText: string,
+    moveDir?: 1 | -1,
+  ) => void;
+  setCellValue: (rowKey: string, isNew: boolean, col: ColumnInfo, nextVal: CellValue) => void;
+  unsetNewRowCell: (rowKey: string, colName: string) => void;
+  openCellModal: (rowKey: string, isNew: boolean, col: ColumnInfo, value: CellValue) => void;
+}
+
+const columnHelper = createColumnHelper<GridRowModel>();
+
+interface InlineCellEditorProps {
+  initialText: string;
+  showDefaultBtn: boolean;
+  showNullBtn: boolean;
+  defaultTitle: string;
+  nullTitle: string;
+  onCommit: (draftText: string, moveDir?: 1 | -1) => void;
+  onCancel: () => void;
+  onSetDefault: () => void;
+  onSetNull: () => void;
+}
+
+const InlineCellEditor: React.FC<InlineCellEditorProps> = ({
+  initialText,
+  showDefaultBtn,
+  showNullBtn,
+  defaultTitle,
+  nullTitle,
+  onCommit,
+  onCancel,
+  onSetDefault,
+  onSetNull,
+}) => {
+  const [draftText, setDraftText] = useState(initialText);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const finishedRef = useRef(false);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }, []);
+
+  const commitOnce = (moveDir?: 1 | -1) => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    onCommit(draftText, moveDir);
+  };
+
+  const cancelOnce = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    onCancel();
+  };
+
+  return (
+    <div className="flex w-full min-w-0 items-center gap-1 px-1">
+      <input
+        ref={inputRef}
+        type="text"
+        value={draftText}
+        onChange={(e) => setDraftText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitOnce();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelOnce();
+          } else if (e.key === 'Tab') {
+            e.preventDefault();
+            commitOnce(e.shiftKey ? -1 : 1);
+          }
+        }}
+        onBlur={() => commitOnce()}
+        className="h-6 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1.5 font-mono text-xs text-[var(--text)] outline-none"
+      />
+      {showDefaultBtn && (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            finishedRef.current = true;
+            onSetDefault();
+          }}
+          title={defaultTitle}
+          className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+        >
+          DEF
+        </button>
+      )}
+      {showNullBtn && (
+        <button
+          type="button"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            finishedRef.current = true;
+            onSetNull();
+          }}
+          title={nullTitle}
+          className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+        >
+          NULL
+        </button>
+      )}
+    </div>
+  );
+};
+
+const GridActionsHeader: React.FC = () => (
+  <span className="font-mono text-[10px] text-[var(--text-muted)]">#</span>
+);
+
+const GridActionsCell: React.FC<CellContext<GridRowModel, unknown>> = (info) => {
+  const meta = info.table.options.meta as GridTableMeta | undefined;
+  if (!meta) return null;
+  const row = info.row.original;
+  const isDeleted = !!meta.deletedRows[row.rowKey];
+  const canDelete = row.kind === 'new' || meta.hasPk;
+  return (
+    <div className="flex items-center gap-1.5">
+      {row.kind === 'new' ? (
+        <Badge tone="success" className="px-1 py-0 font-mono text-[9px] font-bold">
+          {meta.t('grid.newRowBadge')}
+        </Badge>
+      ) : (
+        <span className="w-6 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
+          {(meta.page - 1) * meta.pageSize + (row.originalIndex ?? 0) + 1}
+        </span>
+      )}
+      {canDelete && (
+        <button
+          type="button"
+          onClick={() => meta.toggleDeleteRow(row)}
+          title={isDeleted ? meta.t('grid.undoDeleteRow') : meta.t('grid.deleteRow')}
+          className={`rounded p-0.5 transition-colors ${
+            isDeleted
+              ? 'bg-[var(--danger-subtle)] text-[var(--danger)]'
+              : 'text-[var(--text-muted)] hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)]'
+          }`}
+        >
+          {isDeleted ? <Undo2 className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
+        </button>
+      )}
+    </div>
+  );
+};
+
+const GridDataHeader: React.FC<HeaderContext<GridRowModel, unknown>> = (info) => {
+  const meta = info.table.options.meta as GridTableMeta | undefined;
+  const colMeta = info.column.columnDef.meta as GridColumnMeta | undefined;
+  const col = colMeta?.col;
+  if (!meta || !col) return null;
+
+  const activeSort = meta.sort.find((s) => s.column === col.name);
+  return (
+    <button
+      type="button"
+      onClick={() => meta.toggleSort(col.name)}
+      className="flex w-full min-w-0 items-center justify-between gap-1 overflow-hidden pr-2 text-left"
+    >
+      <div className="min-w-0 flex-1 overflow-hidden leading-tight">
+        <div className="flex items-center gap-1 truncate font-semibold text-[var(--text)]">
+          {col.isPrimaryKey && <KeyRound className="h-3 w-3 shrink-0 text-[var(--pk)]" />}
+          <span className="truncate">{col.name}</span>
+        </div>
+        <div className="truncate font-mono text-[10px] font-normal text-[var(--text-muted)]">
+          {col.dataType}
+          {col.isNullable ? ' • NULL' : ''}
+        </div>
+      </div>
+      <span className="shrink-0 text-[var(--text-muted)]">
+        {activeSort?.direction === 'asc' ? (
+          <ArrowUp className="h-3 w-3 text-[var(--accent)]" />
+        ) : activeSort?.direction === 'desc' ? (
+          <ArrowDown className="h-3 w-3 text-[var(--accent)]" />
+        ) : (
+          <ArrowUpDown className="h-3 w-3 opacity-40" />
+        )}
+      </span>
+    </button>
+  );
+};
+
+const GridDataCell: React.FC<CellContext<GridRowModel, unknown>> = (info) => {
+  const meta = info.table.options.meta as GridTableMeta | undefined;
+  const colMeta = info.column.columnDef.meta as GridColumnMeta | undefined;
+  const col = colMeta?.col;
+  const colIdx = colMeta?.colIdx;
+  if (!meta || !col || colIdx === undefined) return null;
+
+  const row = info.row.original;
+  const isDeleted = !!meta.deletedRows[row.rowKey];
+  const editedVal =
+    row.kind === 'existing' ? meta.editedCells[row.rowKey]?.[col.name] : undefined;
+  const currentVal = editedVal ?? row.cells[colIdx] ?? { type: 'null' };
+  const isModified = editedVal !== undefined;
+  const isExplicitNew = row.kind === 'new' && (row.explicitCols?.has(col.name) ?? false);
+  const isStrictReadOnlyId = isStrictlyReadOnlyIdentity(col, meta.engine);
+  const canEdit = !isDeleted && !isStrictReadOnlyId && (row.kind === 'new' || meta.hasPk);
+  const isEditing = isSameEditingCell(meta.editingCell, row.rowKey, col.name);
+
+  if (isEditing && meta.editingCell) {
+    return (
+      <InlineCellEditor
+        key={getEditorSessionKey(row.rowKey, col.name)}
+        initialText={meta.editingCell.initialText}
+        showDefaultBtn={row.kind === 'new' && Boolean(col.isIdentity || col.defaultValue)}
+        showNullBtn={col.isNullable}
+        defaultTitle={meta.t('grid.setDefault')}
+        nullTitle={meta.t('grid.setNull')}
+        onCommit={(draftText, moveDir) => meta.commitInlineEdit(row, col, draftText, moveDir)}
+        onCancel={meta.cancelInlineEdit}
+        onSetDefault={() => {
+          meta.unsetNewRowCell(row.rowKey, col.name);
+          meta.cancelInlineEdit();
+        }}
+        onSetNull={() => {
+          meta.setCellValue(row.rowKey, row.kind === 'new', col, { type: 'null' });
+          meta.cancelInlineEdit();
+        }}
+      />
+    );
+  }
+
+  let displayNode: React.ReactNode;
+  if (row.kind === 'new' && !isExplicitNew) {
+    if (col.isIdentity) {
+      displayNode = (
+        <span
+          title={
+            isStrictReadOnlyId
+              ? meta.t('grid.readOnlyIdentityHint')
+              : col.defaultValue ?? meta.t('grid.autoBadge')
+          }
+          className="inline-flex items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+        >
+          {meta.t('grid.autoBadge')}
+        </span>
+      );
+    } else if (col.defaultValue) {
+      displayNode = (
+        <span
+          title={`DEFAULT ${col.defaultValue}`}
+          className="inline-flex items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+        >
+          {meta.t('grid.defaultBadge')}
+        </span>
+      );
+    } else if (col.isNullable) {
+      displayNode = renderCellDisplay({ type: 'null' }, meta.locale, undefined, col.dataType);
+    } else {
+      displayNode = (
+        <span className="font-mono text-[10px] italic text-[var(--text-muted)]">—</span>
+      );
+    }
+  } else {
+    displayNode = renderCellDisplay(currentVal, meta.locale, undefined, col.dataType);
+  }
+
+  return (
+    <div
+      onDoubleClick={() => {
+        if (!canEdit) return;
+        meta.startInlineEdit({
+          rowKey: row.rowKey,
+          colName: col.name,
+          initialText:
+            row.kind === 'new' && !isExplicitNew ? '' : cellToEditableString(currentVal),
+        });
+      }}
+      title={isStrictReadOnlyId ? meta.t('grid.readOnlyIdentityHint') : undefined}
+      className={`group/edit flex h-full w-full min-w-0 items-center justify-between gap-1 overflow-hidden px-2 ${
+        isModified
+          ? 'bg-[var(--warning-subtle)] ring-1 ring-inset ring-[var(--warning-border)]'
+          : ''
+      } ${canEdit ? 'cursor-text' : 'cursor-default'}`}
+    >
+      <div className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+        {displayNode}
+      </div>
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          meta.openCellModal(row.rowKey, row.kind === 'new', col, currentVal);
+        }}
+        title={meta.t('grid.editLongValue')}
+        className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] group-hover/edit:opacity-100"
+      >
+        <Maximize2 className="h-3 w-3" />
+      </button>
+    </div>
+  );
+};
 
 const FILTER_OPERATORS: FilterOperator[] = [
   'eq',
@@ -86,7 +427,10 @@ function cellsEqual(a: CellValue, b: CellValue): boolean {
 }
 
 export const EditableDataGrid: React.FC = () => {
-  const { locale, dataGridTarget, openTransfer } = useAppStore();
+  const { locale, connections, dataGridTarget, schemaRevision, lastSchemaChange, openTransfer } =
+    useAppStore();
+  const activeConn = connections.find((c) => c.id === dataGridTarget?.connectionId);
+  const engine: DbEngine = activeConn?.engine ?? 'postgres';
   const t = useCallback(
     (key: TranslationKey, params?: Record<string, string | number>) =>
       translate(locale, key, params),
@@ -110,12 +454,11 @@ export const EditableDataGrid: React.FC = () => {
   const [deletedRows, setDeletedRows] = useState<Record<string, boolean>>({});
   const [newRows, setNewRows] = useState<{ id: string; values: Record<string, CellValue> }[]>([]);
 
-  // Active inline editor
-  const [editingCell, setEditingCell] = useState<{
-    rowKey: string;
-    colName: string;
-    draftText: string;
-  } | null>(null);
+  // Active inline editor (draftText lives locally inside InlineCellEditor to avoid remounts/cursor jumps)
+  const [editingCell, setEditingCell] = useState<EditingCellTarget | null>(null);
+
+  // Manual column widths (columnId -> px)
+  const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
 
   // Long text / JSON modal editor
   const [modalCell, setModalCell] = useState<{
@@ -132,6 +475,8 @@ export const EditableDataGrid: React.FC = () => {
   const [copiedSql, setCopiedSql] = useState(false);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const lastSeenSchemaRevisionRef = useRef<number>(schemaRevision);
+  const [schemaOutdated, setSchemaOutdated] = useState(false);
 
   const clearPendingChanges = useCallback(() => {
     setEditedCells({});
@@ -140,13 +485,15 @@ export const EditableDataGrid: React.FC = () => {
     setEditingCell(null);
   }, []);
 
-  // Reset pagination/filters/edits when target table changes
+  // Reset pagination/filters/edits/column widths when target table changes
   useEffect(() => {
     setPage(1);
     setSort([]);
     setDraftFilters([]);
     setAppliedFilters([]);
+    setColumnSizing({});
     clearPendingChanges();
+    setSchemaOutdated(false);
     setSuccessMsg(null);
     setError(null);
   }, [
@@ -175,7 +522,9 @@ export const EditableDataGrid: React.FC = () => {
         },
       );
       setData(res);
+      setSchemaOutdated(false);
     } catch (err) {
+      setSuccessMsg(null);
       setError(
         err instanceof ApiError
           ? err.detail
@@ -211,6 +560,7 @@ export const EditableDataGrid: React.FC = () => {
         kind: 'new',
         rowKey: nr.id,
         cells: data.columns.map((c) => nr.values[c.name] ?? { type: 'null' }),
+        explicitCols: new Set(Object.keys(nr.values)),
       });
     }
     data.rows.forEach((row, idx) => {
@@ -223,6 +573,17 @@ export const EditableDataGrid: React.FC = () => {
     });
     return out;
   }, [data, newRows]);
+
+  const unsetNewRowCell = useCallback((rowKey: string, colName: string) => {
+    setNewRows((prev) =>
+      prev.map((nr) => {
+        if (nr.id !== rowKey) return nr;
+        const nextValues = { ...nr.values };
+        delete nextValues[colName];
+        return { ...nr, values: nextValues };
+      }),
+    );
+  }, []);
 
   const setCellValue = useCallback(
     (rowKey: string, isNew: boolean, col: ColumnInfo, nextVal: CellValue) => {
@@ -261,24 +622,66 @@ export const EditableDataGrid: React.FC = () => {
   );
 
   const commitInlineEdit = useCallback(
-    (row: GridRowModel, col: ColumnInfo, draftText: string) => {
-      const nextVal = stringToCellValue(draftText, col.dataType);
-      setCellValue(row.rowKey, row.kind === 'new', col, nextVal);
+    (row: GridRowModel, col: ColumnInfo, draftText: string, moveDir?: 1 | -1) => {
+      if (row.kind === 'new') {
+        const wasExplicit = row.explicitCols?.has(col.name) ?? false;
+        if (wasExplicit || draftText !== '') {
+          if (draftText === '' && !isTextLikeDataType(col.dataType)) {
+            unsetNewRowCell(row.rowKey, col.name);
+          } else {
+            const nextVal = stringToCellValue(draftText, col.dataType);
+            setCellValue(row.rowKey, true, col, nextVal);
+          }
+        }
+      } else if (draftText === '' && !isTextLikeDataType(col.dataType) && col.isNullable) {
+        setCellValue(row.rowKey, false, col, { type: 'null' });
+      } else {
+        const nextVal = stringToCellValue(draftText, col.dataType);
+        setCellValue(row.rowKey, false, col, nextVal);
+      }
+
+      if (moveDir && data) {
+        const nextCell = findNextEditableCell(
+          gridRows,
+          data.columns,
+          row.rowKey,
+          col.name,
+          moveDir,
+          (candidateRow, candidateCol) =>
+            !deletedRows[candidateRow.rowKey] &&
+            !isStrictlyReadOnlyIdentity(candidateCol, engine) &&
+            (candidateRow.kind === 'new' || hasPk),
+        );
+        if (nextCell) {
+          const targetRow = gridRows[nextCell.rowIndex];
+          const targetCol = data.columns[nextCell.colIndex];
+          const isExplicitNew =
+            targetRow.kind === 'new' && (targetRow.explicitCols?.has(targetCol.name) ?? false);
+          const editedVal =
+            targetRow.kind === 'existing'
+              ? editedCells[targetRow.rowKey]?.[targetCol.name]
+              : undefined;
+          const targetVal = editedVal ?? targetRow.cells[nextCell.colIndex] ?? { type: 'null' };
+          setEditingCell({
+            rowKey: targetRow.rowKey,
+            colName: targetCol.name,
+            initialText:
+              targetRow.kind === 'new' && !isExplicitNew ? '' : cellToEditableString(targetVal),
+          });
+          return;
+        }
+      }
+
       setEditingCell(null);
     },
-    [setCellValue],
+    [data, deletedRows, editedCells, engine, gridRows, hasPk, setCellValue, unsetNewRowCell],
   );
 
   const handleAddRow = () => {
     if (!data) return;
     const id = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const defaults: Record<string, CellValue> = {};
-    for (const col of data.columns) {
-      if (!col.isIdentity) {
-        defaults[col.name] = col.isNullable ? { type: 'null' } : { type: 'text', value: '' };
-      }
-    }
-    setNewRows((prev) => [{ id, values: defaults }, ...prev]);
+    // Leave all columns unset so IDENTITY / SERIAL / DEFAULT / NULL columns are not pre-filled with ""
+    setNewRows((prev) => [{ id, values: {} }, ...prev]);
     setSuccessMsg(null);
   };
 
@@ -341,10 +744,17 @@ export const EditableDataGrid: React.FC = () => {
     const inserts: RowInsert[] = newRows.map((nr) => {
       const cleaned: Record<string, CellValue> = {};
       for (const col of data.columns) {
-        if (col.isIdentity && !(col.name in nr.values)) continue;
-        if (col.name in nr.values) {
-          cleaned[col.name] = nr.values[col.name];
+        if (!(col.name in nr.values)) continue;
+        const val = nr.values[col.name];
+        if (
+          (col.isIdentity || col.defaultValue) &&
+          !isTextLikeDataType(col.dataType) &&
+          val.type === 'text' &&
+          val.value.trim() === ''
+        ) {
+          continue;
         }
+        cleaned[col.name] = val;
       }
       return { values: cleaned };
     });
@@ -358,6 +768,20 @@ export const EditableDataGrid: React.FC = () => {
     const upd = Object.keys(editedCells).filter((rk) => !deletedRows[rk]).length;
     return { ins, upd, del, total: ins + upd + del };
   }, [deletedRows, editedCells, newRows.length]);
+
+  // Reload table metadata & rows when DDL alters the open table (or prompt if unsaved edits exist)
+  useEffect(() => {
+    if (schemaRevision === lastSeenSchemaRevisionRef.current) return;
+    lastSeenSchemaRevisionRef.current = schemaRevision;
+    if (!dataGridTarget || !doesSchemaChangeAffectTable(lastSchemaChange, dataGridTarget)) {
+      return;
+    }
+    if (pendingCounts.total === 0 && !editingCell) {
+      void fetchData();
+    } else {
+      setSchemaOutdated(true);
+    }
+  }, [schemaRevision, lastSchemaChange, dataGridTarget, pendingCounts.total, editingCell, fetchData]);
 
   const handlePreviewSql = async () => {
     if (!dataGridTarget || pendingCounts.total === 0) return;
@@ -410,6 +834,7 @@ export const EditableDataGrid: React.FC = () => {
       );
       await fetchData();
     } catch (err) {
+      setSuccessMsg(null);
       setError(
         err instanceof ApiError
           ? err.detail
@@ -424,202 +849,114 @@ export const EditableDataGrid: React.FC = () => {
     }
   };
 
-  const columnHelper = createColumnHelper<GridRowModel>();
+  const startInlineEdit = useCallback((target: EditingCellTarget) => {
+    setEditingCell(target);
+  }, []);
+
+  const cancelInlineEdit = useCallback(() => {
+    setEditingCell(null);
+  }, []);
+
+  const openCellModal = useCallback(
+    (rowKey: string, isNew: boolean, col: ColumnInfo, value: CellValue) => {
+      setModalCell({ rowKey, isNew, col, value });
+    },
+    [],
+  );
+
+  // Stable column definitions: depend ONLY on `data?.columns` so cell/header component
+  // identities never churn on keystrokes, pending edits, sorting, or column resizing.
   const tableColumns = useMemo(() => {
-    if (!data) return [];
+    const cols = data?.columns;
+    if (!cols) return [];
     return [
       columnHelper.display({
         id: '__actions',
-        size: 72,
-        header: () => <span className="font-mono text-[10px] text-[var(--text-muted)]">#</span>,
-        cell: (info) => {
-          const row = info.row.original;
-          const isDeleted = !!deletedRows[row.rowKey];
-          const canDelete = row.kind === 'new' || hasPk;
-          return (
-            <div className="flex items-center gap-1.5">
-              {row.kind === 'new' ? (
-                <Badge tone="success" className="px-1 py-0 font-mono text-[9px] font-bold">
-                  {t('grid.newRowBadge')}
-                </Badge>
-              ) : (
-                <span className="w-6 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-                  {(page - 1) * pageSize + (row.originalIndex ?? 0) + 1}
-                </span>
-              )}
-              {canDelete && (
-                <button
-                  type="button"
-                  onClick={() => toggleDeleteRow(row)}
-                  title={isDeleted ? t('grid.undoDeleteRow') : t('grid.deleteRow')}
-                  className={`rounded p-0.5 transition-colors ${
-                    isDeleted
-                      ? 'bg-[var(--danger-subtle)] text-[var(--danger)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--danger-subtle)] hover:text-[var(--danger)]'
-                  }`}
-                >
-                  {isDeleted ? <Undo2 className="h-3 w-3" /> : <Trash2 className="h-3 w-3" />}
-                </button>
-              )}
-            </div>
-          );
-        },
+        size: ACTIONS_COLUMN_WIDTH,
+        minSize: 64,
+        maxSize: 120,
+        enableResizing: false,
+        header: GridActionsHeader,
+        cell: GridActionsCell,
       }),
-      ...data.columns.map((col, colIdx) =>
+      ...cols.map((col, colIdx) =>
         columnHelper.display({
           id: `col_${col.name}`,
-          size: 180,
-          header: () => {
-            const activeSort = sort.find((s) => s.column === col.name);
-            return (
-              <button
-                type="button"
-                onClick={() => toggleSort(col.name)}
-                className="flex w-full items-center justify-between gap-1 text-left"
-              >
-                <div className="min-w-0 leading-tight">
-                  <div className="flex items-center gap-1 truncate font-semibold text-[var(--text)]">
-                    {col.isPrimaryKey && (
-                      <KeyRound className="h-3 w-3 shrink-0 text-[var(--pk)]" />
-                    )}
-                    <span className="truncate">{col.name}</span>
-                  </div>
-                  <div className="truncate font-mono text-[10px] font-normal text-[var(--text-muted)]">
-                    {col.dataType}
-                    {col.isNullable ? ' • NULL' : ''}
-                  </div>
-                </div>
-                <span className="shrink-0 text-[var(--text-muted)]">
-                  {activeSort?.direction === 'asc' ? (
-                    <ArrowUp className="h-3 w-3 text-[var(--accent)]" />
-                  ) : activeSort?.direction === 'desc' ? (
-                    <ArrowDown className="h-3 w-3 text-[var(--accent)]" />
-                  ) : (
-                    <ArrowUpDown className="h-3 w-3 opacity-40" />
-                  )}
-                </span>
-              </button>
-            );
-          },
-          cell: (info) => {
-            const row = info.row.original;
-            const isDeleted = !!deletedRows[row.rowKey];
-            const editedVal =
-              row.kind === 'existing' ? editedCells[row.rowKey]?.[col.name] : undefined;
-            const currentVal = editedVal ?? row.cells[colIdx] ?? { type: 'null' };
-            const isModified = editedVal !== undefined;
-            const canEdit =
-              !isDeleted && (row.kind === 'new' || (hasPk && !col.isIdentity));
-            const isEditing =
-              editingCell?.rowKey === row.rowKey && editingCell?.colName === col.name;
-
-            if (isEditing) {
-              return (
-                <div className="flex w-full items-center gap-1 px-1">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={editingCell.draftText}
-                    onChange={(e) =>
-                      setEditingCell((prev) =>
-                        prev ? { ...prev, draftText: e.target.value } : null,
-                      )
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        commitInlineEdit(row, col, editingCell.draftText);
-                      } else if (e.key === 'Escape') {
-                        setEditingCell(null);
-                      }
-                    }}
-                    onBlur={() => commitInlineEdit(row, col, editingCell.draftText)}
-                    className="h-6 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1.5 font-mono text-xs text-[var(--text)] outline-none"
-                  />
-                  {col.isNullable && (
-                    <button
-                      type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setCellValue(row.rowKey, row.kind === 'new', col, { type: 'null' });
-                        setEditingCell(null);
-                      }}
-                      title={t('grid.setNull')}
-                      className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      NULL
-                    </button>
-                  )}
-                </div>
-              );
-            }
-
-            return (
-              <div
-                onDoubleClick={() => {
-                  if (!canEdit) return;
-                  setEditingCell({
-                    rowKey: row.rowKey,
-                    colName: col.name,
-                    draftText: cellToEditableString(currentVal),
-                  });
-                }}
-                className={`group/edit flex h-full w-full items-center justify-between gap-1 px-2 ${
-                  isModified
-                    ? 'bg-[var(--warning-subtle)] ring-1 ring-inset ring-[var(--warning-border)]'
-                    : ''
-                } ${canEdit ? 'cursor-text' : 'cursor-default'}`}
-              >
-                <div className="min-w-0 flex-1 overflow-hidden">
-                  {renderCellDisplay(currentVal, locale, undefined, col.dataType)}
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setModalCell({
-                      rowKey: row.rowKey,
-                      isNew: row.kind === 'new',
-                      col,
-                      value: currentVal,
-                    });
-                  }}
-                  title={t('grid.editLongValue')}
-                  className="shrink-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] group-hover/edit:opacity-100"
-                >
-                  <Maximize2 className="h-3 w-3" />
-                </button>
-              </div>
-            );
-          },
+          size: DEFAULT_COLUMN_WIDTH,
+          minSize: MIN_COLUMN_WIDTH,
+          maxSize: MAX_COLUMN_WIDTH,
+          enableResizing: true,
+          meta: { col, colIdx } satisfies GridColumnMeta,
+          header: GridDataHeader,
+          cell: GridDataCell,
         }),
       ),
     ];
-  }, [
-    columnHelper,
-    commitInlineEdit,
-    data,
-    deletedRows,
-    editedCells,
-    editingCell,
-    hasPk,
-    locale,
-    page,
-    pageSize,
-    setCellValue,
-    sort,
-    t,
-    toggleDeleteRow,
-    toggleSort,
-  ]);
+  }, [data?.columns]);
+
+  const tableMeta = useMemo<GridTableMeta>(
+    () => ({
+      engine,
+      hasPk,
+      locale,
+      page,
+      pageSize,
+      sort,
+      deletedRows,
+      editedCells,
+      editingCell,
+      t,
+      toggleSort,
+      toggleDeleteRow,
+      startInlineEdit,
+      cancelInlineEdit,
+      commitInlineEdit,
+      setCellValue,
+      unsetNewRowCell,
+      openCellModal,
+    }),
+    [
+      cancelInlineEdit,
+      commitInlineEdit,
+      deletedRows,
+      editedCells,
+      editingCell,
+      engine,
+      hasPk,
+      locale,
+      openCellModal,
+      page,
+      pageSize,
+      setCellValue,
+      sort,
+      startInlineEdit,
+      t,
+      toggleDeleteRow,
+      toggleSort,
+      unsetNewRowCell,
+    ],
+  );
 
   const table = useReactTable({
     data: gridRows,
     columns: tableColumns,
+    getRowId: (row) => row.rowKey,
+    state: { columnSizing },
+    onColumnSizingChange: setColumnSizing,
+    enableColumnResizing: true,
+    columnResizeMode: 'onChange',
+    defaultColumn: {
+      size: DEFAULT_COLUMN_WIDTH,
+      minSize: MIN_COLUMN_WIDTH,
+      maxSize: MAX_COLUMN_WIDTH,
+    },
     getCoreRowModel: getCoreRowModel(),
+    meta: tableMeta,
   });
 
   const rows = table.getRowModel().rows;
   const visibleCols = table.getVisibleLeafColumns();
+  const isResizingAnyColumn = Boolean(table.getState().columnSizingInfo.isResizingColumn);
 
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
@@ -632,9 +969,35 @@ export const EditableDataGrid: React.FC = () => {
     horizontal: true,
     count: visibleCols.length,
     getScrollElement: () => scrollParentRef.current,
-    estimateSize: (idx) => visibleCols[idx]?.getSize() ?? 180,
+    estimateSize: (idx) => visibleCols[idx]?.getSize() ?? DEFAULT_COLUMN_WIDTH,
     overscan: 4,
   });
+
+  // Synchronously re-measure horizontal virtualizer whenever manual column widths change
+  // so headers, body cells, and horizontal scroll width stay locked in step with zero flicker.
+  useLayoutEffect(() => {
+    colVirtualizer.measure();
+  }, [columnSizing, visibleCols.length, data?.columns, colVirtualizer]);
+
+  const handleAutoFitColumn = useCallback(
+    (colId: string, col: ColumnInfo, colIdx: number) => {
+      const visibleRowItems = rowVirtualizer.getVirtualItems();
+      const sampledRows =
+        visibleRowItems.length > 0
+          ? visibleRowItems.map((vr) => gridRows[vr.index]).filter(Boolean)
+          : gridRows.slice(0, 100);
+      const cellValues = sampledRows.map((row) => {
+        if (row.kind === 'existing') {
+          const edited = editedCells[row.rowKey]?.[col.name];
+          if (edited !== undefined) return edited;
+        }
+        return row.cells[colIdx];
+      });
+      const autoWidth = computeAutoFitColumnWidth(col, cellValues);
+      setColumnSizing((prev) => toggleAutoFitColumnWidth(prev, colId, autoWidth));
+    },
+    [editedCells, gridRows, rowVirtualizer],
+  );
 
   if (!dataGridTarget) {
     return (
@@ -836,7 +1199,7 @@ export const EditableDataGrid: React.FC = () => {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         setPage(1);
-                        setAppliedFilters(draftFilters);
+                        setAppliedFilters(draftFilters.map((item) => ({ ...item })));
                       }
                     }}
                     placeholder={t('grid.filterValuePlaceholder')}
@@ -877,7 +1240,7 @@ export const EditableDataGrid: React.FC = () => {
               size="xs"
               onClick={() => {
                 setPage(1);
-                setAppliedFilters(draftFilters);
+                setAppliedFilters(draftFilters.map((item) => ({ ...item })));
               }}
             >
               {t('grid.applyFilters')}
@@ -898,6 +1261,37 @@ export const EditableDataGrid: React.FC = () => {
       )}
 
       {/* Warnings / Status Banners */}
+      {schemaOutdated && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t('grid.schemaChangedWarning')}</span>
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="xs"
+              disabled={loading}
+              onClick={() => {
+                clearPendingChanges();
+                setSchemaOutdated(false);
+                void fetchData();
+              }}
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              {t('grid.schemaChangedRefresh')}
+            </Button>
+            <button
+              type="button"
+              onClick={() => setSchemaOutdated(false)}
+              className="rounded p-0.5 hover:opacity-75"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {data && !hasPk && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -930,7 +1324,12 @@ export const EditableDataGrid: React.FC = () => {
       )}
 
       {/* Virtualized Table Area */}
-      <div ref={scrollParentRef} className="relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]">
+      <div
+        ref={scrollParentRef}
+        className={`relative min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] ${
+          isResizingAnyColumn ? 'select-none cursor-col-resize' : ''
+        }`}
+      >
         {loading && !data ? (
           <div className="flex h-full items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-4 w-4 animate-spin text-[var(--accent)]" />
@@ -946,6 +1345,9 @@ export const EditableDataGrid: React.FC = () => {
               {colVirtualizer.getVirtualItems().map((vc) => {
                 const header = table.getHeaderGroups()[0]?.headers[vc.index];
                 if (!header) return null;
+                const canResize = header.column.getCanResize();
+                const isResizing = header.column.getIsResizing();
+                const colMeta = header.column.columnDef.meta as GridColumnMeta | undefined;
                 return (
                   <div
                     key={header.id}
@@ -956,9 +1358,41 @@ export const EditableDataGrid: React.FC = () => {
                       width: `${vc.size}px`,
                       height: '38px',
                     }}
-                    className="flex items-center border-r border-[var(--border-subtle)] px-2 text-xs"
+                    className="flex items-center overflow-hidden border-r border-[var(--border-subtle)] px-2 text-xs"
                   >
                     {flexRender(header.column.columnDef.header, header.getContext())}
+                    {canResize && (
+                      <div
+                        role="separator"
+                        aria-orientation="vertical"
+                        title={t('grid.resizeColumnHint')}
+                        onMouseDown={(e) => {
+                          e.stopPropagation();
+                          header.getResizeHandler()(e);
+                        }}
+                        onTouchStart={(e) => {
+                          e.stopPropagation();
+                          header.getResizeHandler()(e);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          if (colMeta?.col && colMeta.colIdx !== undefined) {
+                            handleAutoFitColumn(header.column.id, colMeta.col, colMeta.colIdx);
+                          }
+                        }}
+                        className="group/resize absolute right-0 top-0 z-20 flex h-full w-2.5 cursor-col-resize select-none touch-none items-stretch justify-end"
+                      >
+                        <span
+                          className={`h-full w-[2px] transition-colors ${
+                            isResizing
+                              ? 'bg-[var(--accent)] opacity-100'
+                              : 'bg-transparent group-hover/resize:bg-[var(--accent)] group-hover/resize:opacity-80'
+                          }`}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1089,7 +1523,7 @@ export const EditableDataGrid: React.FC = () => {
         nullable={modalCell?.col.isNullable ?? true}
         readOnly={
           modalCell
-            ? !modalCell.isNew && (!hasPk || modalCell.col.isIdentity)
+            ? isStrictlyReadOnlyIdentity(modalCell.col, engine) || (!modalCell.isNew && !hasPk)
             : true
         }
         locale={locale}

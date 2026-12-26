@@ -42,7 +42,10 @@ import {
   formatDataType,
   generateFkName,
   getDataTypeCatalog,
+  isIntegerLikeType,
+  isPgSerialType,
   parseDataType,
+  pgSerialBaseType,
   tableDefinitionToSpec,
   validateTableSpec,
 } from '../utils/tableSpec';
@@ -548,10 +551,24 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
         onApplySuccess?.(draft, result);
       }
 
+      const affectedTables: Array<{ schema?: string; name: string }> = [];
+      if (originalSpec.name && !isNewTable) {
+        affectedTables.push({ schema: originalSpec.schema, name: originalSpec.name });
+      }
+      if (updatedDef) {
+        affectedTables.push({ schema: updatedDef.schema, name: updatedDef.name });
+      } else if (draft.name) {
+        affectedTables.push({ schema: draft.schema, name: draft.name });
+      }
+
       notifySchemaChanged({
         connectionId: effectiveConnId,
         database: selectedDb,
-        schemas: [draft.schema, originalSpec.schema].filter(Boolean),
+        schemas: Array.from(
+          new Set([draft.schema, originalSpec.schema, updatedDef?.schema ?? ''].filter(Boolean)),
+        ),
+        includeTables: true,
+        affectedTables,
       });
 
       setPreviewModal(null);
@@ -908,7 +925,22 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               <input
                                 type="text"
                                 value={col.dataType}
-                                onChange={(e) => updateColumn(idx, { dataType: e.target.value })}
+                                onChange={(e) => {
+                                  const nextVal = e.target.value;
+                                  const serialFlag =
+                                    engine === 'postgres' && isPgSerialType(nextVal);
+                                  updateColumn(idx, {
+                                    dataType: nextVal,
+                                    ...(serialFlag
+                                      ? {
+                                          isIdentity: true,
+                                          identityStrategy: 'serial',
+                                          isNullable: false,
+                                          defaultValue: null,
+                                        }
+                                      : {}),
+                                  });
+                                }}
                                 className={cellInputCls}
                               />
                               <Button
@@ -941,13 +973,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                                     engine,
                                   );
                                   const serialFlag =
-                                    engine === 'postgres' && nextBase.includes('serial');
-                                  updateColumn(idx, {
+                                    engine === 'postgres' && isPgSerialType(nextBase);
+                                  const patch: Partial<ColumnSpec> = {
                                     dataType: formatted,
-                                    ...(serialFlag
-                                      ? { isIdentity: true, identityStrategy: 'serial' }
-                                      : {}),
-                                  });
+                                  };
+                                  if (serialFlag) {
+                                    patch.isIdentity = true;
+                                    patch.identityStrategy = 'serial';
+                                    patch.isNullable = false;
+                                    patch.defaultValue = null;
+                                  } else if (col.isIdentity && !isIntegerLikeType(nextBase)) {
+                                    patch.isIdentity = false;
+                                    patch.identityStrategy = null;
+                                  }
+                                  updateColumn(idx, patch);
                                 }}
                                 className={`${cellSelectCls} min-w-0 flex-1`}
                               >
@@ -1035,8 +1074,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                         <td className="px-1 py-1 text-center">
                           <input
                             type="checkbox"
-                            checked={!col.isNullable}
-                            disabled={col.isPrimaryKey}
+                            checked={!col.isNullable || col.isIdentity}
+                            disabled={col.isPrimaryKey || col.isIdentity}
                             onChange={(e) =>
                               updateColumn(idx, { isNullable: !e.target.checked })
                             }
@@ -1051,25 +1090,46 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
                               checked={col.isIdentity}
                               onChange={(e) => {
                                 const checked = e.target.checked;
-                                updateColumn(idx, {
-                                  isIdentity: checked,
-                                  identityStrategy: checked
-                                    ? engine === 'mssql'
+                                if (checked) {
+                                  const strategy: IdentityStrategy =
+                                    engine === 'mssql'
                                       ? 'identity'
-                                      : 'always'
-                                    : null,
-                                });
+                                      : isPgSerialType(col.dataType)
+                                        ? 'serial'
+                                        : 'always';
+                                  updateColumn(idx, {
+                                    isIdentity: true,
+                                    identityStrategy: strategy,
+                                    isNullable: false,
+                                    defaultValue: null,
+                                  });
+                                } else {
+                                  const baseInt =
+                                    engine === 'postgres' ? pgSerialBaseType(col.dataType) : null;
+                                  updateColumn(idx, {
+                                    isIdentity: false,
+                                    identityStrategy: null,
+                                    ...(baseInt ? { dataType: baseInt } : {}),
+                                  });
+                                }
                               }}
                               className="h-3.5 w-3.5 rounded-[2px]"
                             />
                             {col.isIdentity && engine === 'postgres' && (
                               <select
                                 value={col.identityStrategy ?? 'always'}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const nextStrategy = e.target.value as IdentityStrategy;
+                                  const baseInt = pgSerialBaseType(col.dataType);
                                   updateColumn(idx, {
-                                    identityStrategy: e.target.value as IdentityStrategy,
-                                  })
-                                }
+                                    identityStrategy: nextStrategy,
+                                    isNullable: false,
+                                    defaultValue: null,
+                                    ...(nextStrategy !== 'serial' && baseInt
+                                      ? { dataType: baseInt }
+                                      : {}),
+                                  });
+                                }}
                                 className={selectClasses('h-6 px-1 text-[10px]')}
                               >
                                 <option value="always">ALWAYS</option>

@@ -13,8 +13,9 @@ use schemaforge_db_core::{
     build_create_role_sql, build_drop_database_sql, build_drop_role_sql, build_permission_sql,
     build_reset_password_sql, build_student_role_bootstrap_sql, build_student_setup_plan,
     describe_mssql_password_error, export_credentials_xlsx_bytes, generate_group_logins,
-    generate_secure_password, is_role_deletable, is_system_role, sanitize_export_group_stem,
-    sanitize_secret_from_message, validate_password_value, ActivitySession, BulkCreateItemStatus, BulkCreateRoleResultItem,
+    generate_secure_password, is_mssql_invalid_old_password_error, is_role_deletable,
+    is_system_role, sanitize_export_group_stem, sanitize_secret_from_message,
+    validate_password_value, ActivitySession, BulkCreateItemStatus, BulkCreateRoleResultItem,
     BulkCreateRolesRequest, BulkCreateRolesResponse, ChangeOwnPasswordRequest,
     ChangeOwnPasswordResponse, ConflictPolicy, ConnectionCapabilities, CreateDatabaseRequest,
     CreateRoleRequest, DatabaseDriver, DbEngine, DbError, DropDatabaseRequest, DropRoleRequest,
@@ -932,17 +933,61 @@ pub async fn change_own_password(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| summary.username.clone());
 
+    // PostgreSQL `ALTER ROLE ... WITH PASSWORD` does not verify the existing password on its own.
+    // Perform real server-side re-authentication via a dedicated short-lived connection before
+    // allowing the password change.
+    if engine == DbEngine::Postgres {
+        if let Err(err) = driver
+            .verify_current_password(&current_user, &req.old_password)
+            .await
+        {
+            return match err {
+                DbError::AuthenticationFailed(_) => Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "INVALID_CURRENT_PASSWORD",
+                    "Current password is incorrect",
+                )),
+                other => {
+                    let msg = format_credential_db_error(engine, &other, &[old_pwd, new_pwd]);
+                    Err(ApiError::bad_request(msg))
+                }
+            };
+        }
+    }
+
     let preview = build_change_own_password_sql(engine, &current_user, old_pwd, new_pwd, true)?;
     let stmt = build_change_own_password_sql(engine, &current_user, old_pwd, new_pwd, false)?;
 
     match driver.execute_secret_ddl(&[stmt]).await {
-        Ok(()) => Ok(no_store_json(ChangeOwnPasswordResponse {
-            ok: true,
-            message: "Password updated successfully".to_string(),
-            sql_preview: preview,
-        })),
+        Ok(()) => {
+            if let Err(err) = driver.update_session_password(&req.new_password).await {
+                tracing::warn!(
+                    conn_id = %id,
+                    engine = %engine,
+                    error = %sanitize_secret_from_message(&err.to_string(), &[old_pwd, new_pwd]),
+                    "password updated on server, but refreshing in-memory pool credentials failed"
+                );
+            }
+            tracing::info!(
+                conn_id = %id,
+                engine = %engine,
+                "user changed own password successfully"
+            );
+            Ok(no_store_json(ChangeOwnPasswordResponse {
+                ok: true,
+                message: "Password updated successfully".to_string(),
+                sql_preview: preview,
+            }))
+        }
         Err(err) => {
             let msg = format_credential_db_error(engine, &err, &[old_pwd, new_pwd]);
+            if engine == DbEngine::Mssql && is_mssql_invalid_old_password_error(&err) {
+                return Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    "INVALID_CURRENT_PASSWORD",
+                    msg,
+                ));
+            }
             Err(ApiError::bad_request(msg))
         }
     }

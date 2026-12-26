@@ -232,6 +232,9 @@ export const ResetPasswordModal: React.FC<ResetPasswordModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? t('password.hidePassword') : t('password.showPassword')}
+                      title={showPassword ? t('password.hidePassword') : t('password.showPassword')}
+                      aria-pressed={showPassword}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text)]"
                     >
                       {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}

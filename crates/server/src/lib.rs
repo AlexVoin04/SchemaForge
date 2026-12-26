@@ -568,6 +568,7 @@ mod tests {
                             default_value: None,
                             is_primary_key: false,
                             is_identity: false,
+                            identity_generation: None,
                             max_length: Some(32),
                             numeric_precision: None,
                             numeric_scale: None,
@@ -591,6 +592,7 @@ mod tests {
                 default_value: None,
                 is_primary_key: true,
                 is_identity: true,
+                identity_generation: Some("always".to_string()),
                 max_length: None,
                 numeric_precision: None,
                 numeric_scale: None,
@@ -924,6 +926,7 @@ mod tests {
                             default_value: None,
                             is_primary_key: true,
                             is_identity: false,
+                            identity_generation: None,
                             max_length: None,
                             numeric_precision: None,
                             numeric_scale: None,
@@ -938,6 +941,7 @@ mod tests {
                             default_value: None,
                             is_primary_key: false,
                             is_identity: false,
+                            identity_generation: None,
                             max_length: Some(100),
                             numeric_precision: None,
                             numeric_scale: None,
@@ -2202,5 +2206,322 @@ mod tests {
             let _ = std::fs::set_permissions(&ro_presets_file, cleanup_perms);
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[tokio::test]
+    async fn change_own_password_enforces_pg_reauth_mssql_old_password_and_redacts_secrets() {
+        use async_trait::async_trait;
+        use schemaforge_db_core::{
+            ConnectionCapabilities, DatabaseDriver, DbError, QueryOptions, QueryResult,
+            SecretString, ServerInfo,
+        };
+        use tokio::sync::Mutex;
+
+        struct PasswordChangeMockDriver {
+            engine: DbEngine,
+            current_user: String,
+            expected_password: Arc<Mutex<String>>,
+            verify_attempts: Arc<Mutex<Vec<String>>>,
+            executed_ddl: Arc<Mutex<Vec<String>>>,
+            updated_passwords: Arc<Mutex<Vec<String>>>,
+        }
+
+        #[async_trait]
+        impl DatabaseDriver for PasswordChangeMockDriver {
+            fn engine(&self) -> DbEngine {
+                self.engine
+            }
+
+            async fn test_connection(&self) -> Result<ServerInfo, DbError> {
+                Ok(ServerInfo {
+                    engine: self.engine,
+                    version: "mock".into(),
+                    database: "edu".into(),
+                    current_user: self.current_user.clone(),
+                    latency_ms: 1,
+                })
+            }
+
+            async fn execute_query(
+                &self,
+                _sql: &str,
+                _options: QueryOptions,
+            ) -> Result<QueryResult, DbError> {
+                Err(DbError::Unsupported("mock".into()))
+            }
+
+            async fn cancel_query(&self, _query_id: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+
+            async fn close(&self) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+                Ok(ConnectionCapabilities {
+                    engine: self.engine,
+                    current_user: self.current_user.clone(),
+                    is_admin: false,
+                    can_create_db: true,
+                    can_drop_any_db: false,
+                    can_manage_roles: false,
+                    can_view_activity: false,
+                    owned_databases: vec![],
+                    accessible_databases: vec![],
+                })
+            }
+
+            async fn verify_current_password(
+                &self,
+                _username: &str,
+                current_password: &SecretString,
+            ) -> Result<(), DbError> {
+                let candidate = current_password.expose_secret().to_string();
+                self.verify_attempts.lock().await.push(candidate.clone());
+                let expected = self.expected_password.lock().await.clone();
+                if candidate == expected {
+                    Ok(())
+                } else {
+                    Err(DbError::AuthenticationFailed(format!(
+                        "password authentication failed for user \"{}\" with {candidate}",
+                        self.current_user
+                    )))
+                }
+            }
+
+            async fn execute_secret_ddl(&self, statements: &[String]) -> Result<(), DbError> {
+                for stmt in statements {
+                    self.executed_ddl.lock().await.push(stmt.clone());
+                    if self.engine == DbEngine::Mssql {
+                        let expected = self.expected_password.lock().await.clone();
+                        let expected_old_clause =
+                            format!("OLD_PASSWORD = N'{}'", expected.replace('\'', "''"));
+                        if !stmt.contains(&expected_old_clause) {
+                            return Err(DbError::QueryFailed {
+                                message: format!(
+                                    "Incorrect old password while executing statement: {stmt}"
+                                ),
+                                code: Some("15121".to_string()),
+                                detail: None,
+                                hint: None,
+                                position: None,
+                                line: None,
+                                column: None,
+                            });
+                        }
+                    }
+                }
+                Ok(())
+            }
+
+            async fn update_session_password(
+                &self,
+                new_password: &SecretString,
+            ) -> Result<(), DbError> {
+                let next = new_password.expose_secret().to_string();
+                self.updated_passwords.lock().await.push(next.clone());
+                *self.expected_password.lock().await = next;
+                Ok(())
+            }
+        }
+
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let token = state.sessions.create_session().await;
+
+        let pg_verify = Arc::new(Mutex::new(Vec::new()));
+        let pg_ddl = Arc::new(Mutex::new(Vec::new()));
+        let pg_updated = Arc::new(Mutex::new(Vec::new()));
+        let pg_conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "PG Student".into(),
+                None,
+                DbEngine::Postgres,
+                "127.0.0.1".into(),
+                5432,
+                "edu".into(),
+                "student_pg".into(),
+                "16".into(),
+                Arc::new(PasswordChangeMockDriver {
+                    engine: DbEngine::Postgres,
+                    current_user: "student_pg".into(),
+                    expected_password: Arc::new(Mutex::new("RealOldPg#1".into())),
+                    verify_attempts: Arc::clone(&pg_verify),
+                    executed_ddl: Arc::clone(&pg_ddl),
+                    updated_passwords: Arc::clone(&pg_updated),
+                }),
+            )
+            .await;
+
+        let mssql_ddl = Arc::new(Mutex::new(Vec::new()));
+        let mssql_updated = Arc::new(Mutex::new(Vec::new()));
+        let mssql_conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "MSSQL Student".into(),
+                None,
+                DbEngine::Mssql,
+                "127.0.0.1".into(),
+                1433,
+                "master".into(),
+                "student_ms".into(),
+                "2022".into(),
+                Arc::new(PasswordChangeMockDriver {
+                    engine: DbEngine::Mssql,
+                    current_user: "student_ms".into(),
+                    expected_password: Arc::new(Mutex::new("RealOldMs#1".into())),
+                    verify_attempts: Arc::new(Mutex::new(Vec::new())),
+                    executed_ddl: Arc::clone(&mssql_ddl),
+                    updated_passwords: Arc::clone(&mssql_updated),
+                }),
+            )
+            .await;
+
+        let app = build_router(state);
+
+        // 1. Empty current password is rejected with 400 and never calls verify/DDL
+        let empty_pg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/change-password", pg_conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "oldPassword": "",
+                            "newPassword": "BrandNewPg#2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_pg_res.status(), StatusCode::BAD_REQUEST);
+        assert!(pg_verify.lock().await.is_empty());
+        assert!(pg_ddl.lock().await.is_empty());
+
+        // 2. PostgreSQL wrong current password -> 401 INVALID_CURRENT_PASSWORD, ALTER ROLE NOT executed, no secret leaked
+        let wrong_pg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/change-password", pg_conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "oldPassword": "WrongSecretPg#99",
+                            "newPassword": "BrandNewPg#2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_pg_res.status(), StatusCode::UNAUTHORIZED);
+        let wrong_pg_text =
+            String::from_utf8_lossy(&wrong_pg_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(wrong_pg_text.contains("INVALID_CURRENT_PASSWORD"));
+        assert!(!wrong_pg_text.contains("WrongSecretPg#99"));
+        assert!(!wrong_pg_text.contains("BrandNewPg#2"));
+        assert_eq!(pg_verify.lock().await.len(), 1);
+        assert!(pg_ddl.lock().await.is_empty());
+        assert!(pg_updated.lock().await.is_empty());
+
+        // 3. PostgreSQL correct current password -> re-auth passes, ALTER ROLE runs, session password updated
+        let ok_pg_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/change-password", pg_conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "oldPassword": "RealOldPg#1",
+                            "newPassword": "BrandNewPg#2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_pg_res.status(), StatusCode::OK);
+        let ok_pg_text =
+            String::from_utf8_lossy(&ok_pg_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(!ok_pg_text.contains("RealOldPg#1"));
+        assert!(!ok_pg_text.contains("BrandNewPg#2"));
+        assert_eq!(pg_ddl.lock().await.len(), 1);
+        assert!(pg_ddl.lock().await[0].contains("ALTER ROLE \"student_pg\" WITH PASSWORD"));
+        assert_eq!(*pg_updated.lock().await, vec!["BrandNewPg#2".to_string()]);
+
+        // 4. SQL Server wrong old password -> 401 INVALID_CURRENT_PASSWORD, OLD_PASSWORD clause used, secrets sanitized
+        let wrong_ms_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/change-password", mssql_conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "oldPassword": "WrongSecretMs#99",
+                            "newPassword": "BrandNewMs#2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong_ms_res.status(), StatusCode::UNAUTHORIZED);
+        let wrong_ms_text =
+            String::from_utf8_lossy(&wrong_ms_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(wrong_ms_text.contains("INVALID_CURRENT_PASSWORD"));
+        assert!(!wrong_ms_text.contains("WrongSecretMs#99"));
+        assert!(!wrong_ms_text.contains("BrandNewMs#2"));
+        assert!(mssql_ddl.lock().await[0].contains("OLD_PASSWORD = N'WrongSecretMs#99'"));
+        assert!(mssql_updated.lock().await.is_empty());
+
+        // 5. SQL Server correct old password -> 200 OK, session password refreshed
+        let ok_ms_res = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/connections/{}/change-password", mssql_conn.id))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "oldPassword": "RealOldMs#1",
+                            "newPassword": "BrandNewMs#2"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_ms_res.status(), StatusCode::OK);
+        let ok_ms_text =
+            String::from_utf8_lossy(&ok_ms_res.into_body().collect().await.unwrap().to_bytes())
+                .to_string();
+        assert!(!ok_ms_text.contains("RealOldMs#1"));
+        assert!(!ok_ms_text.contains("BrandNewMs#2"));
+        assert_eq!(*mssql_updated.lock().await, vec!["BrandNewMs#2".to_string()]);
     }
 }

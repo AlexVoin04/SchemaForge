@@ -1119,6 +1119,7 @@ pub async fn import_execute(
                     default_value: None,
                     is_primary_key: nc.is_primary_key,
                     is_identity: false,
+                    identity_generation: None,
                     max_length: None,
                     numeric_precision: None,
                     numeric_scale: None,

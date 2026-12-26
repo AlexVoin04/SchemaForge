@@ -1066,10 +1066,35 @@ const ErdCanvasInner: React.FC = () => {
       setDroppedTables([]);
       setPreviewState(null);
 
+      const affectedSchemasSet = new Set<string>();
+      const affectedTables: Array<{ schema?: string; name: string }> = [];
+      if (selectedSchema) affectedSchemasSet.add(selectedSchema);
+      for (const def of result.updatedTables) {
+        if (def.schema) affectedSchemasSet.add(def.schema);
+        affectedTables.push({ schema: def.schema, name: def.name });
+      }
+      for (const d of droppedTables) {
+        if (d.schema) affectedSchemasSet.add(d.schema);
+        affectedTables.push({ schema: d.schema, name: d.name });
+      }
+      for (const sp of Object.values(workingSpecs)) {
+        if (sp.originalSchema && sp.originalSchema !== sp.schema) {
+          affectedSchemasSet.add(sp.originalSchema);
+        }
+        if (sp.originalName && sp.originalName !== sp.name) {
+          affectedTables.push({
+            schema: sp.originalSchema ?? sp.schema,
+            name: sp.originalName,
+          });
+        }
+      }
+
       notifySchemaChanged({
         connectionId: connId,
         database: selectedDb,
-        schemas: [selectedSchema],
+        schemas: Array.from(affectedSchemasSet),
+        includeTables: true,
+        affectedTables,
       });
 
       setSuccessMsg(

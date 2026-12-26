@@ -217,6 +217,7 @@ pub struct ResetPasswordResponse {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChangeOwnPasswordRequest {
+    #[serde(alias = "currentPassword")]
     pub old_password: SecretString,
     pub new_password: SecretString,
 }
@@ -660,6 +661,26 @@ pub fn describe_mssql_password_error(code: i32, raw_msg: &str) -> String {
     }
 }
 
+/// Returns `true` when a SQL Server `DbError` indicates that `OLD_PASSWORD` did not match
+/// during `ALTER LOGIN ... WITH PASSWORD = ... OLD_PASSWORD = ...` (SQL Server error 15121).
+pub fn is_mssql_invalid_old_password_error(err: &DbError) -> bool {
+    match err {
+        DbError::QueryFailed {
+            code: Some(code),
+            message,
+            ..
+        } => {
+            if code == "15121" {
+                return true;
+            }
+            let lower = message.to_ascii_lowercase();
+            lower.contains("old password") || lower.contains("password is incorrect")
+        }
+        DbError::AuthenticationFailed(_) => true,
+        _ => false,
+    }
+}
+
 /// Neutralizes Excel formula injection in plain text cells if a value begins with `=`, `+`, `-`, `@`.
 fn neutralize_formula(raw: &str) -> String {
     if raw.starts_with(['=', '+', '-', '@']) {
@@ -982,5 +1003,88 @@ mod tests {
         assert!(bytes.len() > 1000);
         // Valid ZIP / XLSX magic header (PK\x03\x04)
         assert_eq!(&bytes[..4], b"PK\x03\x04");
+    }
+
+    #[test]
+    fn change_own_password_sql_validates_non_empty_old_and_enforces_mssql_old_password() {
+        let old_secret = "Old$ecret'123";
+        let new_secret = "New$ecret'456";
+
+        // Empty current password rejected for both PostgreSQL and SQL Server
+        assert!(build_change_own_password_sql(DbEngine::Postgres, "student", "", new_secret, false).is_err());
+        assert!(build_change_own_password_sql(DbEngine::Mssql, "student", "", new_secret, false).is_err());
+        assert!(build_change_own_password_sql(DbEngine::Postgres, "student", old_secret, "", false).is_err());
+
+        // SQL Server strictly emits OLD_PASSWORD clause (never admin form without OLD_PASSWORD)
+        let mssql_sql =
+            build_change_own_password_sql(DbEngine::Mssql, "student", old_secret, new_secret, false)
+                .unwrap();
+        assert_eq!(
+            mssql_sql,
+            "ALTER LOGIN [student] WITH PASSWORD = N'New$ecret''456' OLD_PASSWORD = N'Old$ecret''123';"
+        );
+
+        let mssql_preview =
+            build_change_own_password_sql(DbEngine::Mssql, "student", old_secret, new_secret, true)
+                .unwrap();
+        assert_eq!(
+            mssql_preview,
+            "ALTER LOGIN [student] WITH PASSWORD = N'********' OLD_PASSWORD = N'********';"
+        );
+        assert!(!mssql_preview.contains(old_secret));
+        assert!(!mssql_preview.contains(new_secret));
+
+        // PostgreSQL redacted preview never leaks passwords
+        let pg_preview = build_change_own_password_sql(
+            DbEngine::Postgres,
+            "student",
+            old_secret,
+            new_secret,
+            true,
+        )
+        .unwrap();
+        assert_eq!(pg_preview, "ALTER ROLE \"student\" WITH PASSWORD '********';");
+        assert!(!pg_preview.contains(old_secret));
+        assert!(!pg_preview.contains(new_secret));
+
+        // SQL Server error 15121 is recognized as invalid old password; unrelated code is not
+        let err_15121 = DbError::QueryFailed {
+            message: "An error occurred during decryption.".to_string(),
+            code: Some("15121".to_string()),
+            detail: None,
+            hint: None,
+            position: None,
+            line: None,
+            column: None,
+        };
+        assert!(is_mssql_invalid_old_password_error(&err_15121));
+
+        let err_15118 = DbError::QueryFailed {
+            message: "Password validation failed.".to_string(),
+            code: Some("15118".to_string()),
+            detail: None,
+            hint: None,
+            position: None,
+            line: None,
+            column: None,
+        };
+        assert!(!is_mssql_invalid_old_password_error(&err_15118));
+
+        // Sanitizer strips both old and new secrets from error messages
+        let leaked = format!("Failed for '{old_secret}' -> '{new_secret}'");
+        let sanitized = sanitize_secret_from_message(&leaked, &[old_secret, new_secret]);
+        assert!(!sanitized.contains(old_secret));
+        assert!(!sanitized.contains(new_secret));
+        assert_eq!(sanitized, "Failed for '********' -> '********'");
+
+        // Debug redaction and JSON alias support for ChangeOwnPasswordRequest
+        let req_alias: ChangeOwnPasswordRequest = serde_json::from_str(
+            r#"{"currentPassword":"OldSecretVal","newPassword":"NewSecretVal"}"#,
+        )
+        .unwrap();
+        let dbg = format!("{req_alias:?}");
+        assert!(!dbg.contains("OldSecretVal"));
+        assert!(!dbg.contains("NewSecretVal"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

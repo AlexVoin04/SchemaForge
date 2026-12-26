@@ -17,48 +17,107 @@ export function cellToEditableString(cell: CellValue): string {
   }
 }
 
+export function isTextLikeDataType(dataType: string): boolean {
+  const lower = dataType.trim().toLowerCase();
+  const base = lower.split('(')[0].trim();
+  return (
+    base === 'text' ||
+    base === 'ntext' ||
+    base === 'varchar' ||
+    base === 'nvarchar' ||
+    base === 'character varying' ||
+    base === 'char' ||
+    base === 'nchar' ||
+    base === 'character' ||
+    base === 'bpchar' ||
+    base === 'name' ||
+    base === 'citext' ||
+    base === 'sysname' ||
+    base === 'xml'
+  );
+}
+
 export function stringToCellValue(raw: string, dataType: string): CellValue {
-  const lower = dataType.toLowerCase();
-  if (lower.includes('json')) {
+  const lower = dataType.trim().toLowerCase();
+  const base = lower.split('(')[0].trim();
+  const trimmed = raw.trim();
+
+  if (base === 'json' || base === 'jsonb') {
     try {
       return { type: 'json', value: JSON.parse(raw) };
     } catch {
       return { type: 'text', value: raw };
     }
   }
-  if (lower === 'bool' || lower === 'boolean' || lower === 'bit') {
-    const t = raw.trim().toLowerCase();
+  if (base === 'bool' || base === 'boolean' || base === 'bit') {
+    const t = trimmed.toLowerCase();
     if (t === 'true' || t === '1' || t === 't') return { type: 'bool', value: true };
     if (t === 'false' || t === '0' || t === 'f') return { type: 'bool', value: false };
   }
   if (
-    lower === 'int2' ||
-    lower === 'int4' ||
-    lower === 'smallint' ||
-    lower === 'tinyint' ||
-    lower === 'integer' ||
-    lower === 'int' ||
-    lower === 'serial'
+    base === 'int2' ||
+    base === 'int4' ||
+    base === 'smallint' ||
+    base === 'tinyint' ||
+    base === 'integer' ||
+    base === 'int' ||
+    base === 'serial' ||
+    base === 'smallserial' ||
+    base === 'serial2' ||
+    base === 'serial4'
   ) {
-    const n = Number(raw.trim());
-    if (raw.trim() !== '' && Number.isInteger(n) && Number.isSafeInteger(n)) {
+    const n = Number(trimmed);
+    if (trimmed !== '' && Number.isInteger(n) && Number.isSafeInteger(n)) {
       return { type: 'int', value: n };
     }
   }
-  if (lower === 'int8' || lower === 'bigint' || lower === 'bigserial') {
-    if (/^-?\d+$/.test(raw.trim())) {
-      return { type: 'bigInt', value: raw.trim() };
+  if (base === 'int8' || base === 'bigint' || base === 'bigserial' || base === 'serial8') {
+    if (/^-?\d+$/.test(trimmed)) {
+      return { type: 'bigInt', value: trimmed };
     }
   }
-  if (lower.includes('float') || lower.includes('double') || lower === 'real') {
-    const n = Number(raw.trim());
-    if (raw.trim() !== '' && Number.isFinite(n)) {
+  if (base === 'float4' || base === 'float8' || base === 'float' || base === 'real' || base === 'double precision') {
+    const n = Number(trimmed);
+    if (trimmed !== '' && Number.isFinite(n)) {
       return { type: 'float', value: n };
     }
   }
-  if (lower.includes('numeric') || lower.includes('decimal') || lower.includes('money')) {
-    if (/^[+-]?\d+(\.\d+)?$/.test(raw.trim())) {
-      return { type: 'decimal', value: raw.trim() };
+  if (base === 'numeric' || base === 'decimal' || base === 'money' || base === 'smallmoney') {
+    if (/^[+-]?\d+(\.\d+)?$/.test(trimmed)) {
+      return { type: 'decimal', value: trimmed };
+    }
+  }
+  if (base === 'uuid' || base === 'uniqueidentifier') {
+    if (trimmed !== '') {
+      return { type: 'uuid', value: trimmed };
+    }
+  }
+  if (base === 'date') {
+    if (trimmed !== '') {
+      return { type: 'date', value: trimmed };
+    }
+  }
+  if (base === 'time' || base === 'timetz' || lower.startsWith('time ')) {
+    if (trimmed !== '') {
+      return { type: 'time', value: trimmed };
+    }
+  }
+  if (
+    base === 'timestamp' ||
+    base === 'timestamptz' ||
+    lower.startsWith('timestamp') ||
+    base === 'datetime' ||
+    base === 'datetime2' ||
+    base === 'smalldatetime' ||
+    base === 'datetimeoffset'
+  ) {
+    if (trimmed !== '') {
+      return { type: 'timestamp', value: trimmed };
+    }
+  }
+  if (base === 'bytea' || base === 'varbinary' || base === 'binary' || base === 'image') {
+    if (trimmed !== '') {
+      return { type: 'bytes', value: trimmed };
     }
   }
   return { type: 'text', value: raw };
@@ -278,21 +337,23 @@ export const CellValueModal: React.FC<CellValueModalProps> = ({
                   {t('grid.setNull')}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsNull(false);
-                  setText('');
-                  setJsonError(null);
-                }}
-                className={`h-7 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors ${
-                  !isNull && text === ''
-                    ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
-                    : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                {t('grid.setEmptyString')}
-              </button>
+              {isTextLikeDataType(dataType) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNull(false);
+                    setText('');
+                    setJsonError(null);
+                  }}
+                  className={`h-7 rounded-[var(--radius-sm)] border px-2.5 text-xs font-medium transition-colors ${
+                    !isNull && text === ''
+                      ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                      : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {t('grid.setEmptyString')}
+                </button>
+              )}
               <Button variant="secondary" size="sm" onClick={handleFormatJson}>
                 <Braces className="h-3.5 w-3.5" />
                 {t('grid.formatJson')}

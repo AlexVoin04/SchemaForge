@@ -209,6 +209,7 @@ export interface ColumnInfo {
   defaultValue?: string | null;
   isPrimaryKey: boolean;
   isIdentity: boolean;
+  identityGeneration?: IdentityStrategy | null;
   maxLength?: number | null;
   numericPrecision?: number | null;
   numericScale?: number | null;

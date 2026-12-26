@@ -134,7 +134,7 @@ cd crates\desktop
 cargo tauri build
 ```
 
-Готовый установщик: `target\release\bundle\nsis\SchemaForge_0.2.0_x64-setup.exe`.
+Готовый установщик: `target\release\bundle\nsis\SchemaForge_0.2.1_x64-setup.exe`.
 
 > **Управление списком серверов из интерфейса:** на экране подключения можно добавлять, редактировать, удалять, импортировать и экспортировать конфигурации серверов (`presets.json`). В Desktop-версии `presets.json` создаётся автоматически рядом с `schemaforge.exe` (или в `%LOCALAPPDATA%\SchemaForge\user-presets.json`, если папка защищена от записи). Пароли никогда не сохраняются в конфигурации.
 
@@ -148,3 +148,4 @@ cargo tauri build
 | **[BUILD.md](BUILD.md)** | Полная инструкция по сборке (Windows / Docker), настройке `presets.json`, `ALLOWED_DB_HOSTS` и Troubleshooting |
 | **[ARCHITECTURE.md](ARCHITECTURE.md)** | Архитектура проекта, API-контракты и модель безопасности |
 | **[PROGRESS.md](PROGRESS.md)** | Журнал этапов разработки и выполненных проверок |
+| **[CHANGELOG.md](CHANGELOG.md)** | История изменений и выпусков по версиям (Keep a Changelog) |
