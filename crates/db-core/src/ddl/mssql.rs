@@ -50,7 +50,7 @@ fn format_mssql_column_def(table_name: &str, col: &ColumnSpec) -> Result<String,
         def.push_str(" IDENTITY(1,1)");
     }
 
-    if !col.is_nullable {
+    if !col.is_nullable || col.is_identity {
         def.push_str(" NOT NULL");
     } else {
         def.push_str(" NULL");
@@ -442,7 +442,11 @@ pub(crate) fn emit_mssql_alter_table_body(
         }
 
         if col.type_changed || col.nullable_changed {
-            let null_kw = if col.new_nullable { "NULL" } else { "NOT NULL" };
+            let null_kw = if col.new_nullable && !col.new_identity {
+                "NULL"
+            } else {
+                "NOT NULL"
+            };
             stmts.push(format!(
                 "ALTER TABLE {qualified} ALTER COLUMN {q_col} {} {null_kw};",
                 col.new_type.trim()

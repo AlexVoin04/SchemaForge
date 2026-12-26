@@ -34,6 +34,7 @@ use crate::models::{
     TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
+use crate::sql::crud_gen::decode_hex_bytes;
 use crate::sql::{
     build_mutations, build_select_page_query, parse_mssql_showplan_xml, split_batches,
     MutationKind, ParsedBatch, SqlParam,
@@ -418,141 +419,283 @@ fn format_column_type(col: &tiberius::Column) -> String {
     format!("{:?}", col.column_type()).to_lowercase()
 }
 
-fn to_mssql_param(param: &SqlParam) -> Result<Box<dyn ToSql>, DbError> {
-    let dt = param.data_type.to_lowercase();
-    match &param.value {
-        CellValue::Null => Ok(Box::new(Option::<String>::None)),
-        CellValue::Bool(b) => Ok(Box::new(*b)),
-        CellValue::Int(i) => {
-            if dt == "tinyint" {
+fn mssql_param_error(param: &SqlParam, reason: impl std::fmt::Display) -> DbError {
+    if param.column_name.is_empty() {
+        DbError::InvalidConfig(format!("Invalid value for type {}: {reason}", param.data_type))
+    } else {
+        DbError::InvalidConfig(format!(
+            "Invalid value for column \"{}\" ({}): {reason}",
+            param.column_name, param.data_type
+        ))
+    }
+}
+
+fn cell_value_to_raw_text(value: &CellValue) -> Option<String> {
+    match value {
+        CellValue::Null => None,
+        CellValue::Bool(b) => Some(if *b {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        }),
+        CellValue::Int(i) => Some(i.to_string()),
+        CellValue::BigInt(s)
+        | CellValue::Decimal(s)
+        | CellValue::Text(s)
+        | CellValue::Bytes(s)
+        | CellValue::Uuid(s)
+        | CellValue::Date(s)
+        | CellValue::Time(s)
+        | CellValue::Timestamp(s) => Some(s.clone()),
+        CellValue::Float(f) => Some(f.to_string()),
+        CellValue::Json(v) => Some(serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())),
+    }
+}
+
+fn parse_mssql_naive_datetime(trimmed: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S"))
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M"))
+        .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M"))
+        .ok()
+        .or_else(|| {
+            DateTime::parse_from_rfc3339(trimmed)
+                .ok()
+                .map(|dt| dt.naive_utc())
+        })
+        .or_else(|| {
+            NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+                .ok()
+                .and_then(|d| d.and_hms_opt(0, 0, 0))
+        })
+}
+
+fn parse_mssql_datetimeoffset(trimmed: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(trimmed)
+        .or_else(|_| DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f %:z"))
+        .or_else(|_| DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f%:z"))
+        .or_else(|_| DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S %:z"))
+        .or_else(|_| DateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%:z"))
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+        .or_else(|| {
+            parse_mssql_naive_datetime(trimmed)
+                .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
+        })
+}
+
+pub(crate) fn to_mssql_param(param: &SqlParam) -> Result<Box<dyn ToSql>, DbError> {
+    let dt = param.data_type.trim().to_lowercase();
+    let base = dt.split('(').next().unwrap_or(&dt).trim();
+
+    if matches!(param.value, CellValue::Null) {
+        return Ok(match base {
+            "varbinary" | "binary" | "image" => Box::new(Option::<Vec<u8>>::None),
+            "bit" => Box::new(Option::<bool>::None),
+            "tinyint" => Box::new(Option::<u8>::None),
+            "smallint" => Box::new(Option::<i16>::None),
+            "int" => Box::new(Option::<i32>::None),
+            "bigint" => Box::new(Option::<i64>::None),
+            "real" => Box::new(Option::<f32>::None),
+            "float" => Box::new(Option::<f64>::None),
+            "decimal" | "numeric" | "money" | "smallmoney" => Box::new(Option::<Decimal>::None),
+            "uniqueidentifier" => Box::new(Option::<Uuid>::None),
+            "date" => Box::new(Option::<NaiveDate>::None),
+            "time" => Box::new(Option::<NaiveTime>::None),
+            "datetime" | "datetime2" | "smalldatetime" => Box::new(Option::<NaiveDateTime>::None),
+            "datetimeoffset" => Box::new(Option::<DateTime<Utc>>::None),
+            _ => Box::new(Option::<String>::None),
+        });
+    }
+
+    match base {
+        "bit" => match &param.value {
+            CellValue::Bool(b) => Ok(Box::new(*b)),
+            CellValue::Int(0) => Ok(Box::new(false)),
+            CellValue::Int(1) => Ok(Box::new(true)),
+            CellValue::Int(other) => Err(mssql_param_error(
+                param,
+                format!("'{other}' is not a valid bit value (expected 0/1 or true/false)"),
+            )),
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let trimmed = raw.trim();
+                match trimmed.to_lowercase().as_str() {
+                    "true" | "t" | "1" | "yes" | "y" | "on" => Ok(Box::new(true)),
+                    "false" | "f" | "0" | "no" | "n" | "off" => Ok(Box::new(false)),
+                    _ => Err(mssql_param_error(
+                        param,
+                        format!("'{trimmed}' is not a valid bit value (expected true/false or 0/1)"),
+                    )),
+                }
+            }
+        },
+        "tinyint" => match &param.value {
+            CellValue::Int(i) => {
                 let v = u8::try_from(*i)
-                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows tinyint")))?;
+                    .map_err(|_| mssql_param_error(param, format!("value {i} overflows tinyint (0..255)")))?;
                 Ok(Box::new(v))
-            } else if dt == "smallint" {
+            }
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<u8>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid tinyint ({e})", raw.trim()))
+                })?;
+                Ok(Box::new(v))
+            }
+        },
+        "smallint" => match &param.value {
+            CellValue::Int(i) => {
                 let v = i16::try_from(*i)
-                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows smallint")))?;
+                    .map_err(|_| mssql_param_error(param, format!("value {i} overflows smallint")))?;
                 Ok(Box::new(v))
-            } else if dt == "int" {
+            }
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<i16>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid smallint ({e})", raw.trim()))
+                })?;
+                Ok(Box::new(v))
+            }
+        },
+        "int" => match &param.value {
+            CellValue::Int(i) => {
                 let v = i32::try_from(*i)
-                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows int")))?;
+                    .map_err(|_| mssql_param_error(param, format!("value {i} overflows int")))?;
                 Ok(Box::new(v))
-            } else {
-                Ok(Box::new(*i))
             }
-        }
-        CellValue::BigInt(s) => {
-            if let Ok(v) = s.trim().parse::<i64>() {
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<i32>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid int ({e})", raw.trim()))
+                })?;
                 Ok(Box::new(v))
-            } else {
-                Ok(Box::new(s.clone()))
             }
-        }
-        CellValue::Float(f) => {
-            if dt == "real" {
-                Ok(Box::new(*f as f32))
-            } else {
-                Ok(Box::new(*f))
+        },
+        "bigint" => match &param.value {
+            CellValue::Int(i) => Ok(Box::new(*i)),
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<i64>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid bigint ({e})", raw.trim()))
+                })?;
+                Ok(Box::new(v))
             }
-        }
-        CellValue::Decimal(s) => {
-            if let Ok(d) = Decimal::from_str(s.trim()) {
+        },
+        "real" => match &param.value {
+            CellValue::Float(f) if f.is_finite() => Ok(Box::new(*f as f32)),
+            CellValue::Int(i) => Ok(Box::new(*i as f32)),
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<f32>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid real ({e})", raw.trim()))
+                })?;
+                if !v.is_finite() {
+                    return Err(mssql_param_error(param, "real value must be finite"));
+                }
+                Ok(Box::new(v))
+            }
+        },
+        "float" => match &param.value {
+            CellValue::Float(f) if f.is_finite() => Ok(Box::new(*f)),
+            CellValue::Int(i) => Ok(Box::new(*i as f64)),
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let v = raw.trim().parse::<f64>().map_err(|e| {
+                    mssql_param_error(param, format!("'{}' is not a valid float ({e})", raw.trim()))
+                })?;
+                if !v.is_finite() {
+                    return Err(mssql_param_error(param, "float value must be finite"));
+                }
+                Ok(Box::new(v))
+            }
+        },
+        "decimal" | "numeric" | "money" | "smallmoney" => match &param.value {
+            CellValue::Int(i) => Ok(Box::new(Decimal::from(*i))),
+            other => {
+                let raw = cell_value_to_raw_text(other).unwrap_or_default();
+                let d = Decimal::from_str(raw.trim()).map_err(|e| {
+                    mssql_param_error(
+                        param,
+                        format!("'{}' is not a valid {} value ({e})", raw.trim(), base),
+                    )
+                })?;
                 Ok(Box::new(d))
-            } else {
-                Ok(Box::new(s.clone()))
             }
+        },
+        "uniqueidentifier" => {
+            let raw = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            let u = Uuid::parse_str(raw.trim()).map_err(|e| {
+                mssql_param_error(
+                    param,
+                    format!("'{}' is not a valid uniqueidentifier ({e})", raw.trim()),
+                )
+            })?;
+            Ok(Box::new(u))
         }
-        CellValue::Uuid(s) => {
-            if let Ok(u) = Uuid::parse_str(s.trim()) {
-                Ok(Box::new(u))
-            } else {
-                Ok(Box::new(s.clone()))
+        "varbinary" | "binary" | "image" => match &param.value {
+            CellValue::Bytes(raw) | CellValue::Text(raw) => {
+                let bytes = decode_hex_bytes(&param.column_name, &param.data_type, raw)?;
+                Ok(Box::new(bytes))
             }
+            _ => Err(mssql_param_error(
+                param,
+                "expected hex bytes (e.g. 0xdeadbeef or \\xdeadbeef)",
+            )),
+        },
+        "date" => {
+            let raw = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            let d = NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").map_err(|e| {
+                mssql_param_error(
+                    param,
+                    format!("'{}' is not a valid date (expected YYYY-MM-DD: {e})", raw.trim()),
+                )
+            })?;
+            Ok(Box::new(d))
         }
-        CellValue::Json(v) => {
-            let raw = serde_json::to_string(v).unwrap_or_else(|_| "null".to_string());
-            Ok(Box::new(raw))
+        "time" => {
+            let raw = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            let trimmed = raw.trim();
+            let t = NaiveTime::parse_from_str(trimmed, "%H:%M:%S%.f")
+                .or_else(|_| NaiveTime::parse_from_str(trimmed, "%H:%M:%S"))
+                .or_else(|_| NaiveTime::parse_from_str(trimmed, "%H:%M"))
+                .map_err(|e| {
+                    mssql_param_error(
+                        param,
+                        format!("'{trimmed}' is not a valid time (expected HH:MM:SS: {e})"),
+                    )
+                })?;
+            Ok(Box::new(t))
         }
-        CellValue::Bytes(hex) => {
-            let clean = hex
-                .strip_prefix("0x")
-                .or_else(|| hex.strip_prefix("0X"))
-                .unwrap_or(hex);
-            let mut out = Vec::with_capacity(clean.len() / 2);
-            let bytes = clean.as_bytes();
-            let mut i = 0;
-            while i + 1 < bytes.len() {
-                if let Ok(pair) = std::str::from_utf8(&bytes[i..i + 2]) {
-                    if let Ok(b) = u8::from_str_radix(pair, 16) {
-                        out.push(b);
-                    }
-                }
-                i += 2;
-            }
-            Ok(Box::new(out))
+        "datetime" | "datetime2" | "smalldatetime" => {
+            let raw = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            let trimmed = raw.trim();
+            let ndt = parse_mssql_naive_datetime(trimmed).ok_or_else(|| {
+                mssql_param_error(
+                    param,
+                    format!("'{trimmed}' is not a valid {base} value (expected YYYY-MM-DDTHH:MM:SS)"),
+                )
+            })?;
+            Ok(Box::new(ndt))
         }
-        CellValue::Date(s) => {
-            if let Ok(d) = NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d") {
-                Ok(Box::new(d))
-            } else {
-                Ok(Box::new(s.clone()))
-            }
+        "datetimeoffset" => {
+            let raw = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            let trimmed = raw.trim();
+            let dt_utc = parse_mssql_datetimeoffset(trimmed).ok_or_else(|| {
+                mssql_param_error(
+                    param,
+                    format!(
+                        "'{trimmed}' is not a valid datetimeoffset value (expected ISO-8601 with timezone)"
+                    ),
+                )
+            })?;
+            Ok(Box::new(dt_utc))
         }
-        CellValue::Time(s) => {
-            if let Ok(t) = NaiveTime::parse_from_str(s.trim(), "%H:%M:%S%.f")
-                .or_else(|_| NaiveTime::parse_from_str(s.trim(), "%H:%M:%S"))
-            {
-                Ok(Box::new(t))
-            } else {
-                Ok(Box::new(s.clone()))
-            }
-        }
-        CellValue::Timestamp(s) => {
-            if let Ok(dt_utc) = DateTime::parse_from_rfc3339(s.trim()) {
-                Ok(Box::new(dt_utc.with_timezone(&Utc)))
-            } else if let Ok(ndt) = NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%dT%H:%M:%S%.f")
-                .or_else(|_| NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S%.f"))
-                .or_else(|_| NaiveDateTime::parse_from_str(s.trim(), "%Y-%m-%d %H:%M:%S"))
-            {
-                Ok(Box::new(ndt))
-            } else {
-                Ok(Box::new(s.clone()))
-            }
-        }
-        CellValue::Text(s) => {
-            if dt == "int" {
-                if let Ok(v) = s.trim().parse::<i32>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "bigint" {
-                if let Ok(v) = s.trim().parse::<i64>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "smallint" {
-                if let Ok(v) = s.trim().parse::<i16>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "tinyint" {
-                if let Ok(v) = s.trim().parse::<u8>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "bit" {
-                let lower = s.trim().to_lowercase();
-                if lower == "true" || lower == "1" {
-                    return Ok(Box::new(true));
-                }
-                if lower == "false" || lower == "0" {
-                    return Ok(Box::new(false));
-                }
-            } else if dt.starts_with("decimal") || dt.starts_with("numeric") {
-                if let Ok(d) = Decimal::from_str(s.trim()) {
-                    return Ok(Box::new(d));
-                }
-            } else if dt == "uniqueidentifier" {
-                if let Ok(u) = Uuid::parse_str(s.trim()) {
-                    return Ok(Box::new(u));
-                }
-            }
-            Ok(Box::new(s.clone()))
+        _ => {
+            let s = cell_value_to_raw_text(&param.value).unwrap_or_default();
+            Ok(Box::new(s))
         }
     }
 }
@@ -1167,13 +1310,19 @@ impl DatabaseDriver for MssqlDriver {
                     let max_len = r.get::<i16, _>(2).unwrap_or(0);
                     let precision = r.get::<u8, _>(3).unwrap_or(0);
                     let scale = r.get::<u8, _>(4).unwrap_or(0);
+                    let is_identity = r.get::<bool, _>(8).unwrap_or(false);
                     ColumnInfo {
                         name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
                         data_type: format_mssql_type(type_name, max_len, precision, scale),
                         is_nullable: r.get::<bool, _>(5).unwrap_or(true),
                         default_value: r.get::<&str, _>(6).map(str::to_string),
                         is_primary_key: r.get::<bool, _>(7).unwrap_or(false),
-                        is_identity: r.get::<bool, _>(8).unwrap_or(false),
+                        is_identity,
+                        identity_generation: if is_identity {
+                            Some("identity".to_string())
+                        } else {
+                            None
+                        },
                         max_length: Some(i64::from(max_len)),
                         numeric_precision: Some(i32::from(precision)),
                         numeric_scale: Some(i32::from(scale)),
@@ -2735,6 +2884,7 @@ async fn execute_mssql_multi_insert(
                 let p_idx = params.len() + 1;
                 placeholders.push(format!("@P{p_idx}"));
                 let sql_param = SqlParam {
+                    column_name: col.name.clone(),
                     value: val.clone(),
                     data_type: col.data_type.clone(),
                 };

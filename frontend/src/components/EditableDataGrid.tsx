@@ -38,6 +38,7 @@ import { useAppStore } from '../store/useAppStore';
 import type {
   CellValue,
   ColumnInfo,
+  DbEngine,
   FilterOperator,
   FilterSpec,
   RowDelete,
@@ -50,6 +51,7 @@ import type {
 import {
   cellToEditableString,
   CellValueModal,
+  isTextLikeDataType,
   renderCellDisplay,
   stringToCellValue,
 } from './CellRenderer';
@@ -60,6 +62,22 @@ interface GridRowModel {
   rowKey: string;
   originalIndex?: number;
   cells: CellValue[];
+  explicitCols?: Set<string>;
+}
+
+function isStrictlyReadOnlyIdentity(col: ColumnInfo, engine: DbEngine): boolean {
+  if (col.identityGeneration === 'always' || col.identityGeneration === 'identity') {
+    return true;
+  }
+  if (col.identityGeneration === 'serial' || col.identityGeneration === 'byDefault') {
+    return false;
+  }
+  if (!col.isIdentity) return false;
+  if (engine === 'mssql') return true;
+  const isSerial =
+    col.dataType.toLowerCase().includes('serial') ||
+    (col.defaultValue?.toLowerCase().startsWith('nextval(') ?? false);
+  return !isSerial;
 }
 
 const FILTER_OPERATORS: FilterOperator[] = [
@@ -86,7 +104,9 @@ function cellsEqual(a: CellValue, b: CellValue): boolean {
 }
 
 export const EditableDataGrid: React.FC = () => {
-  const { locale, dataGridTarget, openTransfer } = useAppStore();
+  const { locale, connections, dataGridTarget, openTransfer } = useAppStore();
+  const activeConn = connections.find((c) => c.id === dataGridTarget?.connectionId);
+  const engine: DbEngine = activeConn?.engine ?? 'postgres';
   const t = useCallback(
     (key: TranslationKey, params?: Record<string, string | number>) =>
       translate(locale, key, params),
@@ -176,6 +196,7 @@ export const EditableDataGrid: React.FC = () => {
       );
       setData(res);
     } catch (err) {
+      setSuccessMsg(null);
       setError(
         err instanceof ApiError
           ? err.detail
@@ -211,6 +232,7 @@ export const EditableDataGrid: React.FC = () => {
         kind: 'new',
         rowKey: nr.id,
         cells: data.columns.map((c) => nr.values[c.name] ?? { type: 'null' }),
+        explicitCols: new Set(Object.keys(nr.values)),
       });
     }
     data.rows.forEach((row, idx) => {
@@ -223,6 +245,17 @@ export const EditableDataGrid: React.FC = () => {
     });
     return out;
   }, [data, newRows]);
+
+  const unsetNewRowCell = useCallback((rowKey: string, colName: string) => {
+    setNewRows((prev) =>
+      prev.map((nr) => {
+        if (nr.id !== rowKey) return nr;
+        const nextValues = { ...nr.values };
+        delete nextValues[colName];
+        return { ...nr, values: nextValues };
+      }),
+    );
+  }, []);
 
   const setCellValue = useCallback(
     (rowKey: string, isNew: boolean, col: ColumnInfo, nextVal: CellValue) => {
@@ -262,23 +295,41 @@ export const EditableDataGrid: React.FC = () => {
 
   const commitInlineEdit = useCallback(
     (row: GridRowModel, col: ColumnInfo, draftText: string) => {
+      if (row.kind === 'new') {
+        const wasExplicit = row.explicitCols?.has(col.name) ?? false;
+        if (!wasExplicit && draftText === '') {
+          setEditingCell(null);
+          return;
+        }
+        if (draftText === '' && !isTextLikeDataType(col.dataType)) {
+          unsetNewRowCell(row.rowKey, col.name);
+          setEditingCell(null);
+          return;
+        }
+        const nextVal = stringToCellValue(draftText, col.dataType);
+        setCellValue(row.rowKey, true, col, nextVal);
+        setEditingCell(null);
+        return;
+      }
+
+      if (draftText === '' && !isTextLikeDataType(col.dataType) && col.isNullable) {
+        setCellValue(row.rowKey, false, col, { type: 'null' });
+        setEditingCell(null);
+        return;
+      }
+
       const nextVal = stringToCellValue(draftText, col.dataType);
-      setCellValue(row.rowKey, row.kind === 'new', col, nextVal);
+      setCellValue(row.rowKey, false, col, nextVal);
       setEditingCell(null);
     },
-    [setCellValue],
+    [setCellValue, unsetNewRowCell],
   );
 
   const handleAddRow = () => {
     if (!data) return;
     const id = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    const defaults: Record<string, CellValue> = {};
-    for (const col of data.columns) {
-      if (!col.isIdentity) {
-        defaults[col.name] = col.isNullable ? { type: 'null' } : { type: 'text', value: '' };
-      }
-    }
-    setNewRows((prev) => [{ id, values: defaults }, ...prev]);
+    // Leave all columns unset so IDENTITY / SERIAL / DEFAULT / NULL columns are not pre-filled with ""
+    setNewRows((prev) => [{ id, values: {} }, ...prev]);
     setSuccessMsg(null);
   };
 
@@ -341,10 +392,17 @@ export const EditableDataGrid: React.FC = () => {
     const inserts: RowInsert[] = newRows.map((nr) => {
       const cleaned: Record<string, CellValue> = {};
       for (const col of data.columns) {
-        if (col.isIdentity && !(col.name in nr.values)) continue;
-        if (col.name in nr.values) {
-          cleaned[col.name] = nr.values[col.name];
+        if (!(col.name in nr.values)) continue;
+        const val = nr.values[col.name];
+        if (
+          (col.isIdentity || col.defaultValue) &&
+          !isTextLikeDataType(col.dataType) &&
+          val.type === 'text' &&
+          val.value.trim() === ''
+        ) {
+          continue;
         }
+        cleaned[col.name] = val;
       }
       return { values: cleaned };
     });
@@ -410,6 +468,7 @@ export const EditableDataGrid: React.FC = () => {
       );
       await fetchData();
     } catch (err) {
+      setSuccessMsg(null);
       setError(
         err instanceof ApiError
           ? err.detail
@@ -508,8 +567,10 @@ export const EditableDataGrid: React.FC = () => {
               row.kind === 'existing' ? editedCells[row.rowKey]?.[col.name] : undefined;
             const currentVal = editedVal ?? row.cells[colIdx] ?? { type: 'null' };
             const isModified = editedVal !== undefined;
+            const isExplicitNew = row.kind === 'new' && (row.explicitCols?.has(col.name) ?? false);
+            const isStrictReadOnlyId = isStrictlyReadOnlyIdentity(col, engine);
             const canEdit =
-              !isDeleted && (row.kind === 'new' || (hasPk && !col.isIdentity));
+              !isDeleted && !isStrictReadOnlyId && (row.kind === 'new' || hasPk);
             const isEditing =
               editingCell?.rowKey === row.rowKey && editingCell?.colName === col.name;
 
@@ -535,6 +596,20 @@ export const EditableDataGrid: React.FC = () => {
                     onBlur={() => commitInlineEdit(row, col, editingCell.draftText)}
                     className="h-6 w-full min-w-0 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1.5 font-mono text-xs text-[var(--text)] outline-none"
                   />
+                  {row.kind === 'new' && (col.isIdentity || col.defaultValue) && (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        unsetNewRowCell(row.rowKey, col.name);
+                        setEditingCell(null);
+                      }}
+                      title={t('grid.setDefault')}
+                      className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 py-0.5 font-mono text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      DEF
+                    </button>
+                  )}
                   {col.isNullable && (
                     <button
                       type="button"
@@ -553,6 +628,41 @@ export const EditableDataGrid: React.FC = () => {
               );
             }
 
+            let displayNode: React.ReactNode;
+            if (row.kind === 'new' && !isExplicitNew) {
+              if (col.isIdentity) {
+                displayNode = (
+                  <span
+                    title={
+                      isStrictReadOnlyId
+                        ? t('grid.readOnlyIdentityHint')
+                        : col.defaultValue ?? t('grid.autoBadge')
+                    }
+                    className="inline-flex items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+                  >
+                    {t('grid.autoBadge')}
+                  </span>
+                );
+              } else if (col.defaultValue) {
+                displayNode = (
+                  <span
+                    title={`DEFAULT ${col.defaultValue}`}
+                    className="inline-flex items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 py-0 font-mono text-[10px] italic text-[var(--text-muted)]"
+                  >
+                    {t('grid.defaultBadge')}
+                  </span>
+                );
+              } else if (col.isNullable) {
+                displayNode = renderCellDisplay({ type: 'null' }, locale, undefined, col.dataType);
+              } else {
+                displayNode = (
+                  <span className="font-mono text-[10px] italic text-[var(--text-muted)]">—</span>
+                );
+              }
+            } else {
+              displayNode = renderCellDisplay(currentVal, locale, undefined, col.dataType);
+            }
+
             return (
               <div
                 onDoubleClick={() => {
@@ -560,18 +670,20 @@ export const EditableDataGrid: React.FC = () => {
                   setEditingCell({
                     rowKey: row.rowKey,
                     colName: col.name,
-                    draftText: cellToEditableString(currentVal),
+                    draftText:
+                      row.kind === 'new' && !isExplicitNew
+                        ? ''
+                        : cellToEditableString(currentVal),
                   });
                 }}
+                title={isStrictReadOnlyId ? t('grid.readOnlyIdentityHint') : undefined}
                 className={`group/edit flex h-full w-full items-center justify-between gap-1 px-2 ${
                   isModified
                     ? 'bg-[var(--warning-subtle)] ring-1 ring-inset ring-[var(--warning-border)]'
                     : ''
                 } ${canEdit ? 'cursor-text' : 'cursor-default'}`}
               >
-                <div className="min-w-0 flex-1 overflow-hidden">
-                  {renderCellDisplay(currentVal, locale, undefined, col.dataType)}
-                </div>
+                <div className="min-w-0 flex-1 overflow-hidden">{displayNode}</div>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -601,6 +713,7 @@ export const EditableDataGrid: React.FC = () => {
     deletedRows,
     editedCells,
     editingCell,
+    engine,
     hasPk,
     locale,
     page,
@@ -610,6 +723,7 @@ export const EditableDataGrid: React.FC = () => {
     t,
     toggleDeleteRow,
     toggleSort,
+    unsetNewRowCell,
   ]);
 
   const table = useReactTable({
@@ -836,7 +950,7 @@ export const EditableDataGrid: React.FC = () => {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         setPage(1);
-                        setAppliedFilters(draftFilters);
+                        setAppliedFilters(draftFilters.map((item) => ({ ...item })));
                       }
                     }}
                     placeholder={t('grid.filterValuePlaceholder')}
@@ -877,7 +991,7 @@ export const EditableDataGrid: React.FC = () => {
               size="xs"
               onClick={() => {
                 setPage(1);
-                setAppliedFilters(draftFilters);
+                setAppliedFilters(draftFilters.map((item) => ({ ...item })));
               }}
             >
               {t('grid.applyFilters')}
@@ -1089,7 +1203,7 @@ export const EditableDataGrid: React.FC = () => {
         nullable={modalCell?.col.isNullable ?? true}
         readOnly={
           modalCell
-            ? !modalCell.isNew && (!hasPk || modalCell.col.isIdentity)
+            ? isStrictlyReadOnlyIdentity(modalCell.col, engine) || (!modalCell.isNew && !hasPk)
             : true
         }
         locale={locale}

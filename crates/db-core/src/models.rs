@@ -338,6 +338,8 @@ pub struct ColumnInfo {
     pub default_value: Option<String>,
     pub is_primary_key: bool,
     pub is_identity: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_generation: Option<String>,
     pub max_length: Option<i64>,
     pub numeric_precision: Option<i32>,
     pub numeric_scale: Option<i32>,

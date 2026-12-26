@@ -79,6 +79,41 @@ export const FK_ACTIONS: ForeignKeyAction[] = [
   'SET DEFAULT',
 ];
 
+export function isPgSerialType(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === 'serial' ||
+    lower === 'bigserial' ||
+    lower === 'smallserial' ||
+    lower === 'serial2' ||
+    lower === 'serial4' ||
+    lower === 'serial8'
+  );
+}
+
+export function pgSerialBaseType(raw: string): string | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'smallserial' || lower === 'serial2') return 'smallint';
+  if (lower === 'serial' || lower === 'serial4') return 'integer';
+  if (lower === 'bigserial' || lower === 'serial8') return 'bigint';
+  return null;
+}
+
+export function isIntegerLikeType(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === 'integer' ||
+    lower === 'int' ||
+    lower === 'int4' ||
+    lower === 'bigint' ||
+    lower === 'int8' ||
+    lower === 'smallint' ||
+    lower === 'int2' ||
+    lower === 'tinyint' ||
+    isPgSerialType(lower)
+  );
+}
+
 export function getDataTypeCatalog(engine: DbEngine): DataTypeOption[] {
   return engine === 'mssql' ? MSSQL_DATA_TYPES : PG_DATA_TYPES;
 }
@@ -256,12 +291,11 @@ export function tableDefinitionToSpec(def: TableDefinition): TableSpec {
 
   const columns: ColumnSpec[] = def.columns.map((c) => {
     const isSerial =
-      c.dataType.toLowerCase().includes('serial') ||
+      c.identityGeneration === 'serial' ||
+      isPgSerialType(c.dataType) ||
       (c.defaultValue?.toLowerCase().startsWith('nextval(') ?? false);
     const identityStrategy: IdentityStrategy | null = c.isIdentity
-      ? isSerial
-        ? 'serial'
-        : 'byDefault'
+      ? c.identityGeneration ?? (isSerial ? 'serial' : 'byDefault')
       : null;
 
     return {

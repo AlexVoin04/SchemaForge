@@ -226,10 +226,18 @@ impl TableSpec {
                         .as_deref()
                         .is_some_and(|d| d.to_lowercase().starts_with("nextval("));
                 let identity_strategy = if col.is_identity {
-                    if is_serial {
-                        Some(IdentityStrategy::Serial)
-                    } else {
-                        Some(IdentityStrategy::ByDefault)
+                    match col.identity_generation.as_deref() {
+                        Some("always") => Some(IdentityStrategy::Always),
+                        Some("byDefault") => Some(IdentityStrategy::ByDefault),
+                        Some("serial") => Some(IdentityStrategy::Serial),
+                        Some("identity") => Some(IdentityStrategy::Identity),
+                        _ => {
+                            if is_serial {
+                                Some(IdentityStrategy::Serial)
+                            } else {
+                                Some(IdentityStrategy::ByDefault)
+                            }
+                        }
                     }
                 } else {
                     None
@@ -336,6 +344,8 @@ pub struct ColumnAlterDiff {
     pub old_identity: bool,
     pub new_identity: bool,
     pub identity_changed: bool,
+    #[serde(default)]
+    pub old_identity_strategy: Option<IdentityStrategy>,
     #[serde(default)]
     pub identity_strategy: Option<IdentityStrategy>,
     #[serde(default)]

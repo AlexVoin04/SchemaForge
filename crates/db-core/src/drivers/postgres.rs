@@ -41,7 +41,10 @@ use crate::models::{
     TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
-use crate::sql::crud_gen::param_placeholder_with_cast;
+use crate::sql::crud_gen::{
+    decode_hex_bytes, is_valid_pg_numeric_str, param_placeholder_with_cast, pg_param_kind,
+    PgParamKind,
+};
 use crate::sql::{
     build_mutations, build_select_page_query, offset_to_line_col, parse_pg_explain_json,
     split_batches, MutationKind, ParsedBatch, SqlParam,
@@ -292,8 +295,93 @@ impl PostgresDriver {
     }
 }
 
+fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = current {
+        let text = e.to_string();
+        if !text.is_empty() && !parts.iter().any(|p| p == &text) {
+            parts.push(text);
+        }
+        current = e.source();
+    }
+    if parts.is_empty() {
+        err.to_string()
+    } else {
+        parts.join(": ")
+    }
+}
+
+fn parse_serializing_param_index(msg: &str) -> Option<usize> {
+    let marker = "error serializing parameter ";
+    let idx = msg.find(marker)?;
+    let rest = &msg[idx + marker.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<usize>().ok()
+}
+
 fn map_pg_error(err: tokio_postgres::Error) -> DbError {
     map_pg_error_in_batch(err, None)
+}
+
+fn map_pg_error_with_params(err: tokio_postgres::Error, params: &[SqlParam]) -> DbError {
+    if let Some(db_err) = err.as_db_error() {
+        let code = db_err.code().code().to_string();
+        let mapped = map_pg_error(err);
+        let is_data_err = matches!(
+            code.as_str(),
+            "22P02" | "22007" | "22008" | "22003" | "22001" | "22P03" | "22023"
+        );
+        if is_data_err && params.len() == 1 {
+            if let DbError::QueryFailed {
+                message,
+                code,
+                detail,
+                hint,
+                position,
+                line,
+                column,
+            } = mapped
+            {
+                let p = &params[0];
+                let enriched = if !p.column_name.is_empty() && !message.contains(&p.column_name) {
+                    format!(
+                        "Invalid value for column \"{}\" ({}): {}",
+                        p.column_name, p.data_type, message
+                    )
+                } else {
+                    message
+                };
+                return DbError::QueryFailed {
+                    message: enriched,
+                    code,
+                    detail,
+                    hint,
+                    position,
+                    line,
+                    column,
+                };
+            }
+        }
+        return mapped;
+    }
+
+    let full_msg = format_error_chain(&err);
+    if let Some(param_idx) = parse_serializing_param_index(&full_msg) {
+        if let Some(p) = params.get(param_idx) {
+            return DbError::InvalidConfig(format!(
+                "Invalid value for column \"{}\" ({}): {}",
+                p.column_name, p.data_type, full_msg
+            ));
+        }
+        return DbError::InvalidConfig(full_msg);
+    }
+
+    if full_msg.to_lowercase().contains("password authentication failed") {
+        DbError::AuthenticationFailed(full_msg)
+    } else {
+        DbError::ConnectionFailed(full_msg)
+    }
 }
 
 fn map_pg_error_in_batch(err: tokio_postgres::Error, batch: Option<&ParsedBatch>) -> DbError {
@@ -335,8 +423,10 @@ fn map_pg_error_in_batch(err: tokio_postgres::Error, batch: Option<&ParsedBatch>
         };
     }
 
-    let msg = err.to_string();
-    if msg.to_lowercase().contains("password authentication failed") {
+    let msg = format_error_chain(&err);
+    if parse_serializing_param_index(&msg).is_some() {
+        DbError::InvalidConfig(msg)
+    } else if msg.to_lowercase().contains("password authentication failed") {
         DbError::AuthenticationFailed(msg)
     } else {
         DbError::ConnectionFailed(msg)
@@ -476,123 +566,164 @@ fn fallback_pg_value(row: &Row, idx: usize) -> CellValue {
     }
 }
 
-/// Converts a `SqlParam` into a boxed `tokio_postgres::types::ToSql` value aligned with target PG column type.
-fn to_pg_param(param: &SqlParam) -> Result<Box<dyn ToSql + Sync + Send>, DbError> {
-    let dt = param.data_type.to_lowercase();
-    match &param.value {
-        CellValue::Null => Ok(Box::new(Option::<String>::None)),
-        CellValue::Bool(b) => Ok(Box::new(*b)),
-        CellValue::Int(i) => {
-            if dt == "int2" || dt == "smallint" {
-                let v = i16::try_from(*i)
-                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows smallint")))?;
-                Ok(Box::new(v))
-            } else if dt == "int4" || dt == "integer" || dt == "serial" {
-                let v = i32::try_from(*i)
-                    .map_err(|_| DbError::InvalidConfig(format!("Value {i} overflows integer")))?;
-                Ok(Box::new(v))
-            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
-                Ok(Box::new(*i))
-            } else if dt.starts_with("numeric") || dt.starts_with("decimal") {
-                Ok(Box::new(i.to_string()))
-            } else if dt == "float4" || dt == "real" {
-                Ok(Box::new(*i as f32))
-            } else if dt == "float8" || dt.starts_with("double") {
-                Ok(Box::new(*i as f64))
-            } else if dt.contains("char") || dt == "text" {
-                Ok(Box::new(i.to_string()))
-            } else {
-                let v = i32::try_from(*i);
-                match v {
-                    Ok(n) => Ok(Box::new(n)),
-                    Err(_) => Ok(Box::new(*i)),
-                }
-            }
-        }
-        CellValue::BigInt(s) => {
-            if dt == "int2" || dt == "smallint" {
-                let v = s.trim().parse::<i16>().map_err(|e| {
-                    DbError::InvalidConfig(format!("Invalid smallint '{s}': {e}"))
-                })?;
-                Ok(Box::new(v))
-            } else if dt == "int4" || dt == "integer" || dt == "serial" {
-                let v = s.trim().parse::<i32>().map_err(|e| {
-                    DbError::InvalidConfig(format!("Invalid integer '{s}': {e}"))
-                })?;
-                Ok(Box::new(v))
-            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
-                let v = s.trim().parse::<i64>().map_err(|e| {
-                    DbError::InvalidConfig(format!("Invalid bigint '{s}': {e}"))
-                })?;
-                Ok(Box::new(v))
-            } else {
-                Ok(Box::new(s.clone()))
-            }
-        }
-        CellValue::Float(f) => {
-            if dt == "float4" || dt == "real" {
-                Ok(Box::new(*f as f32))
-            } else if dt.starts_with("numeric") || dt.starts_with("decimal") {
-                Ok(Box::new(f.to_string()))
-            } else {
-                Ok(Box::new(*f))
-            }
-        }
-        CellValue::Decimal(s) => Ok(Box::new(s.clone())),
-        CellValue::Json(v) => {
-            let raw = serde_json::to_string(v).unwrap_or_else(|_| "null".to_string());
-            Ok(Box::new(raw))
-        }
-        CellValue::Bytes(hex) => {
-            let clean = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X")).unwrap_or(hex);
-            let mut out = Vec::with_capacity(clean.len() / 2);
-            let bytes = clean.as_bytes();
-            let mut i = 0;
-            while i + 1 < bytes.len() {
-                if let Ok(pair) = std::str::from_utf8(&bytes[i..i + 2]) {
-                    if let Ok(b) = u8::from_str_radix(pair, 16) {
-                        out.push(b);
-                    }
-                }
-                i += 2;
-            }
-            Ok(Box::new(out))
-        }
-        CellValue::Text(s)
+fn cell_value_to_pg_text(value: &CellValue) -> Option<String> {
+    match value {
+        CellValue::Null => None,
+        CellValue::Bool(b) => Some(if *b {
+            "true".to_string()
+        } else {
+            "false".to_string()
+        }),
+        CellValue::Int(i) => Some(i.to_string()),
+        CellValue::BigInt(s)
+        | CellValue::Decimal(s)
+        | CellValue::Text(s)
+        | CellValue::Bytes(s)
         | CellValue::Uuid(s)
         | CellValue::Date(s)
         | CellValue::Time(s)
-        | CellValue::Timestamp(s) => {
-            if dt == "int2" || dt == "smallint" {
-                if let Ok(v) = s.trim().parse::<i16>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "int4" || dt == "integer" || dt == "serial" {
-                if let Ok(v) = s.trim().parse::<i32>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "int8" || dt == "bigint" || dt == "bigserial" {
-                if let Ok(v) = s.trim().parse::<i64>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "bool" || dt == "boolean" {
-                let lower = s.trim().to_lowercase();
-                if lower == "true" || lower == "1" || lower == "t" {
-                    return Ok(Box::new(true));
-                }
-                if lower == "false" || lower == "0" || lower == "f" {
-                    return Ok(Box::new(false));
-                }
-            } else if dt == "float4" || dt == "real" {
-                if let Ok(v) = s.trim().parse::<f32>() {
-                    return Ok(Box::new(v));
-                }
-            } else if dt == "float8" || dt.starts_with("double") {
-                if let Ok(v) = s.trim().parse::<f64>() {
-                    return Ok(Box::new(v));
-                }
+        | CellValue::Timestamp(s) => Some(s.clone()),
+        CellValue::Float(f) => Some(f.to_string()),
+        CellValue::Json(v) => Some(serde_json::to_string(v).unwrap_or_else(|_| "null".to_string())),
+    }
+}
+
+fn pg_param_error(param: &SqlParam, reason: impl fmt::Display) -> DbError {
+    if param.column_name.is_empty() {
+        DbError::InvalidConfig(format!("Invalid value for type {}: {reason}", param.data_type))
+    } else {
+        DbError::InvalidConfig(format!(
+            "Invalid value for column \"{}\" ({}): {reason}",
+            param.column_name, param.data_type
+        ))
+    }
+}
+
+/// Converts a `SqlParam` into a boxed `tokio_postgres::types::ToSql` value aligned with
+/// `param_placeholder_with_cast` (always `TEXT` for `Text`/`CastFromText`, `BYTEA` for `Bytea`).
+pub(crate) fn to_pg_param(param: &SqlParam) -> Result<Box<dyn ToSql + Sync + Send>, DbError> {
+    let kind = pg_param_kind(&param.data_type)?;
+
+    match kind {
+        PgParamKind::Bytea => match &param.value {
+            CellValue::Null => Ok(Box::new(Option::<Vec<u8>>::None)),
+            CellValue::Bytes(raw) | CellValue::Text(raw) => {
+                let bytes = decode_hex_bytes(&param.column_name, &param.data_type, raw)?;
+                Ok(Box::new(bytes))
             }
-            Ok(Box::new(s.clone()))
+            _ => Err(pg_param_error(
+                param,
+                "expected hex bytes (e.g. 0xdeadbeef or \\xdeadbeef)",
+            )),
+        },
+        PgParamKind::Text => match cell_value_to_pg_text(&param.value) {
+            None => Ok(Box::new(Option::<String>::None)),
+            Some(s) => Ok(Box::new(s)),
+        },
+        PgParamKind::CastFromText(pg_type) => {
+            let Some(raw) = cell_value_to_pg_text(&param.value) else {
+                return Ok(Box::new(Option::<String>::None));
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(pg_param_error(
+                    param,
+                    format!("empty value is not valid for type {pg_type}"),
+                ));
+            }
+
+            let validated = match pg_type.as_str() {
+                "boolean" => match trimmed.to_lowercase().as_str() {
+                    "true" | "t" | "1" | "yes" | "y" | "on" => "true".to_string(),
+                    "false" | "f" | "0" | "no" | "n" | "off" => "false".to_string(),
+                    _ => {
+                        return Err(pg_param_error(
+                            param,
+                            format!("'{trimmed}' is not a valid boolean (expected true/false)"),
+                        ));
+                    }
+                },
+                "smallint" => {
+                    let v = trimmed
+                        .parse::<i16>()
+                        .map_err(|e| pg_param_error(param, format!("'{trimmed}' is not a valid smallint ({e})")))?;
+                    v.to_string()
+                }
+                "integer" => {
+                    let v = trimmed
+                        .parse::<i32>()
+                        .map_err(|e| pg_param_error(param, format!("'{trimmed}' is not a valid integer ({e})")))?;
+                    v.to_string()
+                }
+                "bigint" => {
+                    let v = trimmed
+                        .parse::<i64>()
+                        .map_err(|e| pg_param_error(param, format!("'{trimmed}' is not a valid bigint ({e})")))?;
+                    v.to_string()
+                }
+                "numeric" => {
+                    if !is_valid_pg_numeric_str(trimmed) {
+                        return Err(pg_param_error(
+                            param,
+                            format!("'{trimmed}' is not a valid numeric value"),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                "real" => {
+                    let v = trimmed
+                        .parse::<f32>()
+                        .map_err(|e| pg_param_error(param, format!("'{trimmed}' is not a valid real ({e})")))?;
+                    if !v.is_finite()
+                        && !matches!(
+                            trimmed.to_lowercase().as_str(),
+                            "nan" | "infinity" | "+infinity" | "-infinity"
+                        )
+                    {
+                        return Err(pg_param_error(
+                            param,
+                            format!("'{trimmed}' is out of range for real"),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                "double precision" => {
+                    let v = trimmed.parse::<f64>().map_err(|e| {
+                        pg_param_error(
+                            param,
+                            format!("'{trimmed}' is not a valid double precision ({e})"),
+                        )
+                    })?;
+                    if !v.is_finite()
+                        && !matches!(
+                            trimmed.to_lowercase().as_str(),
+                            "nan" | "infinity" | "+infinity" | "-infinity"
+                        )
+                    {
+                        return Err(pg_param_error(
+                            param,
+                            format!("'{trimmed}' is out of range for double precision"),
+                        ));
+                    }
+                    trimmed.to_string()
+                }
+                "uuid" => {
+                    let u = Uuid::parse_str(trimmed)
+                        .map_err(|e| pg_param_error(param, format!("'{trimmed}' is not a valid UUID ({e})")))?;
+                    u.to_string()
+                }
+                "json" | "jsonb" => {
+                    if !matches!(&param.value, CellValue::Json(_)) {
+                        serde_json::from_str::<serde_json::Value>(trimmed).map_err(|e| {
+                            pg_param_error(param, format!("invalid JSON syntax ({e})"))
+                        })?;
+                    }
+                    trimmed.to_string()
+                }
+                _ => trimmed.to_string(),
+            };
+
+            Ok(Box::new(validated))
         }
     }
 }
@@ -1058,7 +1189,8 @@ impl DatabaseDriver for PostgresDriver {
                         (a.attidentity <> ''
                          OR COALESCE(pg_catalog.pg_get_expr(ad.adbin, ad.adrelid), '') LIKE 'nextval(%') AS is_identity,
                         a.attnum::int AS ordinal_position,
-                        pg_catalog.col_description(a.attrelid, a.attnum) AS comment
+                        pg_catalog.col_description(a.attrelid, a.attnum) AS comment,
+                        a.attidentity::text AS att_identity
                  FROM pg_attribute a
                  LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
                  WHERE a.attrelid = $1
@@ -1072,19 +1204,36 @@ impl DatabaseDriver for PostgresDriver {
 
         let columns: Vec<ColumnInfo> = col_rows
             .into_iter()
-            .map(|r| ColumnInfo {
-                name: r.get(0),
-                data_type: r.get(1),
-                is_nullable: r.get(2),
-                default_value: r.get(3),
-                is_primary_key: r.get(4),
-                is_identity: r.get(5),
-                max_length: None,
-                numeric_precision: None,
-                numeric_scale: None,
-                ordinal_position: r.get(6),
-                comment: r.get(7),
-                default_constraint_name: None,
+            .map(|r| {
+                let default_value: Option<String> = r.get(3);
+                let is_identity: bool = r.get(5);
+                let att_identity: String = r.get(8);
+                let identity_generation = match att_identity.as_str() {
+                    "a" => Some("always".to_string()),
+                    "d" => Some("byDefault".to_string()),
+                    _ if default_value
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().starts_with("nextval(")) =>
+                    {
+                        Some("serial".to_string())
+                    }
+                    _ => None,
+                };
+                ColumnInfo {
+                    name: r.get(0),
+                    data_type: r.get(1),
+                    is_nullable: r.get(2),
+                    default_value,
+                    is_primary_key: r.get(4),
+                    is_identity,
+                    identity_generation,
+                    max_length: None,
+                    numeric_precision: None,
+                    numeric_scale: None,
+                    ordinal_position: r.get(6),
+                    comment: r.get(7),
+                    default_constraint_name: None,
+                }
             })
             .collect();
 
@@ -1398,13 +1547,13 @@ impl DatabaseDriver for PostgresDriver {
         let count_row = client
             .query_one(&count_sql, &param_refs)
             .await
-            .map_err(map_pg_error)?;
+            .map_err(|e| map_pg_error_with_params(e, &filter_params))?;
         let total_rows = count_row.get::<_, i64>(0).max(0) as u64;
 
         let pg_rows = client
             .query(&data_sql, &param_refs)
             .await
-            .map_err(map_pg_error)?;
+            .map_err(|e| map_pg_error_with_params(e, &filter_params))?;
 
         let mut rows = Vec::with_capacity(pg_rows.len());
         for row in &pg_rows {
@@ -1485,7 +1634,7 @@ impl DatabaseDriver for PostgresDriver {
             let affected = tx
                 .execute(&stmt.parameterized_sql, &param_refs)
                 .await
-                .map_err(map_pg_error)?;
+                .map_err(|e| map_pg_error_with_params(e, &stmt.params))?;
 
             match stmt.kind {
                 MutationKind::Insert => inserted = inserted.saturating_add(affected),
@@ -2055,6 +2204,7 @@ async fn execute_pg_multi_insert(
     }
 
     let mut params: Vec<Box<dyn ToSql + Sync + Send>> = Vec::new();
+    let mut sql_params: Vec<SqlParam> = Vec::new();
     let mut row_tuples: Vec<String> = Vec::with_capacity(rows.len());
 
     for row in rows {
@@ -2069,12 +2219,14 @@ async fn execute_pg_multi_insert(
                     DbEngine::Postgres,
                     p_idx,
                     &col.data_type,
-                ));
+                )?);
                 let sql_param = SqlParam {
+                    column_name: col.name.clone(),
                     value: val.clone(),
                     data_type: col.data_type.clone(),
                 };
                 params.push(to_pg_param(&sql_param)?);
+                sql_params.push(sql_param);
             }
         }
         row_tuples.push(format!("({})", placeholders.join(", ")));
@@ -2089,6 +2241,9 @@ async fn execute_pg_multi_insert(
         .map(|b| &**b as &(dyn ToSql + Sync))
         .collect();
 
-    let affected = tx.execute(&sql, &param_refs).await.map_err(map_pg_error)?;
+    let affected = tx
+        .execute(&sql, &param_refs)
+        .await
+        .map_err(|e| map_pg_error_with_params(e, &sql_params))?;
     Ok(affected as usize)
 }

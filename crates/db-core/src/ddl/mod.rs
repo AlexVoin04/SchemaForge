@@ -235,6 +235,7 @@ mod tests {
             default_value: default_value.map(str::to_string),
             is_primary_key,
             is_identity,
+            identity_generation: None,
             max_length: None,
             numeric_precision: None,
             numeric_scale: None,
@@ -906,5 +907,160 @@ mod tests {
         let ms_res = preview_table_diff(DbEngine::Mssql, None, &ms_spec).unwrap();
         assert!(ms_res.sql.contains("[users]]; DROP TABLE x; --]"));
         assert!(ms_res.sql.contains("[a]]b]"));
+    }
+
+    #[test]
+    fn pg_serial_bigserial_smallserial_create_and_add_column_emit_valid_unquoted_sql() {
+        let mut s_col = simple_col("s_id", "SERIAL");
+        s_col.is_nullable = true; // even if caller left nullable=true, serial must emit NOT NULL
+        s_col.default_value = Some("1".to_string()); // must not emit conflicting DEFAULT
+        s_col.is_identity = true;
+        s_col.identity_strategy = Some(IdentityStrategy::Always); // must not emit GENERATED ALWAYS alongside serial
+
+        let mut bs_col = simple_col("bs_id", "bigserial");
+        bs_col.is_nullable = true;
+        bs_col.is_identity = false;
+
+        let mut ss_col = simple_col("ss_id", "SMALLSERIAL");
+        ss_col.is_nullable = false;
+        ss_col.is_identity = true;
+        ss_col.identity_strategy = Some(IdentityStrategy::Serial);
+
+        let create_spec = TableSpec {
+            schema: "public".to_string(),
+            name: "serial_demo".to_string(),
+            original_schema: None,
+            original_name: None,
+            columns: vec![s_col.clone(), bs_col.clone(), ss_col.clone()],
+            primary_key: vec!["s_id".to_string()],
+            primary_key_name: None,
+            foreign_keys: vec![],
+            indexes: vec![],
+            check_constraints: vec![],
+            unique_constraints: vec![],
+            comment: None,
+        };
+
+        let create_res = preview_table_diff(DbEngine::Postgres, None, &create_spec).unwrap();
+        assert!(create_res.sql.contains("\"s_id\" serial NOT NULL"));
+        assert!(create_res.sql.contains("\"bs_id\" bigserial NOT NULL"));
+        assert!(create_res.sql.contains("\"ss_id\" smallserial NOT NULL"));
+        assert!(!create_res.sql.contains("GENERATED"));
+        assert!(!create_res.sql.contains("DEFAULT 1"));
+        assert!(!create_res.sql.contains("serial NULL"));
+        assert!(!create_res.sql.contains("\"serial\""));
+
+        // ALTER TABLE ADD COLUMN with serial/bigserial/smallserial
+        let existing = TableDefinition {
+            schema: "public".to_string(),
+            name: "qa_products".to_string(),
+            columns: vec![col_info("id", "integer", false, Some("nextval('qa_products_id_seq'::regclass)"), true, true, 1)],
+            primary_key: vec!["id".to_string()],
+            foreign_keys: vec![],
+            indexes: vec![],
+            constraints: vec![],
+            triggers: vec![],
+            comment: None,
+        };
+        let mut altered = TableSpec::from_table_definition(&existing);
+        altered.columns.push(s_col);
+        altered.columns.push(bs_col);
+        altered.columns.push(ss_col);
+
+        let add_res = preview_table_diff(DbEngine::Postgres, Some(&existing), &altered).unwrap();
+        assert!(add_res.sql.contains("ADD COLUMN \"s_id\" serial NOT NULL;"));
+        assert!(add_res.sql.contains("ADD COLUMN \"bs_id\" bigserial NOT NULL;"));
+        assert!(add_res.sql.contains("ADD COLUMN \"ss_id\" smallserial NOT NULL;"));
+        assert!(!add_res.warnings.iter().any(|w| w.code == "NOT_NULL_NO_DEFAULT"));
+    }
+
+    #[test]
+    fn pg_alter_column_to_serial_bigserial_smallserial_never_emits_invalid_type_serial() {
+        let existing = TableDefinition {
+            schema: "public".to_string(),
+            name: "qa_products".to_string(),
+            columns: vec![
+                col_info("id", "integer", false, Some("nextval('qa_products_id_seq'::regclass)"), true, true, 1),
+                col_info("code", "integer", true, None, false, false, 2),
+                col_info("ext_id", "integer", false, None, false, false, 3),
+                col_info("tiny_seq", "integer", true, Some("0"), false, false, 4),
+            ],
+            primary_key: vec!["id".to_string()],
+            foreign_keys: vec![],
+            indexes: vec![],
+            constraints: vec![],
+            triggers: vec![],
+            comment: None,
+        };
+
+        let mut target = TableSpec::from_table_definition(&existing);
+        // Round-trip existing serial column unchanged as "serial" -> must be no-op!
+        target.columns[0].data_type = "serial".to_string();
+        // Change plain integer -> serial
+        target.columns[1].data_type = "serial".to_string();
+        target.columns[1].is_identity = true;
+        target.columns[1].identity_strategy = Some(IdentityStrategy::Serial);
+        // Change plain integer -> bigserial
+        target.columns[2].data_type = "bigserial".to_string();
+        target.columns[2].is_identity = true;
+        target.columns[2].identity_strategy = Some(IdentityStrategy::Serial);
+        // Change plain integer with default -> smallserial
+        target.columns[3].data_type = "smallserial".to_string();
+        target.columns[3].is_identity = true;
+        target.columns[3].identity_strategy = Some(IdentityStrategy::Serial);
+
+        let res = preview_table_diff(DbEngine::Postgres, Some(&existing), &target).unwrap();
+        let lower = res.sql.to_lowercase();
+        assert!(!lower.contains("type serial"), "must not emit TYPE serial:\n{}", res.sql);
+        assert!(!lower.contains("type \"serial\""), "must not emit TYPE \"serial\":\n{}", res.sql);
+        assert!(!lower.contains("type bigserial"), "must not emit TYPE bigserial:\n{}", res.sql);
+        assert!(!lower.contains("type smallserial"), "must not emit TYPE smallserial:\n{}", res.sql);
+        assert!(!lower.contains("::serial"), "must not emit ::serial:\n{}", res.sql);
+        assert!(!lower.contains("::bigserial"), "must not emit ::bigserial:\n{}", res.sql);
+        assert!(!lower.contains("::smallserial"), "must not emit ::smallserial:\n{}", res.sql);
+
+        // id column was already serial -> should not be altered at all
+        assert!(!res.sql.contains("ALTER COLUMN \"id\""), "existing serial should not churn:\n{}", res.sql);
+
+        // code: integer -> serial creates sequence, sets NOT NULL, sets default nextval, sets OWNED BY
+        assert!(res.sql.contains("ALTER TABLE \"public\".\"qa_products\" ALTER COLUMN \"code\" SET NOT NULL;"));
+        assert!(res.sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"qa_products_code_seq\" AS integer;"));
+        assert!(res.sql.contains("SET DEFAULT nextval('\"public\".\"qa_products_code_seq\"'::regclass);"));
+        assert!(res.sql.contains("ALTER SEQUENCE \"public\".\"qa_products_code_seq\" OWNED BY \"public\".\"qa_products\".\"code\";"));
+
+        // ext_id: integer -> bigserial alters type to bigint + creates bigint sequence
+        assert!(res.sql.contains("ALTER COLUMN \"ext_id\" TYPE bigint USING \"ext_id\"::bigint;"));
+        assert!(res.sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"qa_products_ext_id_seq\" AS bigint;"));
+
+        // tiny_seq: drops old default, alters type to smallint + creates smallint sequence
+        assert!(res.sql.contains("ALTER COLUMN \"tiny_seq\" DROP DEFAULT;"));
+        assert!(res.sql.contains("ALTER COLUMN \"tiny_seq\" TYPE smallint USING \"tiny_seq\"::smallint;"));
+        assert!(res.sql.contains("CREATE SEQUENCE IF NOT EXISTS \"public\".\"qa_products_tiny_seq_seq\" AS smallint;"));
+    }
+
+    #[test]
+    fn mssql_identity_column_always_emits_not_null() {
+        let mut id_col = simple_col("id", "int");
+        id_col.is_nullable = true; // invalid in SQL Server if emitted as IDENTITY(1,1) NULL
+        id_col.is_identity = true;
+        id_col.is_primary_key = true;
+
+        let spec = TableSpec {
+            schema: "dbo".to_string(),
+            name: "items".to_string(),
+            original_schema: None,
+            original_name: None,
+            columns: vec![id_col],
+            primary_key: vec!["id".to_string()],
+            primary_key_name: None,
+            foreign_keys: vec![],
+            indexes: vec![],
+            check_constraints: vec![],
+            unique_constraints: vec![],
+            comment: None,
+        };
+        let res = preview_table_diff(DbEngine::Mssql, None, &spec).unwrap();
+        assert!(res.sql.contains("[id] int IDENTITY(1,1) NOT NULL"));
+        assert!(!res.sql.contains("IDENTITY(1,1) NULL"));
     }
 }

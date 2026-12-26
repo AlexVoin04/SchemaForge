@@ -239,11 +239,25 @@ fn unique_equivalent(a: &UniqueConstraintSpec, b: &UniqueConstraintSpec) -> bool
     a.columns == b.columns
 }
 
-fn is_pg_serial_type(dt: &str) -> bool {
-    matches!(
-        dt.trim().to_lowercase().as_str(),
-        "serial" | "smallserial" | "bigserial" | "serial2" | "serial4" | "serial8"
-    )
+pub(crate) fn pg_serial_base_type(dt: &str) -> Option<&'static str> {
+    match dt.trim().to_lowercase().as_str() {
+        "smallserial" | "serial2" => Some("smallint"),
+        "serial" | "serial4" => Some("integer"),
+        "bigserial" | "serial8" => Some("bigint"),
+        _ => None,
+    }
+}
+
+pub(crate) fn pg_serial_canonical_type(dt: &str) -> &'static str {
+    match dt.trim().to_lowercase().as_str() {
+        "smallserial" | "serial2" | "smallint" | "int2" => "smallserial",
+        "bigserial" | "serial8" | "bigint" | "int8" => "bigserial",
+        _ => "serial",
+    }
+}
+
+pub(crate) fn is_pg_serial_type(dt: &str) -> bool {
+    pg_serial_base_type(dt).is_some()
 }
 
 /// Validates a `TableSpec`'s column types, defaults, and CHECK expressions.
@@ -356,17 +370,12 @@ pub fn diff_table(
             });
         }
 
-        let norm_old_type = normalize_data_type(engine, &old_col.data_type);
-        let norm_new_type = normalize_data_type(engine, &tcol.data_type);
-        let type_changed = norm_old_type != norm_new_type;
-
-        let nullable_changed = old_col.is_nullable != tcol.is_nullable;
-
         // Ignore default diffs on identity/serial columns (their nextval() sequence default is managed by the engine).
         let old_default_clean = normalize_comment(old_col.default_value.as_deref());
         let new_default_clean = normalize_comment(tcol.default_value.as_deref());
         let old_is_serial = engine == DbEngine::Postgres
             && (is_pg_serial_type(&old_col.data_type)
+                || old_col.identity_strategy == Some(super::models::IdentityStrategy::Serial)
                 || old_default_clean
                     .as_deref()
                     .is_some_and(|d| d.to_lowercase().starts_with("nextval(")));
@@ -374,7 +383,49 @@ pub fn diff_table(
             && (tcol.identity_strategy == Some(super::models::IdentityStrategy::Serial)
                 || is_pg_serial_type(&tcol.data_type));
 
-        let default_changed = if old_col.is_identity || tcol.is_identity || old_is_serial || new_is_serial {
+        let norm_old_raw = normalize_data_type(engine, &old_col.data_type);
+        let norm_new_raw = normalize_data_type(engine, &tcol.data_type);
+        let norm_old_type = if engine == DbEngine::Postgres {
+            pg_serial_base_type(&norm_old_raw)
+                .map(str::to_string)
+                .unwrap_or(norm_old_raw)
+        } else {
+            norm_old_raw
+        };
+        let norm_new_type = if engine == DbEngine::Postgres {
+            pg_serial_base_type(&norm_new_raw)
+                .map(str::to_string)
+                .unwrap_or(norm_new_raw)
+        } else {
+            norm_new_raw
+        };
+        let type_changed = norm_old_type != norm_new_type;
+
+        let effective_old_identity = old_col.is_identity || old_is_serial;
+        let effective_new_identity = tcol.is_identity || new_is_serial;
+        let effective_new_nullable = if effective_new_identity {
+            false
+        } else {
+            tcol.is_nullable
+        };
+        let nullable_changed = old_col.is_nullable != effective_new_nullable;
+
+        let old_identity_strategy = if old_is_serial {
+            Some(super::models::IdentityStrategy::Serial)
+        } else if effective_old_identity {
+            old_col.identity_strategy
+        } else {
+            None
+        };
+        let new_identity_strategy = if new_is_serial {
+            Some(super::models::IdentityStrategy::Serial)
+        } else if effective_new_identity {
+            tcol.identity_strategy.or(old_identity_strategy)
+        } else {
+            None
+        };
+
+        let default_changed = if effective_old_identity || effective_new_identity {
             false
         } else {
             match (old_default_clean.as_deref(), new_default_clean.as_deref()) {
@@ -384,7 +435,11 @@ pub fn diff_table(
             }
         };
 
-        let identity_changed = old_col.is_identity != tcol.is_identity;
+        let identity_changed = effective_old_identity != effective_new_identity
+            || (engine == DbEngine::Postgres
+                && effective_old_identity
+                && effective_new_identity
+                && old_identity_strategy != new_identity_strategy);
 
         let old_comment = normalize_comment(old_col.comment.as_deref());
         let new_comment = normalize_comment(tcol.comment.as_deref());
@@ -398,7 +453,7 @@ pub fn diff_table(
                 new_type: tcol.data_type.clone(),
                 type_changed,
                 old_nullable: old_col.is_nullable,
-                new_nullable: tcol.is_nullable,
+                new_nullable: effective_new_nullable,
                 nullable_changed,
                 old_default: old_default_clean,
                 new_default: new_default_clean,
@@ -407,10 +462,11 @@ pub fn diff_table(
                     .get(old_name)
                     .cloned()
                     .flatten(),
-                old_identity: old_col.is_identity,
-                new_identity: tcol.is_identity,
+                old_identity: effective_old_identity,
+                new_identity: effective_new_identity,
                 identity_changed,
-                identity_strategy: tcol.identity_strategy,
+                old_identity_strategy,
+                identity_strategy: new_identity_strategy,
                 old_comment,
                 new_comment,
                 comment_changed,
