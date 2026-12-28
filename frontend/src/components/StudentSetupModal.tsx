@@ -24,6 +24,12 @@ import type {
   StudentSetupApplyResponse,
   StudentSetupPreviewResponse,
 } from '../types/api';
+import {
+  canSubmitStudentSetup,
+  filterStudentSetupDatabases,
+  getStudentSetupDbStats,
+  selectOpenDatabaseNames,
+} from '../utils/pgPermissions';
 import { Badge, Button, inputClasses } from './ui';
 
 interface StudentSetupModalProps {
@@ -117,6 +123,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
     return selectableLogins;
   });
   const [search, setSearch] = useState('');
+  const [dbSearch, setDbSearch] = useState('');
   const [removeDbCreator, setRemoveDbCreator] = useState(true);
   const [grantCreateAnyDb, setGrantCreateAnyDb] = useState(true);
   const [denyViewAnyDb, setDenyViewAnyDb] = useState(false);
@@ -130,17 +137,14 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
   const [applyResult, setApplyResult] = useState<StudentSetupApplyResponse | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Keep selected logins valid if roles reload
+  // Keep selected logins valid if roles reload (without overwriting an intentionally empty selection)
   useEffect(() => {
     setSelectedLogins((prev) => {
       const allowed = new Set(selectableLogins);
       const filtered = prev.filter((name) => allowed.has(name));
-      if (initialSelectedLogins && initialSelectedLogins.length > 0) {
-        return filtered;
-      }
-      return filtered.length > 0 ? filtered : selectableLogins;
+      return filtered.length === prev.length ? prev : filtered;
     });
-  }, [selectableLogins, initialSelectedLogins]);
+  }, [selectableLogins]);
 
   const filteredLogins = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -148,7 +152,29 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
     return loginRoles.filter((r) => r.name.toLowerCase().includes(q));
   }, [loginRoles, search]);
 
+  const filteredUserDatabases = useMemo(
+    () => filterStudentSetupDatabases(userDatabases, dbSearch),
+    [userDatabases, dbSearch],
+  );
+
+  const dbStats = useMemo(
+    () => getStudentSetupDbStats(userDatabases, revokeDbs),
+    [userDatabases, revokeDbs],
+  );
+
+  const canSubmit = canSubmitStudentSetup({
+    engine: connection.engine,
+    selectedLoginsCount: selectedLogins.length,
+    selectedRevokeDbsCount: revokeDbs.length,
+  });
+
   const fetchPreview = useCallback(async () => {
+    if (!canSubmit) {
+      setPreview(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
     setPreviewLoading(true);
     setPreviewError(null);
     try {
@@ -168,6 +194,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
       setPreviewLoading(false);
     }
   }, [
+    canSubmit,
     connection.id,
     isPg,
     roleName,
@@ -188,7 +215,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
   }, [fetchPreview]);
 
   const handleApply = async () => {
-    if (applying) return;
+    if (applying || !canSubmit) return;
     setApplying(true);
     setPreviewError(null);
     setApplyResult(null);
@@ -202,6 +229,10 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
         revokePublicConnectDatabases: isPg ? revokeDbs : [],
       });
       setApplyResult(res);
+      if (isPg && res.ok && res.revokedDatabases && res.revokedDatabases.length > 0) {
+        const closedSet = new Set(res.revokedDatabases);
+        setRevokeDbs((prev) => prev.filter((name) => !closedSet.has(name)));
+      }
       await onApplied();
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : t('common.error'));
@@ -446,32 +477,94 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                 </label>
 
                 {userDatabases.length > 0 && (
-                  <div>
-                    <div className="mb-1.5 font-medium text-[var(--text-secondary)]">
-                      {t('admin.studentSetupPgRevokePublicDbs')}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-medium text-[var(--text-secondary)] tabular-nums">
+                        {t('admin.studentSetupPgRevokePublicDbs')}{' '}
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {t('admin.studentSetupDbStats', dbStats)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <div className="relative">
+                          <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                          <input
+                            type="text"
+                            value={dbSearch}
+                            onChange={(e) => setDbSearch(e.target.value)}
+                            placeholder={t('admin.studentSetupDbSearchPlaceholder')}
+                            className={inputClasses('h-6 pl-7 pr-2.5 w-40')}
+                          />
+                        </div>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => setRevokeDbs(selectOpenDatabaseNames(userDatabases))}
+                        >
+                          {t('admin.studentSetupDbSelectAllOpen')}
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => setRevokeDbs([])}
+                        >
+                          {t('erd.selectNone')}
+                        </Button>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {userDatabases.map((db) => {
-                        const checked = revokeDbs.includes(db.name);
-                        return (
-                          <label
-                            key={db.name}
-                            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 font-mono text-[11px] transition-colors ${
-                              checked
-                                ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
-                                : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleRevokeDb(db.name)}
-                              className="h-3 w-3 rounded-[var(--radius-sm)] accent-[var(--accent)]"
-                            />
-                            <span>{db.name}</span>
-                          </label>
-                        );
-                      })}
+
+                    <div className="max-h-52 overflow-y-auto rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-canvas)] p-2">
+                      {filteredUserDatabases.length === 0 ? (
+                        <div className="py-3 text-center text-[11px] text-[var(--text-muted)]">
+                          {t('admin.studentSetupDbNoMatch')}
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5">
+                          {filteredUserDatabases.map((db) => {
+                            const checked = revokeDbs.includes(db.name);
+                            const isClosed = db.publicConnectAllowed === false;
+                            const isOpen = db.publicConnectAllowed === true;
+                            const ownerTitle = db.ownerName
+                              ? t('admin.studentSetupDbOwnerTooltip', { owner: db.ownerName })
+                              : undefined;
+                            return (
+                              <label
+                                key={db.name}
+                                title={ownerTitle}
+                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 font-mono text-[11px] transition-colors ${
+                                  checked
+                                    ? 'border-[var(--accent)] bg-[var(--accent-subtle)] text-[var(--text)]'
+                                    : isClosed
+                                      ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+                                      : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleRevokeDb(db.name)}
+                                  className="h-3 w-3 rounded-[var(--radius-sm)] accent-[var(--accent)]"
+                                />
+                                <span>{db.name}</span>
+                                {isOpen && (
+                                  <Badge tone="neutral" className="font-sans text-[9px] py-0 px-1">
+                                    {t('admin.studentSetupDbStatusOpen')}
+                                  </Badge>
+                                )}
+                                {isClosed && (
+                                  <Badge
+                                    tone="neutral"
+                                    className="font-sans text-[9px] py-0 px-1 text-[var(--text-muted)] opacity-80"
+                                  >
+                                    <Lock className="h-2.5 w-2.5" />
+                                    {t('admin.studentSetupDbStatusClosed')}
+                                  </Badge>
+                                )}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -488,10 +581,15 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                 </span>
                 {preview && (
                   <Badge tone="neutral" className="tabular-nums">
-                    {t('admin.studentSetupSummary', {
-                      logins: preview.affectedLogins.length,
-                      removed: preview.dbcreatorRemovals.length,
-                    })}
+                    {isPg
+                      ? t('admin.studentSetupSummaryPg', {
+                          logins: preview.affectedLoginsCount ?? preview.affectedLogins.length,
+                          revoked: preview.revokedDatabasesCount ?? preview.revokedDatabases.length,
+                        })
+                      : t('admin.studentSetupSummary', {
+                          logins: preview.affectedLoginsCount ?? preview.affectedLogins.length,
+                          removed: preview.dbcreatorRemovals.length,
+                        })}
                   </Badge>
                 )}
               </div>
@@ -500,7 +598,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                   variant="secondary"
                   size="xs"
                   onClick={() => void fetchPreview()}
-                  disabled={previewLoading}
+                  disabled={previewLoading || !canSubmit}
                 >
                   {previewLoading ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -549,10 +647,19 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
                   <AlertTriangle className="h-4 w-4 text-[var(--warning)]" />
                 )}
                 <span className="tabular-nums">
-                  {t('admin.studentSetupAppliedSummary', {
-                    ok: applyResult.succeededSteps,
-                    fail: applyResult.failedSteps,
-                  })}
+                  {isPg
+                    ? t('admin.studentSetupAppliedSummaryPg', {
+                        ok: applyResult.succeededSteps,
+                        fail: applyResult.failedSteps,
+                        revoked:
+                          applyResult.revokedDatabasesCount ??
+                          applyResult.revokedDatabases?.length ??
+                          0,
+                      })
+                    : t('admin.studentSetupAppliedSummary', {
+                        ok: applyResult.succeededSteps,
+                        fail: applyResult.failedSteps,
+                      })}
                 </span>
               </div>
               <div className="max-h-40 space-y-1 overflow-y-auto font-mono text-[11px]">
@@ -582,7 +689,7 @@ export const StudentSetupModal: React.FC<StudentSetupModalProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={applying || !preview || preview.statements.length === 0}
+            disabled={applying || !canSubmit || !preview || preview.statements.length === 0}
             onClick={() => void handleApply()}
           >
             {applying ? (

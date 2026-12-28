@@ -188,11 +188,14 @@ export interface DatabaseInfo {
   hasAccess: boolean;
   isOwner: boolean;
   ownerName?: string;
+  publicConnectAllowed?: boolean;
+  onlyPublicConnect?: boolean;
 }
 
 export interface SchemaInfo {
   name: string;
   isSystem: boolean;
+  canCreate?: boolean;
 }
 
 export interface TableInfo {
@@ -652,6 +655,7 @@ export type ScriptStreamEvent =
       rowsAffected: number;
       resultRows: number;
       executionTimeMs: number;
+      messages?: QueryMessage[];
     }
   | {
       type: 'batchError';
@@ -738,6 +742,10 @@ export interface StudentSetupPreviewResponse {
   dbcreatorRemovals: string[];
   skippedLogins: StudentSetupSkippedLogin[];
   revokedDatabases: string[];
+  affectedLoginsCount?: number;
+  skippedLoginsCount?: number;
+  revokedDatabasesCount?: number;
+  totalStatementsCount?: number;
 }
 
 export interface StudentSetupStepResult {
@@ -751,6 +759,8 @@ export interface StudentSetupApplyResponse {
   roleName: string;
   affectedLogins: string[];
   skippedLogins: StudentSetupSkippedLogin[];
+  revokedDatabases?: string[];
+  revokedDatabasesCount?: number;
   succeededSteps: number;
   failedSteps: number;
   steps: StudentSetupStepResult[];

@@ -740,10 +740,25 @@ export const ObjectExplorer: React.FC = () => {
                       });
                     };
 
+                    const isPublicOnly =
+                      conn.engine === 'postgres' &&
+                      !db.isSystem &&
+                      hasAccess &&
+                      db.onlyPublicConnect === true;
+                    const dbTooltip = !hasAccess
+                      ? t('workspace.explorerNoAccessTooltip')
+                      : isPublicOnly
+                        ? db.ownerName
+                          ? t('workspace.explorerPublicOnlyWithOwnerTooltip', {
+                              owner: db.ownerName,
+                            })
+                          : t('workspace.explorerPublicOnlyTooltip')
+                        : undefined;
+
                     return (
                       <div key={db.name}>
                         <div
-                          title={!hasAccess ? t('workspace.explorerNoAccessTooltip') : undefined}
+                          title={dbTooltip}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             setCtxMenu({
@@ -783,7 +798,9 @@ export const ObjectExplorer: React.FC = () => {
                                 ? 'text-[var(--text-muted)]'
                                 : db.name === conn.database
                                   ? 'text-[var(--accent)]'
-                                  : 'text-[var(--text-secondary)]'
+                                  : isPublicOnly
+                                    ? 'text-[var(--text-muted)]'
+                                    : 'text-[var(--text-secondary)]'
                             }`}
                           />
                           <span
@@ -794,11 +811,21 @@ export const ObjectExplorer: React.FC = () => {
                           >
                             {db.name}
                           </span>
+                          {isPublicOnly && (
+                            <span className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] uppercase text-[var(--text-muted)]">
+                              {t('workspace.explorerPublicOnlyBadge')}
+                            </span>
+                          )}
                         </div>
 
                         {/* Schemas */}
                         {dbOpen && (
                           <div className="ml-3 border-l border-[var(--border-subtle)] pl-1">
+                            {schemas.length === 0 && !loadingKeys[dbKey] && (
+                              <div className="px-2 py-0.5 text-[11px] italic text-[var(--text-muted)]">
+                                {t('workspace.explorerNoItems')}
+                              </div>
+                            )}
                             {schemas.map((sc) => {
                               const scKey = `schema:${conn.id}:${db.name}:${sc.name}`;
                               const scOpen = !!expanded[scKey];

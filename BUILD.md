@@ -63,6 +63,8 @@ target\release\schemaforge.exe
 
 При необходимости положите файл `presets.json` рядом с `schemaforge.exe` (на основе `presets.example.json`) — приложение автоматически подхватит его при старте.
 
+> **Примечание (PostgreSQL):** в `schemaforge.exe` политика автоматической изоляции новых баз данных `PG_AUTO_REVOKE_PUBLIC_CONNECT` по умолчанию имеет значение `all` (выполняется `REVOKE CONNECT ON DATABASE ... FROM PUBLIC` после `CREATE DATABASE`). При необходимости значение (`all` / `non_superuser` / `off`) задаётся через переменную окружения Windows — файл `.env` относится только к Docker Compose.
+
 ---
 
 ### 2.3 Вариант B — Per-user NSIS-установщик (без UAC и прав администратора)
@@ -131,6 +133,7 @@ Copy-Item .env.example .env
 | `ALLOWED_DB_HOSTS` | *(пусто)* | Белый список хостов/IP/CIDR (`10.20.0.10,10.20.0.0/24`) |
 | `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
 | `COOKIE_SECURE` | `false` | Установите `true` за HTTPS reverse-proxy |
+| `PG_AUTO_REVOKE_PUBLIC_CONNECT` | `all` | Автоматический `REVOKE CONNECT ON DATABASE ... FROM PUBLIC` после SQL `CREATE DATABASE` в PostgreSQL (`all` / `non_superuser` / `off`) |
 | `RUST_LOG` | `info` | Уровень логирования (`error`, `warn`, `info`, `debug`) |
 
 **Режим A — локальная сборка из исходников** (`SCHEMAFORGE_REGISTRY=` пусто в `.env`):
@@ -175,6 +178,7 @@ curl.exe http://localhost:8080/api/health
 | `SESSION_TTL_SECS` | `3600` | Время жизни неактивной сессии в секундах |
 | `COOKIE_SECURE` | `false` | Поставьте `true` за HTTPS reverse-proxy |
 | `CORS_ORIGINS` | *(пусто)* | Дополнительные разрешённые Origin через запятую |
+| `PG_AUTO_REVOKE_PUBLIC_CONNECT` | `all` | Автоматический `REVOKE CONNECT ON DATABASE ... FROM PUBLIC` после SQL `CREATE DATABASE` в PostgreSQL (`all` / `non_superuser` / `off`) |
 | `RUST_LOG` | `info` | Уровень логирования (`error`, `warn`, `info`, `debug`) |
 
 ### 3.3 Настройка `presets.json` для учебной аудитории
