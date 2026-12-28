@@ -6,7 +6,7 @@
 
 ---
 
-## [Unreleased]
+## [0.2.2] - 2026-12-28
 
 ### Безопасность
 - **Автоизоляция новых баз данных PostgreSQL (`PG_AUTO_REVOKE_PUBLIC_CONNECT`):** после выполнения SQL `CREATE DATABASE` (в SQL-редакторе и при запуске `.sql`-скриптов) автоматически выполняется `REVOKE CONNECT ON DATABASE ... FROM PUBLIC;` (режимы `all` / `non_superuser` / `off`, по умолчанию `all`). Последующий явный `GRANT CONNECT ... TO PUBLIC;` в том же скрипте корректно оставляет учебную БД открытой.

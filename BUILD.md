@@ -84,14 +84,14 @@ cargo tauri build
 
 **Готовый установщик:**
 ```text
-target\release\bundle\nsis\SchemaForge_0.2.1_x64-setup.exe
+target\release\bundle\nsis\SchemaForge_0.2.2_x64-setup.exe
 ```
 
 ---
 
 ### 2.4 Проверка работы без прав администратора
 
-1. На иконках `SchemaForge_0.2.1_x64-setup.exe` и `schemaforge.exe` не должно быть значка щита UAC.
+1. На иконках `SchemaForge_0.2.2_x64-setup.exe` и `schemaforge.exe` не должно быть значка щита UAC.
 2. Под обычной учётной записью Windows (Standard User) установщик ставится в `%LOCALAPPDATA%\SchemaForge` без запроса пароля администратора.
 3. Локальный API-сервер привязывается к `127.0.0.1:0` (не открывает внешний порт и не требует правил Windows Firewall / `urlacl`).
 4. Доступ к локальному API защищён одноразовым 256-битным токеном `X-SchemaForge-Token`.
@@ -127,7 +127,7 @@ Copy-Item .env.example .env
 | Переменная | По умолчанию | Описание |
 | --- | --- | --- |
 | `SCHEMAFORGE_REGISTRY` | *(пусто)* | Пусто = локальный образ `schemaforge:<tag>`; `ghcr.io/alexvoin04` = готовый образ из GHCR |
-| `SCHEMAFORGE_TAG` | `latest` | Тег Docker-образа (например, `latest` или `0.2.1`) |
+| `SCHEMAFORGE_TAG` | `latest` | Тег Docker-образа (например, `latest` или `0.2.2`) |
 | `SCHEMAFORGE_PORT` | `8080` | Порт на хосте (`http://localhost:<порт>`) |
 | `PRESETS_HOST_PATH` | `./presets.example.json` | Путь к файлу пресетов на хосте (монтируется в `/app/presets.json:ro`) |
 | `ALLOWED_DB_HOSTS` | *(пусто)* | Белый список хостов/IP/CIDR (`10.20.0.10,10.20.0.0/24`) |
@@ -219,7 +219,7 @@ curl.exe http://localhost:8080/api/health
 ```yaml
 services:
   schemaforge:
-    image: ${SCHEMAFORGE_REGISTRY:-ghcr.io/alexvoin04}/schemaforge:${SCHEMAFORGE_TAG:-0.2.1}
+    image: ${SCHEMAFORGE_REGISTRY:-ghcr.io/alexvoin04}/schemaforge:${SCHEMAFORGE_TAG:-0.2.2}
     container_name: schemaforge-lab
     restart: unless-stopped
     ports:
@@ -354,7 +354,7 @@ docker build -t schemaforge:latest .
 
 ### 7.2 Коммит, создание тега и публикация (PowerShell 5.1)
 
-Выполните команды **построчно** (подставьте нужную версию вместо `0.2.1`):
+Выполните команды **построчно** (подставьте нужную версию вместо `0.2.2`):
 
 ```powershell
 git checkout main
@@ -366,18 +366,18 @@ git status
 
 ```powershell
 git add Cargo.toml Cargo.lock crates/desktop/tauri.conf.json frontend/package.json frontend/package-lock.json
-git commit -m "chore(release): bump version to 0.2.1"
+git commit -m "chore(release): bump version to 0.2.2"
 ```
 
 Отправьте `main`, создайте тег и запушьте его в GitHub (именно пуш тега запускает `Release`):
 
 ```powershell
 git push origin main
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
-> Для пререлиза используйте SemVer-суффикс, например `v0.2.1-rc.1` (тогда релиз пометится как **Pre-release**, а Docker-тег `:latest` не будет перезаписан).
+> Для пререлиза используйте SemVer-суффикс, например `v0.2.2-rc.1` (тогда релиз пометится как **Pre-release**, а Docker-тег `:latest` не будет перезаписан).
 
 ### 7.3 Однократная настройка в интерфейсе GitHub
 
@@ -398,4 +398,4 @@ docker compose -f docker-compose.ghcr.yml pull
 docker compose -f docker-compose.ghcr.yml up -d
 ```
 
-В файле `.env` при необходимости укажите `PRESETS_HOST_PATH=./presets.json`, нужный порт (`SCHEMAFORGE_PORT`) и тег релиза (`SCHEMAFORGE_TAG=0.2.1`). После запуска откройте в браузере **`http://localhost:8080`** (или `http://<IP-сервера>:8080`).
+В файле `.env` при необходимости укажите `PRESETS_HOST_PATH=./presets.json`, нужный порт (`SCHEMAFORGE_PORT`) и тег релиза (`SCHEMAFORGE_TAG=0.2.2`). После запуска откройте в браузере **`http://localhost:8080`** (или `http://<IP-сервера>:8080`).
