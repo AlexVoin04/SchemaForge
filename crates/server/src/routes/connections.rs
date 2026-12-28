@@ -8,8 +8,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use schemaforge_db_core::{
-    create_driver, ConnectionConfig, DbEngine, ExplainOptions, ExplainResult, MssqlAuthMode,
-    QueryOptions, QueryResult, SecretString, ServerInfo, SslMode,
+    create_driver_with_pg_policy, ConnectionConfig, DbEngine, ExplainOptions, ExplainResult,
+    MssqlAuthMode, QueryOptions, QueryResult, SecretString, ServerInfo, SslMode,
 };
 
 use crate::auth::{build_session_cookie, extract_session_token};
@@ -223,7 +223,12 @@ pub async fn test_connection(
         "testing database connection"
     );
 
-    let driver = create_driver(resolved.config, &state.config.allowed_hosts).await?;
+    let driver = create_driver_with_pg_policy(
+        resolved.config,
+        &state.config.allowed_hosts,
+        state.config.pg_auto_revoke_public_connect,
+    )
+    .await?;
     let info_res = driver.test_connection().await;
     let _ = driver.close().await;
 
@@ -263,7 +268,12 @@ pub async fn create_connection(
         "establishing database connection"
     );
 
-    let driver = create_driver(resolved.config, &state.config.allowed_hosts).await?;
+    let driver = create_driver_with_pg_policy(
+        resolved.config,
+        &state.config.allowed_hosts,
+        state.config.pg_auto_revoke_public_connect,
+    )
+    .await?;
     let server_info = match driver.test_connection().await {
         Ok(info) => info,
         Err(err) => {

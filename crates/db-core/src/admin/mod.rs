@@ -118,7 +118,7 @@ impl fmt::Debug for CreateRoleRequest {
 pub struct StudentSetupRequest {
     #[serde(default)]
     pub role_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "logins")]
     pub target_logins: Vec<String>,
     #[serde(default = "default_true")]
     pub remove_db_creator: bool,
@@ -148,6 +148,14 @@ pub struct StudentSetupPreviewResponse {
     pub dbcreator_removals: Vec<String>,
     pub skipped_logins: Vec<StudentSetupSkippedLogin>,
     pub revoked_databases: Vec<String>,
+    #[serde(default)]
+    pub affected_logins_count: usize,
+    #[serde(default)]
+    pub skipped_logins_count: usize,
+    #[serde(default)]
+    pub revoked_databases_count: usize,
+    #[serde(default)]
+    pub total_statements_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +174,10 @@ pub struct StudentSetupApplyResponse {
     pub role_name: String,
     pub affected_logins: Vec<String>,
     pub skipped_logins: Vec<StudentSetupSkippedLogin>,
+    #[serde(default)]
+    pub revoked_databases: Vec<String>,
+    #[serde(default)]
+    pub revoked_databases_count: usize,
     pub succeeded_steps: usize,
     pub failed_steps: usize,
     pub steps: Vec<StudentSetupStepResult>,
@@ -843,6 +855,19 @@ pub fn build_student_setup_plan(
             }
         }
         DbEngine::Postgres => {
+            let has_any_logins = req.target_logins.iter().any(|s| !s.trim().is_empty());
+            let has_any_revoke_dbs = req
+                .revoke_public_connect_databases
+                .iter()
+                .any(|s| !s.trim().is_empty());
+
+            if !has_any_logins && !has_any_revoke_dbs {
+                return Err(DbError::InvalidConfig(
+                    "Select at least one student role or at least one database to revoke PUBLIC CONNECT"
+                        .to_string(),
+                ));
+            }
+
             let create_db_clause = if req.grant_create_any_db {
                 "CREATEDB"
             } else {
@@ -866,18 +891,29 @@ pub fn build_student_setup_plan(
                 if matches!(lower.as_str(), "postgres" | "template0" | "template1") {
                     continue;
                 }
-                if seen_dbs.contains(&lower) {
+                if seen_dbs.iter().any(|s| s == db) {
                     continue;
                 }
-                seen_dbs.push(lower);
+                seen_dbs.push(db.to_string());
                 let q_db = quote_identifier(DbEngine::Postgres, db)?;
                 statements.push(format!("REVOKE CONNECT ON DATABASE {q_db} FROM PUBLIC;"));
                 revoked_databases.push(db.to_string());
+            }
+
+            if !has_any_logins && revoked_databases.is_empty() {
+                return Err(DbError::InvalidConfig(
+                    "No non-system databases selected to revoke PUBLIC CONNECT".to_string(),
+                ));
             }
         }
     }
 
     let sql = statements.join("\n");
+    let affected_logins_count = affected_logins.len();
+    let skipped_logins_count = skipped_logins.len();
+    let revoked_databases_count = revoked_databases.len();
+    let total_statements_count = statements.len();
+
     Ok(StudentSetupPreviewResponse {
         engine,
         role_name,
@@ -887,6 +923,10 @@ pub fn build_student_setup_plan(
         dbcreator_removals,
         skipped_logins,
         revoked_databases,
+        affected_logins_count,
+        skipped_logins_count,
+        revoked_databases_count,
+        total_statements_count,
     })
 }
 
@@ -1286,6 +1326,10 @@ mod tests {
         assert_eq!(plan.affected_logins, vec!["stud_a"]);
         assert_eq!(plan.skipped_logins.len(), 3);
         assert_eq!(plan.revoked_databases, vec!["lab_db_1", "lab_db_2"]);
+        assert_eq!(plan.affected_logins_count, 1);
+        assert_eq!(plan.skipped_logins_count, 3);
+        assert_eq!(plan.revoked_databases_count, 2);
+        assert_eq!(plan.total_statements_count, 3);
         assert!(plan
             .sql
             .contains("ALTER ROLE \"stud_a\" WITH LOGIN CREATEDB NOSUPERUSER NOCREATEROLE;"));
@@ -1296,6 +1340,65 @@ mod tests {
             .sql
             .contains("REVOKE CONNECT ON DATABASE \"lab_db_2\" FROM PUBLIC;"));
         assert!(!plan.sql.contains("DATABASE \"postgres\""));
+    }
+
+    #[test]
+    fn student_setup_postgres_allows_empty_logins_when_revoking_databases_and_rejects_both_empty() {
+        // 1. Valid: empty logins + selected databases to close
+        let req_only_dbs: StudentSetupRequest = serde_json::from_value(serde_json::json!({
+            "logins": [],
+            "revokePublicConnectDatabases": ["shopdb", "ShopDB", "shopdb", "postgres", "template1"]
+        }))
+        .unwrap();
+        let plan = build_student_setup_plan(DbEngine::Postgres, &req_only_dbs, "postgres", &[])
+            .unwrap();
+        assert!(plan.affected_logins.is_empty());
+        assert_eq!(plan.affected_logins_count, 0);
+        assert_eq!(plan.skipped_logins_count, 0);
+        assert_eq!(plan.revoked_databases, vec!["shopdb", "ShopDB"]);
+        assert_eq!(plan.revoked_databases_count, 2);
+        assert_eq!(plan.total_statements_count, 2);
+        assert_eq!(
+            plan.statements,
+            vec![
+                "REVOKE CONNECT ON DATABASE \"shopdb\" FROM PUBLIC;",
+                "REVOKE CONNECT ON DATABASE \"ShopDB\" FROM PUBLIC;"
+            ]
+        );
+
+        // 2. Invalid: both logins and revokePublicConnectDatabases empty -> InvalidConfig (400)
+        let empty_err = build_student_setup_plan(
+            DbEngine::Postgres,
+            &StudentSetupRequest {
+                role_name: None,
+                target_logins: vec![],
+                remove_db_creator: true,
+                grant_create_any_db: true,
+                deny_view_any_db: false,
+                revoke_public_connect_databases: vec![],
+            },
+            "postgres",
+            &[],
+        )
+        .expect_err("empty logins and empty databases must fail validation");
+        assert!(matches!(empty_err, DbError::InvalidConfig(_)));
+
+        // 3. Invalid: empty logins and only system databases -> InvalidConfig (400)
+        let sys_only_err = build_student_setup_plan(
+            DbEngine::Postgres,
+            &StudentSetupRequest {
+                role_name: None,
+                target_logins: vec![],
+                remove_db_creator: true,
+                grant_create_any_db: true,
+                deny_view_any_db: false,
+                revoke_public_connect_databases: vec!["postgres".into(), "template1".into()],
+            },
+            "postgres",
+            &[],
+        )
+        .expect_err("only system databases without logins must fail validation");
+        assert!(matches!(sys_only_err, DbError::InvalidConfig(_)));
     }
 
     #[test]

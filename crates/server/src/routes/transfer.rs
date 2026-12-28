@@ -24,8 +24,8 @@ use schemaforge_db_core::{
     infer_columns, parse_import_bytes, quote_identifier, quote_qualified_name, split_batches,
     topological_sort_tables, BulkInsertProgress, CellValue, ColumnInfo, ColumnMeta, ColumnSpec,
     DatabaseDriver, DbEngine, DbError, ExportFormat, ExportRequest, ExportSource, ImportFormat,
-    ImportParseOptions, ImportPreviewResult, JsonExportMode, QueryOptions, RowStreamEvent,
-    SqlExportMode, TableDefinition, TableSpec, TextEncoding, XlsxExportWriter,
+    ImportParseOptions, ImportPreviewResult, JsonExportMode, QueryMessage, QueryOptions,
+    RowStreamEvent, SqlExportMode, TableDefinition, TableSpec, TextEncoding, XlsxExportWriter,
 };
 
 use crate::auth::extract_session_token;
@@ -1333,6 +1333,8 @@ enum ScriptStreamEvent {
         result_rows: usize,
         #[serde(rename = "executionTimeMs")]
         execution_time_ms: u64,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<QueryMessage>,
     },
     BatchError {
         #[serde(rename = "batchIndex")]
@@ -1478,6 +1480,7 @@ pub async fn execute_sql_script(
             let mut batch_failed = false;
             let mut batch_affected = 0u64;
             let mut batch_result_rows = 0usize;
+            let mut batch_messages: Vec<QueryMessage> = Vec::new();
 
             let opts = QueryOptions {
                 query_id: None,
@@ -1489,6 +1492,7 @@ pub async fn execute_sql_script(
                 Ok(res) => {
                     batch_affected = batch_affected.saturating_add(res.total_rows_affected);
                     batch_result_rows += res.result_sets.iter().map(|r| r.row_count).sum::<usize>();
+                    batch_messages = res.messages;
                 }
                 Err(err) => {
                     batch_failed = true;
@@ -1542,6 +1546,7 @@ pub async fn execute_sql_script(
                         rows_affected: batch_affected,
                         result_rows: batch_result_rows,
                         execution_time_ms: step_start.elapsed().as_millis() as u64,
+                        messages: batch_messages,
                     }),
                 )
                 .await;

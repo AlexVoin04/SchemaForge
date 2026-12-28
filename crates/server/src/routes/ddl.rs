@@ -8,8 +8,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use schemaforge_db_core::{
-    generate_full_create_ddl, preview_diagram_diff, preview_table_diff, DatabaseDriver, DbError,
-    DdlApplyResult, DdlPreviewResult, TableDefinition, TableRef, TableSpec,
+    generate_full_create_ddl, preview_diagram_diff, preview_table_diff, DatabaseDriver, DbEngine,
+    DbError, DdlApplyResult, DdlPreviewResult, TableDefinition, TableRef, TableSpec,
 };
 
 use crate::auth::extract_session_token;
@@ -295,6 +295,21 @@ pub async fn apply_ddl_for_connection(
     Ok(Json(result))
 }
 
+/// Keeps only FK edges whose source and target tables are both present in the filtered
+/// accessible table list (prevents leaking names/structure of inaccessible PostgreSQL tables).
+pub(crate) fn filter_erd_foreign_keys_to_accessible(tables: &mut [TableDefinition]) {
+    let accessible: BTreeSet<(String, String)> = tables
+        .iter()
+        .map(|t| (t.schema.clone(), t.name.clone()))
+        .collect();
+    for table in tables {
+        table.foreign_keys.retain(|fk| {
+            accessible.contains(&(fk.source_schema.clone(), fk.source_table.clone()))
+                && accessible.contains(&(fk.target_schema.clone(), fk.target_table.clone()))
+        });
+    }
+}
+
 pub async fn get_schema_erd(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -306,8 +321,14 @@ pub async fn get_schema_erd(
     let table_infos = driver.list_tables(db, &schema).await?;
     let mut tables = Vec::with_capacity(table_infos.len());
     for info in table_infos {
-        let def = driver.get_table_details(db, &info.schema, &info.name).await?;
-        tables.push(def);
+        match driver.get_table_details(db, &info.schema, &info.name).await {
+            Ok(def) => tables.push(def),
+            Err(DbError::PermissionDenied(_)) => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    if driver.engine() == DbEngine::Postgres {
+        filter_erd_foreign_keys_to_accessible(&mut tables);
     }
     Ok(Json(ErdSchemaResponse { schema, tables }))
 }

@@ -171,7 +171,9 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::config::{PresetServer, PresetsConfig};
-    use schemaforge_db_core::{AllowedHosts, DbEngine, MssqlAuthMode, SslMode};
+    use schemaforge_db_core::{
+        AllowedHosts, DbEngine, MssqlAuthMode, PgAutoRevokePolicy, SslMode,
+    };
 
     fn test_state(mode: ServerMode, presets: PresetsConfig) -> AppState {
         let config = ServerConfig {
@@ -184,6 +186,7 @@ mod tests {
             session_ttl_secs: 3600,
             cookie_secure: false,
             cors_origins: vec![],
+            pg_auto_revoke_public_connect: PgAutoRevokePolicy::All,
         };
         let presets_store = config.build_presets_store();
         AppState {
@@ -1656,6 +1659,7 @@ mod tests {
             session_ttl_secs: 3600,
             cookie_secure: false,
             cors_origins: vec![],
+            pg_auto_revoke_public_connect: PgAutoRevokePolicy::All,
         };
         let presets_arc = Arc::new(RwLock::new(config.build_presets_store()));
         let state = AppState {
@@ -2104,6 +2108,7 @@ mod tests {
             session_ttl_secs: 3600,
             cookie_secure: false,
             cors_origins: vec![],
+            pg_auto_revoke_public_connect: PgAutoRevokePolicy::All,
         };
         let state = AppState {
             presets: Arc::new(RwLock::new(config.build_presets_store())),
@@ -2523,5 +2528,364 @@ mod tests {
         assert!(!ok_ms_text.contains("RealOldMs#1"));
         assert!(!ok_ms_text.contains("BrandNewMs#2"));
         assert_eq!(*mssql_updated.lock().await, vec!["BrandNewMs#2".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn pg_student_setup_empty_logins_and_erd_permission_filtering() {
+        use async_trait::async_trait;
+        use schemaforge_db_core::{
+            ColumnInfo, ConnectionCapabilities, DatabaseDriver, DatabaseInfo, DbError,
+            ForeignKeyInfo, QueryOptions, QueryResult, SchemaInfo, ServerInfo,
+            StudentSetupStepResult, TableDefinition, TableInfo,
+        };
+
+        struct PgSecurityMockDriver;
+
+        #[async_trait]
+        impl DatabaseDriver for PgSecurityMockDriver {
+            fn engine(&self) -> DbEngine {
+                DbEngine::Postgres
+            }
+
+            async fn test_connection(&self) -> Result<ServerInfo, DbError> {
+                Ok(ServerInfo {
+                    engine: DbEngine::Postgres,
+                    version: "PostgreSQL 16 Mock".into(),
+                    database: "college_db".into(),
+                    current_user: "postgres".into(),
+                    latency_ms: 1,
+                })
+            }
+
+            async fn execute_query(
+                &self,
+                _sql: &str,
+                _options: QueryOptions,
+            ) -> Result<QueryResult, DbError> {
+                Err(DbError::Unsupported("mock".into()))
+            }
+
+            async fn cancel_query(&self, _query_id: &str) -> Result<bool, DbError> {
+                Ok(false)
+            }
+
+            async fn close(&self) -> Result<(), DbError> {
+                Ok(())
+            }
+
+            async fn get_capabilities(&self) -> Result<ConnectionCapabilities, DbError> {
+                Ok(ConnectionCapabilities {
+                    engine: DbEngine::Postgres,
+                    current_user: "postgres".into(),
+                    is_admin: true,
+                    can_create_db: true,
+                    can_drop_any_db: true,
+                    can_manage_roles: true,
+                    can_view_activity: true,
+                    owned_databases: vec![],
+                    accessible_databases: vec!["postgres".into(), "shopdb".into()],
+                })
+            }
+
+            async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
+                Ok(vec![DatabaseInfo {
+                    name: "shopdb".into(),
+                    is_system: false,
+                    has_access: true,
+                    is_owner: false,
+                    owner_name: Some("stud1".into()),
+                    public_connect_allowed: Some(true),
+                    only_public_connect: Some(true),
+                }])
+            }
+
+            async fn list_schemas(
+                &self,
+                _database: Option<&str>,
+            ) -> Result<Vec<SchemaInfo>, DbError> {
+                Ok(vec![SchemaInfo {
+                    name: "public".into(),
+                    is_system: false,
+                    can_create: Some(false),
+                }])
+            }
+
+            async fn list_tables(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+            ) -> Result<Vec<TableInfo>, DbError> {
+                Ok(vec![
+                    TableInfo {
+                        schema: schema.into(),
+                        name: "orders".into(),
+                        table_type: "BASE TABLE".into(),
+                        estimated_rows: Some(10),
+                    },
+                    TableInfo {
+                        schema: schema.into(),
+                        name: "items".into(),
+                        table_type: "BASE TABLE".into(),
+                        estimated_rows: Some(20),
+                    },
+                ])
+            }
+
+            async fn get_table_details(
+                &self,
+                _database: Option<&str>,
+                schema: &str,
+                table: &str,
+            ) -> Result<TableDefinition, DbError> {
+                if table == "secret_students" {
+                    return Err(DbError::PermissionDenied(
+                        "Insufficient privileges to access table 'public.secret_students'".into(),
+                    ));
+                }
+                let fks = if table == "orders" {
+                    vec![
+                        ForeignKeyInfo {
+                            name: "fk_orders_items".into(),
+                            source_schema: schema.into(),
+                            source_table: "orders".into(),
+                            source_column: "item_id".into(),
+                            target_schema: schema.into(),
+                            target_table: "items".into(),
+                            target_column: "id".into(),
+                            on_delete: Some("NO ACTION".into()),
+                            on_update: Some("NO ACTION".into()),
+                        },
+                        ForeignKeyInfo {
+                            name: "fk_orders_secret".into(),
+                            source_schema: schema.into(),
+                            source_table: "orders".into(),
+                            source_column: "student_id".into(),
+                            target_schema: schema.into(),
+                            target_table: "secret_students".into(),
+                            target_column: "id".into(),
+                            on_delete: Some("NO ACTION".into()),
+                            on_update: Some("NO ACTION".into()),
+                        },
+                    ]
+                } else {
+                    vec![]
+                };
+                Ok(TableDefinition {
+                    schema: schema.into(),
+                    name: table.into(),
+                    columns: vec![ColumnInfo {
+                        name: "id".into(),
+                        data_type: "integer".into(),
+                        is_nullable: false,
+                        default_value: None,
+                        is_primary_key: true,
+                        is_identity: true,
+                        identity_generation: Some("always".into()),
+                        max_length: None,
+                        numeric_precision: None,
+                        numeric_scale: None,
+                        ordinal_position: 1,
+                        comment: None,
+                        default_constraint_name: None,
+                    }],
+                    primary_key: vec!["id".into()],
+                    foreign_keys: fks,
+                    indexes: vec![],
+                    constraints: vec![],
+                    triggers: vec![],
+                    comment: None,
+                })
+            }
+
+            async fn execute_admin_steps(
+                &self,
+                statements: &[String],
+            ) -> Result<Vec<StudentSetupStepResult>, DbError> {
+                Ok(statements
+                    .iter()
+                    .map(|sql| StudentSetupStepResult {
+                        sql: sql.clone(),
+                        ok: true,
+                        error: None,
+                    })
+                    .collect())
+            }
+        }
+
+        let state = test_state(ServerMode::Web, PresetsConfig::default());
+        let token = state.sessions.create_session().await;
+        let conn = state
+            .sessions
+            .add_connection(
+                &token,
+                "PG Security".into(),
+                None,
+                DbEngine::Postgres,
+                "127.0.0.1".into(),
+                5432,
+                "college_db".into(),
+                "postgres".into(),
+                "16".into(),
+                Arc::new(PgSecurityMockDriver),
+            )
+            .await;
+
+        let app = build_router(state);
+
+        // 1. list_databases returns publicConnectAllowed & onlyPublicConnect
+        let db_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/databases", conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(db_res.status(), StatusCode::OK);
+        let db_json: serde_json::Value =
+            serde_json::from_slice(&db_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(db_json["databases"][0]["publicConnectAllowed"], true);
+        assert_eq!(db_json["databases"][0]["onlyPublicConnect"], true);
+
+        // 2. list_schemas returns canCreate
+        let schema_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/schemas", conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(schema_res.status(), StatusCode::OK);
+        let schema_json: serde_json::Value =
+            serde_json::from_slice(&schema_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(schema_json["schemas"][0]["canCreate"], false);
+
+        // 3. get_table_details on inaccessible table returns 403 Forbidden
+        let denied_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!(
+                        "/api/connections/{}/schemas/public/tables/secret_students",
+                        conn.id
+                    ))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied_res.status(), StatusCode::FORBIDDEN);
+
+        // 4. get_erd strips FKs targeting tables outside the accessible set
+        let erd_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/connections/{}/schemas/public/erd", conn.id))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(erd_res.status(), StatusCode::OK);
+        let erd_json: serde_json::Value =
+            serde_json::from_slice(&erd_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        let orders = &erd_json["tables"][0];
+        assert_eq!(orders["name"], "orders");
+        let fks = orders["foreignKeys"].as_array().unwrap();
+        assert_eq!(fks.len(), 1);
+        assert_eq!(fks[0]["name"], "fk_orders_items");
+
+        // 5. student-setup preview with empty logins + empty DBs -> 400 Bad Request
+        let empty_setup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/preview",
+                        conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(
+                        r#"{"targetLogins":[],"revokePublicConnectDatabases":[]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_setup_res.status(), StatusCode::BAD_REQUEST);
+
+        // 6. student-setup preview & apply with empty logins + revokePublicConnectDatabases -> 200 OK
+        let close_only_body =
+            r#"{"targetLogins":[],"revokePublicConnectDatabases":["shopdb","lab2"]}"#;
+        let preview_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/preview",
+                        conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(close_only_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preview_ok.status(), StatusCode::OK);
+        let preview_json: serde_json::Value =
+            serde_json::from_slice(&preview_ok.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(preview_json["affectedLoginsCount"], 0);
+        assert_eq!(preview_json["revokedDatabasesCount"], 2);
+        assert_eq!(preview_json["totalStatementsCount"], 2);
+        assert_eq!(
+            preview_json["revokedDatabases"],
+            serde_json::json!(["shopdb", "lab2"])
+        );
+
+        let apply_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/connections/{}/admin/student-setup/apply",
+                        conn.id
+                    ))
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::from(close_only_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(apply_ok.status(), StatusCode::OK);
+        let apply_json: serde_json::Value =
+            serde_json::from_slice(&apply_ok.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(apply_json["ok"], true);
+        assert_eq!(apply_json["revokedDatabasesCount"], 2);
+        assert_eq!(apply_json["succeededSteps"], 2);
+        assert_eq!(apply_json["failedSteps"], 0);
     }
 }

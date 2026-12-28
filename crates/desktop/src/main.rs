@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use schemaforge_db_core::AllowedHosts;
+use schemaforge_db_core::{AllowedHosts, PgAutoRevokePolicy};
 use schemaforge_server::config::{
     default_user_presets_path, PresetsStore, ServerConfig, ServerMode,
 };
@@ -89,6 +89,7 @@ fn main() {
         session_ttl_secs: 3600,
         cookie_secure: false,
         cors_origins: Vec::new(),
+        pg_auto_revoke_public_connect: PgAutoRevokePolicy::from_env(),
     };
 
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(SocketAddr, watch::Sender<bool>), String>>();

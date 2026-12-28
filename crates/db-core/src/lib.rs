@@ -44,16 +44,17 @@ pub use error::DbError;
 pub use models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
     DatabaseInfo, DbEngine, ExplainNode, ExplainOptions, ExplainResult, FilterOperator, FilterSpec,
-    ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, QueryMessage, QueryOptions,
-    QueryResult, ResultSet, RoutineInfo, RowDelete, RowInsert, RowUpdate, SchemaInfo, ScriptKind,
-    SecretString, ServerInfo, SortDirection, SortSpec, SslMode, TableDataRequest,
-    TableDataResponse, TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest,
-    TableMutationResult, TriggerInfo, ViewInfo,
+    ForeignKeyInfo, IndexInfo, MessageLevel, MssqlAuthMode, ObjectKind, PgAutoRevokePolicy,
+    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, RowDelete, RowInsert,
+    RowUpdate, SchemaInfo, ScriptKind, SecretString, ServerInfo, SortDirection, SortSpec, SslMode,
+    TableDataRequest, TableDataResponse, TableDefinition, TableInfo, TableMutationPreview,
+    TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
 };
 pub use security::{quote_identifier, quote_qualified_name, AllowedHosts};
 pub use sql::{
-    build_mutations, build_select_page_query, generate_routine_script, generate_table_script,
-    generate_view_script, offset_to_line_col, split_batches, ParsedBatch,
+    build_mutations, build_select_page_query, extract_pg_create_database_name,
+    generate_routine_script, generate_table_script, generate_view_script, offset_to_line_col,
+    split_batches, ParsedBatch,
 };
 pub use transfer::{
     build_export_filename, build_split_schema_ddl, cell_to_csv_string, cell_to_json_value,
@@ -82,17 +83,32 @@ pub fn ensure_crypto_provider() {
 }
 
 /// Validates target host against `allowed_hosts` (including DNS checks when applicable)
-/// and instantiates the corresponding pure-Rust database driver.
+/// and instantiates the corresponding pure-Rust database driver using default PostgreSQL
+/// auto-revoke policy (`PgAutoRevokePolicy::All`).
 pub async fn create_driver(
     config: ConnectionConfig,
     allowed_hosts: &AllowedHosts,
+) -> Result<Arc<dyn DatabaseDriver>, DbError> {
+    create_driver_with_pg_policy(config, allowed_hosts, PgAutoRevokePolicy::default()).await
+}
+
+/// Validates target host against `allowed_hosts` (including DNS checks when applicable)
+/// and instantiates the corresponding pure-Rust database driver with an explicit PostgreSQL
+/// `PG_AUTO_REVOKE_PUBLIC_CONNECT` policy.
+pub async fn create_driver_with_pg_policy(
+    config: ConnectionConfig,
+    allowed_hosts: &AllowedHosts,
+    pg_auto_revoke_policy: PgAutoRevokePolicy,
 ) -> Result<Arc<dyn DatabaseDriver>, DbError> {
     allowed_hosts
         .validate_host_and_dns(&config.host, config.port)
         .await?;
 
     match config.engine {
-        DbEngine::Postgres => Ok(Arc::new(PostgresDriver::new(config)?)),
+        DbEngine::Postgres => Ok(Arc::new(PostgresDriver::with_auto_revoke_policy(
+            config,
+            pg_auto_revoke_policy,
+        )?)),
         DbEngine::Mssql => Ok(Arc::new(MssqlDriver::new(config).await?)),
     }
 }

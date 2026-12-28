@@ -3,7 +3,9 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use schemaforge_db_core::{AllowedHosts, DbEngine, DbError, MssqlAuthMode, SslMode};
+use schemaforge_db_core::{
+    AllowedHosts, DbEngine, DbError, MssqlAuthMode, PgAutoRevokePolicy, SslMode,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,7 @@ pub struct ServerConfig {
     pub session_ttl_secs: u64,
     pub cookie_secure: bool,
     pub cors_origins: Vec<String>,
+    pub pg_auto_revoke_public_connect: PgAutoRevokePolicy,
 }
 
 impl ServerConfig {
@@ -80,6 +83,21 @@ impl ServerConfig {
             })
             .unwrap_or_default();
 
+        let pg_auto_revoke_public_connect = match std::env::var("PG_AUTO_REVOKE_PUBLIC_CONNECT") {
+            Ok(raw) => match PgAutoRevokePolicy::try_parse(&raw) {
+                Some(policy) => policy,
+                None => {
+                    tracing::warn!(
+                        value = %raw,
+                        fallback = "all",
+                        "invalid PG_AUTO_REVOKE_PUBLIC_CONNECT value; falling back safely to 'all'"
+                    );
+                    PgAutoRevokePolicy::All
+                }
+            },
+            Err(_) => PgAutoRevokePolicy::All,
+        };
+
         Ok(Self {
             bind_addr,
             mode: ServerMode::Web,
@@ -90,6 +108,7 @@ impl ServerConfig {
             session_ttl_secs,
             cookie_secure,
             cors_origins,
+            pg_auto_revoke_public_connect,
         })
     }
 

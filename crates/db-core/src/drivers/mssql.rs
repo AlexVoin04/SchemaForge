@@ -1154,6 +1154,8 @@ impl DatabaseDriver for MssqlDriver {
                         has_access: r.get::<bool, _>(2).unwrap_or(false),
                         is_owner: r.get::<bool, _>(3).unwrap_or(false),
                         owner_name: r.get::<&str, _>(4).map(str::to_string),
+                        public_connect_allowed: None,
+                        only_public_connect: None,
                     })
                     .collect(),
             )
@@ -1179,7 +1181,13 @@ impl DatabaseDriver for MssqlDriver {
                             CAST(CASE
                                 WHEN s.name IN ('sys', 'INFORMATION_SCHEMA', 'guest')
                                      OR s.name LIKE 'db[_]%'
-                                THEN 1 ELSE 0 END AS BIT) AS is_system
+                                THEN 1 ELSE 0 END AS BIT) AS is_system,
+                            CAST(CASE
+                                WHEN ISNULL(IS_SRVROLEMEMBER('sysadmin'), 0) = 1
+                                     OR ISNULL(IS_MEMBER('db_owner'), 0) = 1
+                                     OR (ISNULL(HAS_PERMS_BY_NAME(NULL, 'DATABASE', 'CREATE TABLE'), 0) = 1
+                                         AND ISNULL(HAS_PERMS_BY_NAME(s.name, 'SCHEMA', 'ALTER'), 0) = 1)
+                                THEN 1 ELSE 0 END AS BIT) AS can_create
                      FROM sys.schemas s
                      ORDER BY is_system ASC, CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name ASC",
                 )
@@ -1192,6 +1200,7 @@ impl DatabaseDriver for MssqlDriver {
                     .map(|r| SchemaInfo {
                         name: r.get::<&str, _>(0).unwrap_or_default().to_string(),
                         is_system: r.get::<bool, _>(1).unwrap_or(false),
+                        can_create: Some(r.get::<bool, _>(2).unwrap_or(false)),
                     })
                     .collect(),
             )

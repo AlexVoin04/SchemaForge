@@ -69,6 +69,64 @@ impl fmt::Display for DbEngine {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PgAutoRevokePolicy {
+    #[default]
+    All,
+    NonSuperuser,
+    Off,
+}
+
+impl PgAutoRevokePolicy {
+    /// Parses `PG_AUTO_REVOKE_PUBLIC_CONNECT` strictly; returns `None` for unrecognized values.
+    pub fn try_parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "all" | "true" | "1" => Some(Self::All),
+            "non_superuser" => Some(Self::NonSuperuser),
+            "off" | "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// Parses `PG_AUTO_REVOKE_PUBLIC_CONNECT`, falling back safely to `All` on invalid values.
+    pub fn parse(raw: &str) -> Self {
+        Self::try_parse(raw).unwrap_or(Self::All)
+    }
+
+    /// Reads `PG_AUTO_REVOKE_PUBLIC_CONNECT` from process environment (defaults to `All`).
+    pub fn from_env() -> Self {
+        match std::env::var("PG_AUTO_REVOKE_PUBLIC_CONNECT") {
+            Ok(raw) => Self::parse(&raw),
+            Err(_) => Self::All,
+        }
+    }
+
+    /// Returns whether `REVOKE CONNECT ON DATABASE ... FROM PUBLIC` should run
+    /// for a connection with the given PostgreSQL superuser status.
+    pub fn should_revoke(self, is_superuser: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::NonSuperuser => !is_superuser,
+            Self::Off => false,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::NonSuperuser => "non_superuser",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl fmt::Display for PgAutoRevokePolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum SslMode {
     Disable,
@@ -310,6 +368,10 @@ pub struct DatabaseInfo {
     pub is_owner: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_connect_allowed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_public_connect: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +379,8 @@ pub struct DatabaseInfo {
 pub struct SchemaInfo {
     pub name: String,
     pub is_system: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_create: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -632,4 +696,49 @@ pub struct TableMutationResult {
     pub deleted: u64,
     pub execution_time_ms: u64,
     pub sql: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pg_auto_revoke_policy_parses_all_modes_and_falls_back_safely() {
+        assert_eq!(PgAutoRevokePolicy::default(), PgAutoRevokePolicy::All);
+
+        for raw in ["", "all", "ALL", " All ", "true", "TRUE", "1"] {
+            assert_eq!(PgAutoRevokePolicy::try_parse(raw), Some(PgAutoRevokePolicy::All));
+            assert_eq!(PgAutoRevokePolicy::parse(raw), PgAutoRevokePolicy::All);
+        }
+
+        for raw in ["non_superuser", "NON_SUPERUSER", " Non_Superuser "] {
+            assert_eq!(
+                PgAutoRevokePolicy::try_parse(raw),
+                Some(PgAutoRevokePolicy::NonSuperuser)
+            );
+            assert_eq!(
+                PgAutoRevokePolicy::parse(raw),
+                PgAutoRevokePolicy::NonSuperuser
+            );
+        }
+
+        for raw in ["off", "OFF", " false ", "FALSE", "0"] {
+            assert_eq!(PgAutoRevokePolicy::try_parse(raw), Some(PgAutoRevokePolicy::Off));
+            assert_eq!(PgAutoRevokePolicy::parse(raw), PgAutoRevokePolicy::Off);
+        }
+
+        // Invalid values return None from try_parse and fall back safely to All in parse()
+        for invalid in ["invalid", "disabled", "yes", "2", "superuser"] {
+            assert_eq!(PgAutoRevokePolicy::try_parse(invalid), None);
+            assert_eq!(PgAutoRevokePolicy::parse(invalid), PgAutoRevokePolicy::All);
+        }
+
+        // Decision matrix
+        assert!(PgAutoRevokePolicy::All.should_revoke(true));
+        assert!(PgAutoRevokePolicy::All.should_revoke(false));
+        assert!(!PgAutoRevokePolicy::NonSuperuser.should_revoke(true));
+        assert!(PgAutoRevokePolicy::NonSuperuser.should_revoke(false));
+        assert!(!PgAutoRevokePolicy::Off.should_revoke(true));
+        assert!(!PgAutoRevokePolicy::Off.should_revoke(false));
+    }
 }
