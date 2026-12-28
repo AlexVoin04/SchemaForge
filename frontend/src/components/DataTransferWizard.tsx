@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   FileSpreadsheet,
   FileText,
   FileUp,
+  Info,
   Loader2,
   Play,
   RotateCcw,
@@ -27,6 +29,7 @@ import type {
   ImportPreviewResult,
   JsonExportMode,
   NewTableColumnDef,
+  QueryMessage,
   SchemaInfo,
   ScriptStreamEvent,
   SqlExportMode,
@@ -46,6 +49,7 @@ interface ScriptLogEntry {
   rowsAffected?: number;
   resultRows?: number;
   executionTimeMs?: number;
+  messages?: QueryMessage[];
   errorLine?: number;
   errorColumn?: number;
   errorCode?: string;
@@ -606,6 +610,8 @@ export const DataTransferWizard: React.FC = () => {
                       rowsAffected: evt.rowsAffected,
                       resultRows: evt.resultRows,
                       executionTimeMs: evt.executionTimeMs,
+                      messages:
+                        evt.messages && evt.messages.length > 0 ? evt.messages : undefined,
                     }
                   : item,
               ),
@@ -1854,6 +1860,35 @@ export const DataTransferWizard: React.FC = () => {
                         {entry.preview && (
                           <div className="mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
                             {entry.preview}
+                          </div>
+                        )}
+                        {entry.messages && entry.messages.length > 0 && (
+                          <div className="mt-1.5 space-y-1">
+                            {entry.messages.map((msg, msgIdx) => {
+                              const isWarn = msg.level === 'warning';
+                              const isErr = msg.level === 'error';
+                              return (
+                                <div
+                                  key={msgIdx}
+                                  className={`flex items-start gap-1.5 rounded-[var(--radius-sm)] border px-2 py-1 font-mono text-[11px] ${
+                                    isErr
+                                      ? 'border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)]'
+                                      : isWarn
+                                        ? 'border-[var(--warning-border)] bg-[var(--warning-subtle)] text-[var(--warning)]'
+                                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                                  }`}
+                                >
+                                  {isErr ? (
+                                    <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  ) : isWarn ? (
+                                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+                                  ) : (
+                                    <Info className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+                                  )}
+                                  <span className="min-w-0 flex-1 break-words">{msg.text}</span>
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                         {entry.status === 'error' && entry.errorMessage && (

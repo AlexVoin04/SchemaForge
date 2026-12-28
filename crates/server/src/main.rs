@@ -19,6 +19,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         lock_custom_hosts = config.presets.lock_custom_hosts,
         allowlist_active = !config.allowed_hosts.is_unrestricted(),
         session_ttl_secs = config.session_ttl_secs,
+        pg_auto_revoke_public_connect = %config.pg_auto_revoke_public_connect,
         "starting SchemaForge server"
     );
 

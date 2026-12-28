@@ -34,6 +34,7 @@ import type {
   IndexSpec,
   TableSpec,
 } from '../types/api';
+import { getSchemaCreateRestriction } from '../utils/pgPermissions';
 import {
   areTableSpecsEqual,
   cloneTableSpec,
@@ -85,6 +86,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
     activeConnectionId,
     designerTarget,
     metadata,
+    databasesByConnection,
     setSchemasCache,
     setTablesCache,
     setTableDetailCache,
@@ -243,10 +245,27 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
   };
 
   const connMeta = effectiveConnId ? metadata[effectiveConnId] : undefined;
-  const databases = connMeta?.databases ?? (activeConn ? [{ name: activeConn.database, isSystem: false }] : []);
-  const schemas = (connMeta?.schemasByDb[selectedDb] ?? []).filter((s) => !s.isSystem);
+  const cachedDatabases =
+    (effectiveConnId ? databasesByConnection[effectiveConnId] : undefined) ?? connMeta?.databases;
+  const databases =
+    cachedDatabases ??
+    (activeConn ? [{ name: activeConn.database, isSystem: false, hasAccess: true, isOwner: false }] : []);
+  const loadedSchemas = connMeta?.schemasByDb[selectedDb] ?? [];
+  const schemas = loadedSchemas.filter((s) => !s.isSystem);
   const schemaList = schemas.length > 0 ? schemas.map((s) => s.name) : [defaultSchema];
   const tablesInSchema = connMeta?.tablesByDbSchema[dbSchemaKey(selectedDb, selectedSchema)] ?? [];
+  const effectiveSchema = isNewTable ? draft.schema.trim() || selectedSchema : selectedSchema;
+  const createRestriction = useMemo(
+    () =>
+      getSchemaCreateRestriction({
+        isNewTable,
+        database: selectedDb,
+        schema: effectiveSchema,
+        schemas: loadedSchemas,
+        databases: cachedDatabases,
+      }),
+    [isNewTable, selectedDb, effectiveSchema, loadedSchemas, cachedDatabases],
+  );
 
   // Aggregate target table choices for Foreign Keys (DB metadata + ERD draft tables)
   const targetTableChoices = useMemo(() => {
@@ -509,6 +528,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
   };
 
   const handleApplyToDb = async () => {
+    if (createRestriction.blocked) return;
     const errs = validateTableSpec(draft, (k, p) => t(k as TranslationKey, p));
     setValidationErrors(errs);
     setErrorMsg(null);
@@ -816,8 +836,25 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
       </div>
 
       {/* Banners */}
-      {(validationErrors.length > 0 || errorMsg || successMsg) && (
+      {(createRestriction.blocked || validationErrors.length > 0 || errorMsg || successMsg) && (
         <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
+          {createRestriction.blocked && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                {t('designer.noCreatePrivilege', {
+                  schema: effectiveSchema,
+                  database: selectedDb,
+                  ownerSuffix: createRestriction.ownerName
+                    ? t('designer.noCreateOwnerSuffix', { owner: createRestriction.ownerName })
+                    : '',
+                })}
+              </span>
+            </div>
+          )}
           {validationErrors.length > 0 && (
             <div className="rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]">
               <div className="flex items-center gap-1.5 font-semibold">
@@ -1663,7 +1700,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={applying || (!isNewTable && !isDirty)}
+            disabled={applying || createRestriction.blocked || (!isNewTable && !isDirty)}
+            title={createRestriction.blocked ? t('designer.applyDisabledNoCreate') : undefined}
             onClick={() => void handleApplyToDb()}
           >
             {applying ? (
@@ -1683,7 +1721,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             title={t('ddl.previewTitle')}
             preview={previewModal}
             applying={applying}
-            allowApply
+            allowApply={!createRestriction.blocked}
             connectionId={effectiveConnId}
             database={selectedDb}
             error={errorMsg}

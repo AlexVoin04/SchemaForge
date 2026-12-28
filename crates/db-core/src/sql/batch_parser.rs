@@ -517,6 +517,209 @@ fn split_mssql_batches(sql: &str) -> Vec<ParsedBatch> {
     batches
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PgSqlToken {
+    Word(String),
+    QuotedIdent(String),
+    Semicolon,
+    Other,
+}
+
+fn is_pg_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+}
+
+fn is_pg_ident_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+fn next_pg_token(sql: &str, pos: &mut usize) -> Option<PgSqlToken> {
+    let bytes = sql.as_bytes();
+    let len = bytes.len();
+    let mut i = *pos;
+
+    // Skip whitespace, line comments (`-- ...`), and nested block comments (`/* ... */`).
+    loop {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            let mut depth: usize = 1;
+            i += 2;
+            while i < len && depth > 0 {
+                if i + 1 < len && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < len && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                *pos = len;
+                return None;
+            }
+            continue;
+        }
+        break;
+    }
+
+    if i >= len {
+        *pos = len;
+        return None;
+    }
+
+    let b = bytes[i];
+
+    if b == b';' {
+        *pos = i + 1;
+        return Some(PgSqlToken::Semicolon);
+    }
+
+    // Double-quoted identifier: preserve exact case and unescape `""` -> `"`.
+    if b == b'"' {
+        i += 1;
+        let mut out = String::new();
+        while i < len {
+            if bytes[i] == b'"' {
+                if i + 1 < len && bytes[i + 1] == b'"' {
+                    out.push('"');
+                    i += 2;
+                } else {
+                    *pos = i + 1;
+                    return Some(PgSqlToken::QuotedIdent(out));
+                }
+            } else {
+                let ch = sql[i..].chars().next()?;
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+        *pos = len;
+        return None;
+    }
+
+    // PostgreSQL escape string literal `E'...'` / `e'...'`.
+    if (b == b'E' || b == b'e') && i + 1 < len && bytes[i + 1] == b'\'' {
+        i += 2;
+        while i < len {
+            if bytes[i] == b'\\' && i + 1 < len {
+                i += 2;
+            } else if bytes[i] == b'\'' {
+                if i + 1 < len && bytes[i + 1] == b'\'' {
+                    i += 2;
+                } else {
+                    i += 1;
+                    break;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        *pos = i;
+        return Some(PgSqlToken::Other);
+    }
+
+    // Standard single-quoted string literal `'...'`.
+    if b == b'\'' {
+        i += 1;
+        while i < len {
+            if bytes[i] == b'\'' {
+                if i + 1 < len && bytes[i + 1] == b'\'' {
+                    i += 2;
+                } else {
+                    i += 1;
+                    break;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        *pos = i;
+        return Some(PgSqlToken::Other);
+    }
+
+    // Dollar-quoted literal `$$...$$` or `$tag$...$tag$`.
+    if b == b'$' {
+        if let Some((tag, tag_len)) = try_parse_dollar_tag(bytes, i) {
+            i += tag_len;
+            let tag_bytes = tag.as_bytes();
+            while i < len {
+                if i + tag_bytes.len() <= len && &bytes[i..i + tag_bytes.len()] == tag_bytes {
+                    i += tag_bytes.len();
+                    break;
+                }
+                i += 1;
+            }
+            *pos = i;
+            return Some(PgSqlToken::Other);
+        }
+        *pos = i + 1;
+        return Some(PgSqlToken::Other);
+    }
+
+    // Unquoted identifier or keyword.
+    if is_pg_ident_start(b) {
+        let start = i;
+        i += 1;
+        while i < len && is_pg_ident_cont(bytes[i]) {
+            i += 1;
+        }
+        *pos = i;
+        return Some(PgSqlToken::Word(sql[start..i].to_string()));
+    }
+
+    // Any other token (digits, operators, punctuation).
+    let ch = sql[i..].chars().next()?;
+    *pos = i + ch.len_utf8();
+    Some(PgSqlToken::Other)
+}
+
+/// Extracts the target database name from a PostgreSQL `CREATE DATABASE` statement batch.
+///
+/// - Ignores line comments (`-- ...`), nested block comments (`/* ... */`), string literals
+///   (`'...'`, `E'...'`), and dollar-quoted blocks (`$$...$$`, `$tag$...$tag$`).
+/// - Applies PostgreSQL identifier case folding:
+///   - Unquoted identifiers (`CREATE DATABASE ShopDB;`) are folded to ASCII lowercase (`"shopdb"`).
+///   - Double-quoted identifiers (`CREATE DATABASE "My""DB";`) preserve exact case and unescape
+///     doubled quotes (`"My\"DB"`).
+/// - Returns `None` if the batch is not a top-level `CREATE DATABASE <name>` statement.
+pub fn extract_pg_create_database_name(sql: &str) -> Option<String> {
+    let mut pos = 0;
+
+    let first = loop {
+        match next_pg_token(sql, &mut pos)? {
+            PgSqlToken::Semicolon => continue,
+            tok => break tok,
+        }
+    };
+
+    match first {
+        PgSqlToken::Word(w) if w.eq_ignore_ascii_case("CREATE") => {}
+        _ => return None,
+    }
+
+    match next_pg_token(sql, &mut pos)? {
+        PgSqlToken::Word(w) if w.eq_ignore_ascii_case("DATABASE") => {}
+        _ => return None,
+    }
+
+    match next_pg_token(sql, &mut pos)? {
+        PgSqlToken::Word(ident) if !ident.is_empty() => Some(ident.to_ascii_lowercase()),
+        PgSqlToken::QuotedIdent(ident) if !ident.is_empty() => Some(ident),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,5 +856,111 @@ SELECT 99;
         assert_eq!(offset_to_line_col(sql, 1), (1, 1));
         assert_eq!(offset_to_line_col(sql, 10), (2, 1));
         assert_eq!(offset_to_line_col(sql, 15), (2, 6));
+    }
+
+    #[test]
+    fn pg_create_database_detector_handles_case_folding_quotes_and_options() {
+        assert_eq!(
+            extract_pg_create_database_name("CREATE DATABASE shopdb;"),
+            Some("shopdb".to_string())
+        );
+        assert_eq!(
+            extract_pg_create_database_name("CREATE DATABASE ShopDB WITH OWNER = test;"),
+            Some("shopdb".to_string())
+        );
+        assert_eq!(
+            extract_pg_create_database_name(r#"CREATE DATABASE "MyDB";"#),
+            Some("MyDB".to_string())
+        );
+        assert_eq!(
+            extract_pg_create_database_name(r#"CREATE DATABASE "a""b";"#),
+            Some(r#"a"b"#.to_string())
+        );
+        assert_eq!(
+            extract_pg_create_database_name(
+                "  -- leading\nCREATE\n  /* nested /* comment */ */\n  DATABASE\n  -- mid\n  \"Shop DB\" WITH ENCODING = 'UTF8' TEMPLATE = template0;"
+            ),
+            Some("Shop DB".to_string())
+        );
+        assert_eq!(
+            extract_pg_create_database_name("create\tdatabase\r\nLab_2026"),
+            Some("lab_2026".to_string())
+        );
+    }
+
+    #[test]
+    fn pg_create_database_detector_ignores_comments_strings_dollar_quotes_and_non_create_db() {
+        assert_eq!(
+            extract_pg_create_database_name("-- CREATE DATABASE fake;\nSELECT 1;"),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name(
+                "/* CREATE DATABASE fake; /* nested CREATE DATABASE fake2; */ */ SELECT 1;"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name("SELECT 'CREATE DATABASE fake';"),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name(r"SELECT E'CREATE \' DATABASE fake';"),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name(
+                "DO $$ BEGIN PERFORM 'CREATE DATABASE fake'; END $$;"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name(
+                "SELECT $tag$CREATE DATABASE fake;$tag$;"
+            ),
+            None
+        );
+        assert_eq!(
+            extract_pg_create_database_name("CREATE TABLE shopdb (id int);"),
+            None
+        );
+        assert_eq!(extract_pg_create_database_name("CREATE DATABASE;"), None);
+        assert_eq!(extract_pg_create_database_name(r#"CREATE DATABASE "";"#), None);
+        assert_eq!(
+            extract_pg_create_database_name(r#"CREATE DATABASE "unclosed"#),
+            None
+        );
+    }
+
+    #[test]
+    fn pg_create_database_detector_across_multiple_batches() {
+        let script = r#"
+-- Batch 1: comment mentioning CREATE DATABASE ignored
+SELECT 'CREATE DATABASE fake_in_str';
+CREATE DATABASE ShopDB WITH OWNER = student;
+GRANT CONNECT ON DATABASE shopdb TO PUBLIC;
+DO $$
+BEGIN
+    PERFORM 'CREATE DATABASE fake_in_dollar';
+END;
+$$;
+CREATE DATABASE "My""DB" ENCODING 'UTF8';
+"#;
+        let batches = split_batches(DbEngine::Postgres, script);
+        assert_eq!(batches.len(), 5);
+        let detected: Vec<Option<String>> = batches
+            .iter()
+            .map(|b| extract_pg_create_database_name(&b.sql))
+            .collect();
+        assert_eq!(
+            detected,
+            vec![
+                None,
+                Some("shopdb".to_string()),
+                None,
+                None,
+                Some(r#"My"DB"#.to_string()),
+            ]
+        );
     }
 }

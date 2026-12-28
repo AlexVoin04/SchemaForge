@@ -9,6 +9,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Database,
@@ -1524,22 +1525,37 @@ export const SqlIde: React.FC = () => {
                   </div>
                 )}
 
-                {activeTab.result?.messages.map((msg, idx) => (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[var(--text)]"
-                  >
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--run)]" />
-                      <span>{msg.text}</span>
-                    </span>
-                    {msg.executionTimeMs !== undefined && msg.executionTimeMs !== null && (
-                      <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
-                        {msg.executionTimeMs} ms
+                {activeTab.result?.messages.map((msg, idx) => {
+                  const isWarn = msg.level === 'warning';
+                  const isErr = msg.level === 'error';
+                  const rowCls = isErr
+                    ? 'border-[var(--danger-border)] bg-[var(--danger-subtle)] text-[var(--danger)]'
+                    : isWarn
+                      ? 'border-[var(--warning-border)] bg-[var(--warning-subtle)] text-[var(--warning)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text)]';
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border px-3 py-1.5 ${rowCls}`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {isErr ? (
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+                        ) : isWarn ? (
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--run)]" />
+                        )}
+                        <span>{msg.text}</span>
                       </span>
-                    )}
-                  </div>
-                ))}
+                      {msg.executionTimeMs !== undefined && msg.executionTimeMs !== null && (
+                        <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          {msg.executionTimeMs} ms
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {!activeTab.error &&
                   (!activeTab.result || activeTab.result.messages.length === 0) && (

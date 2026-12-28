@@ -390,10 +390,14 @@ pub async fn preview_student_setup(
         ));
     }
 
-    let roles = driver
-        .list_roles(None)
-        .await
-        .map_err(ApiError::from_admin_db_error)?;
+    let roles = if req.target_logins.iter().any(|s| !s.trim().is_empty()) {
+        driver
+            .list_roles(None)
+            .await
+            .map_err(ApiError::from_admin_db_error)?
+    } else {
+        Vec::new()
+    };
     let plan = build_student_setup_plan(driver.engine(), &req, &caps.current_user, &roles)?;
     Ok(Json(plan))
 }
@@ -413,11 +417,20 @@ pub async fn apply_student_setup(
         ));
     }
 
-    let roles = driver
-        .list_roles(None)
-        .await
-        .map_err(ApiError::from_admin_db_error)?;
+    let roles = if req.target_logins.iter().any(|s| !s.trim().is_empty()) {
+        driver
+            .list_roles(None)
+            .await
+            .map_err(ApiError::from_admin_db_error)?
+    } else {
+        Vec::new()
+    };
     let plan = build_student_setup_plan(driver.engine(), &req, &caps.current_user, &roles)?;
+    if plan.statements.is_empty() {
+        return Err(ApiError::bad_request(
+            "No actionable student-setup statements to execute",
+        ));
+    }
     let steps = driver
         .execute_admin_steps(&plan.statements)
         .await
@@ -430,6 +443,8 @@ pub async fn apply_student_setup(
         role_name: plan.role_name,
         affected_logins: plan.affected_logins,
         skipped_logins: plan.skipped_logins,
+        revoked_databases: plan.revoked_databases,
+        revoked_databases_count: plan.revoked_databases_count,
         succeeded_steps,
         failed_steps,
         steps,

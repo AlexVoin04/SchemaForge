@@ -36,9 +36,10 @@ use crate::error::DbError;
 use crate::models::{
     CellValue, ColumnInfo, ColumnMeta, ConnectionCapabilities, ConnectionConfig, ConstraintInfo,
     DatabaseInfo, DbEngine, ExplainOptions, ExplainResult, ForeignKeyInfo, IndexInfo, MessageLevel,
-    QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo, SchemaInfo, SecretString,
-    ServerInfo, SslMode, TableDataRequest, TableDataResponse, TableDefinition, TableInfo,
-    TableMutationPreview, TableMutationRequest, TableMutationResult, TriggerInfo, ViewInfo,
+    PgAutoRevokePolicy, QueryMessage, QueryOptions, QueryResult, ResultSet, RoutineInfo,
+    SchemaInfo, SecretString, ServerInfo, SslMode, TableDataRequest, TableDataResponse,
+    TableDefinition, TableInfo, TableMutationPreview, TableMutationRequest, TableMutationResult,
+    TriggerInfo, ViewInfo,
 };
 use crate::security::{quote_identifier, quote_qualified_name};
 use crate::sql::crud_gen::{
@@ -46,8 +47,8 @@ use crate::sql::crud_gen::{
     PgParamKind,
 };
 use crate::sql::{
-    build_mutations, build_select_page_query, offset_to_line_col, parse_pg_explain_json,
-    split_batches, MutationKind, ParsedBatch, SqlParam,
+    build_mutations, build_select_page_query, extract_pg_create_database_name, offset_to_line_col,
+    parse_pg_explain_json, split_batches, MutationKind, ParsedBatch, SqlParam,
 };
 use crate::{ensure_crypto_provider, ring_crypto_provider};
 
@@ -243,10 +244,18 @@ pub struct PostgresDriver {
     pools: RwLock<HashMap<String, Pool>>,
     tls: PgTlsMode,
     active_cancels: Arc<RwLock<HashMap<String, CancelToken>>>,
+    auto_revoke_policy: PgAutoRevokePolicy,
 }
 
 impl PostgresDriver {
     pub fn new(config: ConnectionConfig) -> Result<Self, DbError> {
+        Self::with_auto_revoke_policy(config, PgAutoRevokePolicy::default())
+    }
+
+    pub fn with_auto_revoke_policy(
+        config: ConnectionConfig,
+        auto_revoke_policy: PgAutoRevokePolicy,
+    ) -> Result<Self, DbError> {
         let tls = build_tls_mode(config.ssl_mode)?;
         let default_database = if config.database.is_empty() {
             "postgres".to_string()
@@ -263,6 +272,7 @@ impl PostgresDriver {
             pools: RwLock::new(pools),
             tls,
             active_cancels: Arc::new(RwLock::new(HashMap::new())),
+            auto_revoke_policy,
         })
     }
 
@@ -927,6 +937,7 @@ impl DatabaseDriver for PostgresDriver {
             let mut result_sets: Vec<ResultSet> = Vec::new();
             let mut messages: Vec<QueryMessage> = Vec::new();
             let mut total_rows_affected: u64 = 0;
+            let mut is_superuser_cached: Option<bool> = None;
 
             for (batch_idx, batch) in batches.iter().enumerate() {
                 let batch_start = Instant::now();
@@ -961,6 +972,81 @@ impl DatabaseDriver for PostgresDriver {
                         batch_index: Some(batch_idx),
                         execution_time_ms: Some(elapsed),
                     });
+
+                    // Auto-revoke PUBLIC CONNECT immediately after a successful CREATE DATABASE
+                    // (before the next batch executes, so an explicit subsequent GRANT CONNECT
+                    // TO PUBLIC in the same script can intentionally re-open access).
+                    if self.auto_revoke_policy != PgAutoRevokePolicy::Off {
+                        if let Some(created_db) = extract_pg_create_database_name(&batch.sql) {
+                            let is_superuser = match self.auto_revoke_policy {
+                                PgAutoRevokePolicy::All => false,
+                                PgAutoRevokePolicy::Off => unreachable!(),
+                                PgAutoRevokePolicy::NonSuperuser => match is_superuser_cached {
+                                    Some(v) => v,
+                                    None => {
+                                        let v = client
+                                            .query_one(
+                                                "SELECT COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false)",
+                                                &[],
+                                            )
+                                            .await
+                                            .map(|row| row.get::<_, bool>(0))
+                                            .unwrap_or(false);
+                                        is_superuser_cached = Some(v);
+                                        v
+                                    }
+                                },
+                            };
+
+                            if self.auto_revoke_policy.should_revoke(is_superuser) {
+                                let revoke_start = Instant::now();
+                                match quote_identifier(DbEngine::Postgres, &created_db) {
+                                    Ok(quoted_db) => {
+                                        let revoke_sql = format!(
+                                            "REVOKE CONNECT ON DATABASE {quoted_db} FROM PUBLIC;"
+                                        );
+                                        match client.batch_execute(&revoke_sql).await {
+                                            Ok(()) => {
+                                                let revoke_ms =
+                                                    revoke_start.elapsed().as_millis() as u64;
+                                                messages.push(QueryMessage {
+                                                    level: MessageLevel::Info,
+                                                    text: format!(
+                                                        "SchemaForge: автоматически выполнено REVOKE CONNECT ON DATABASE {quoted_db} FROM PUBLIC (PG_AUTO_REVOKE_PUBLIC_CONNECT)."
+                                                    ),
+                                                    batch_index: Some(batch_idx),
+                                                    execution_time_ms: Some(revoke_ms),
+                                                });
+                                            }
+                                            Err(err) => {
+                                                let revoke_ms =
+                                                    revoke_start.elapsed().as_millis() as u64;
+                                                let mapped = map_pg_error(err);
+                                                messages.push(QueryMessage {
+                                                    level: MessageLevel::Warning,
+                                                    text: format!(
+                                                        "SchemaForge: не удалось автоматически выполнить REVOKE CONNECT ON DATABASE {quoted_db} FROM PUBLIC: {mapped}"
+                                                    ),
+                                                    batch_index: Some(batch_idx),
+                                                    execution_time_ms: Some(revoke_ms),
+                                                });
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        messages.push(QueryMessage {
+                                            level: MessageLevel::Warning,
+                                            text: format!(
+                                                "SchemaForge: не удалось экранировать имя БД '{created_db}' для автоматического REVOKE CONNECT: {err}"
+                                            ),
+                                            batch_index: Some(batch_idx),
+                                            execution_time_ms: Some(0),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else {
                     let empty_params: [&(dyn ToSql + Sync); 0] = [];
                     let stream = client
@@ -1137,6 +1223,7 @@ impl DatabaseDriver for PostgresDriver {
     async fn list_databases(&self) -> Result<Vec<DatabaseInfo>, DbError> {
         let pool = self.pool_for_db(None).await?;
         let client = pool.get().await.map_err(map_pool_error)?;
+        // Single cluster-catalog query against pg_database (0 extra connections, no N+1).
         let rows = client
             .query(
                 "SELECT d.datname,
@@ -1144,7 +1231,21 @@ impl DatabaseDriver for PostgresDriver {
                         has_database_privilege(current_user, d.datname, 'CONNECT') AS has_access,
                         (d.datdba = (SELECT oid FROM pg_roles WHERE rolname = current_user)
                          AND NOT d.datistemplate) AS is_owner,
-                        pg_get_userbyid(d.datdba)::text AS owner_name
+                        pg_get_userbyid(d.datdba)::text AS owner_name,
+                        EXISTS (
+                            SELECT 1
+                            FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) AS a
+                            WHERE a.grantee = 0
+                              AND a.privilege_type = 'CONNECT'
+                        ) AS public_connect_allowed,
+                        EXISTS (
+                            SELECT 1
+                            FROM aclexplode(COALESCE(d.datacl, acldefault('d', d.datdba))) AS a
+                            WHERE a.grantee <> 0
+                              AND a.privilege_type = 'CONNECT'
+                              AND pg_has_role(current_user, a.grantee, 'USAGE')
+                        ) AS has_explicit_grant,
+                        COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false) AS is_superuser
                  FROM pg_database d
                  WHERE d.datallowconn = true
                  ORDER BY is_system ASC, d.datname ASC",
@@ -1155,12 +1256,29 @@ impl DatabaseDriver for PostgresDriver {
 
         Ok(rows
             .into_iter()
-            .map(|r| DatabaseInfo {
-                name: r.get::<_, String>(0),
-                is_system: r.get::<_, bool>(1),
-                has_access: r.get::<_, bool>(2),
-                is_owner: r.get::<_, bool>(3),
-                owner_name: r.get::<_, Option<String>>(4),
+            .map(|r| {
+                let is_system: bool = r.get(1);
+                let has_access: bool = r.get(2);
+                let is_owner: bool = r.get(3);
+                let public_connect_allowed: bool = r.get(5);
+                let has_explicit_grant: bool = r.get(6);
+                let is_superuser: bool = r.get(7);
+                let only_public_connect = !is_superuser
+                    && !is_owner
+                    && !is_system
+                    && has_access
+                    && public_connect_allowed
+                    && !has_explicit_grant;
+
+                DatabaseInfo {
+                    name: r.get::<_, String>(0),
+                    is_system,
+                    has_access,
+                    is_owner,
+                    owner_name: r.get::<_, Option<String>>(4),
+                    public_connect_allowed: Some(public_connect_allowed),
+                    only_public_connect: Some(only_public_connect),
+                }
             })
             .collect())
     }
@@ -1170,14 +1288,21 @@ impl DatabaseDriver for PostgresDriver {
         let client = pool.get().await.map_err(map_pool_error)?;
         let rows = client
             .query(
-                "SELECT nspname,
-                        (nspname IN ('pg_catalog', 'information_schema', 'pg_toast')
-                         OR nspname LIKE 'pg_toast_%'
-                         OR nspname LIKE 'pg_temp_%') AS is_system
-                 FROM pg_namespace
-                 WHERE nspname NOT LIKE 'pg_temp_%'
-                   AND nspname NOT LIKE 'pg_toast_temp_%'
-                 ORDER BY is_system ASC, CASE WHEN nspname = 'public' THEN 0 ELSE 1 END, nspname ASC",
+                "SELECT n.nspname,
+                        (n.nspname IN ('pg_catalog', 'information_schema', 'pg_toast')
+                         OR n.nspname LIKE 'pg_toast_%'
+                         OR n.nspname LIKE 'pg_temp_%') AS is_system,
+                        has_schema_privilege(current_user, n.oid, 'CREATE') AS can_create
+                 FROM pg_namespace n
+                 WHERE n.nspname NOT LIKE 'pg_temp_%'
+                   AND n.nspname NOT LIKE 'pg_toast_temp_%'
+                   AND (
+                       COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false)
+                       OR n.nspname IN ('pg_catalog', 'information_schema', 'pg_toast')
+                       OR n.nspname LIKE 'pg_toast_%'
+                       OR has_schema_privilege(current_user, n.oid, 'USAGE')
+                   )
+                 ORDER BY is_system ASC, CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname ASC",
                 &[],
             )
             .await
@@ -1188,6 +1313,7 @@ impl DatabaseDriver for PostgresDriver {
             .map(|r| SchemaInfo {
                 name: r.get::<_, String>(0),
                 is_system: r.get::<_, bool>(1),
+                can_create: Some(r.get::<_, bool>(2)),
             })
             .collect())
     }
@@ -1214,6 +1340,21 @@ impl DatabaseDriver for PostgresDriver {
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1
                    AND c.relkind IN ('r', 'p', 'f')
+                   AND (
+                       COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false)
+                       OR n.nspname IN ('pg_catalog', 'information_schema')
+                       OR (
+                           has_schema_privilege(current_user, n.oid, 'USAGE')
+                           AND (
+                               c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                               OR has_table_privilege(
+                                   current_user,
+                                   c.oid,
+                                   'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
+                               )
+                           )
+                       )
+                   )
                  ORDER BY c.relname ASC",
                 &[&schema],
             )
@@ -1243,7 +1384,22 @@ impl DatabaseDriver for PostgresDriver {
         let oid_row = client
             .query_opt(
                 "SELECT c.oid,
-                        pg_catalog.obj_description(c.oid, 'pg_class') AS comment
+                        pg_catalog.obj_description(c.oid, 'pg_class') AS comment,
+                        (
+                            COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false)
+                            OR n.nspname IN ('pg_catalog', 'information_schema')
+                            OR (
+                                has_schema_privilege(current_user, n.oid, 'USAGE')
+                                AND (
+                                    c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                                    OR has_table_privilege(
+                                        current_user,
+                                        c.oid,
+                                        'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
+                                    )
+                                )
+                            )
+                        ) AS can_access
                  FROM pg_class c
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1
@@ -1259,6 +1415,12 @@ impl DatabaseDriver for PostgresDriver {
 
         let rel_oid: u32 = oid_row.get(0);
         let table_comment: Option<String> = oid_row.get(1);
+        let can_access: bool = oid_row.get(2);
+        if !can_access {
+            return Err(DbError::PermissionDenied(format!(
+                "Insufficient privileges to access table '{schema}.{table}'"
+            )));
+        }
 
         // 1. Columns
         let col_rows = client
@@ -1516,6 +1678,21 @@ impl DatabaseDriver for PostgresDriver {
                  JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = $1
                    AND c.relkind IN ('v', 'm')
+                   AND (
+                       COALESCE((SELECT r.rolsuper FROM pg_roles r WHERE r.rolname = current_user), false)
+                       OR n.nspname IN ('pg_catalog', 'information_schema')
+                       OR (
+                           has_schema_privilege(current_user, n.oid, 'USAGE')
+                           AND (
+                               c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
+                               OR has_table_privilege(
+                                   current_user,
+                                   c.oid,
+                                   'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER'
+                               )
+                           )
+                       )
+                   )
                  ORDER BY c.relname ASC",
                 &[&schema],
             )

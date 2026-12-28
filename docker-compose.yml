@@ -15,6 +15,7 @@ services:
       SESSION_TTL_SECS: "${SESSION_TTL_SECS:-3600}"
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
       RUST_LOG: "${RUST_LOG:-info}"
+      PG_AUTO_REVOKE_PUBLIC_CONNECT: "${PG_AUTO_REVOKE_PUBLIC_CONNECT:-all}"
     volumes:
       - ${PRESETS_HOST_PATH:-./presets.example.json}:/app/presets.json:ro
 

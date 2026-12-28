@@ -131,8 +131,8 @@ HTTP-слой (`crates/server`) и фронтенд работают тольк�
 | `POST` | `/api/connections/{id}/cancel` | Desktop token + session | Отменяет активный запрос по `queryId` (`CancelToken` для PG, `CancellationToken` + сброс TDS-потока для MSSQL). |
 | `POST` | `/api/connections/{id}/explain` | Desktop token + session | Возвращает оценочный или фактический план выполнения запроса (`EXPLAIN` / `SHOWPLAN_XML`). |
 | `GET` | `/api/connections/{id}/capabilities` | Desktop token + session | Возвращает возможности и права текущего подключения (`ConnectionCapabilities`) — используется, в частности, для показа/скрытия вкладки «Администрирование». |
-| `GET` | `/api/connections/{id}/databases` | Desktop token + session | Список баз данных на сервере. |
-| `GET` | `/api/connections/{id}/schemas` | Desktop token + session | Список схем выбранной БД. |
+| `GET` | `/api/connections/{id}/databases` | Desktop token + session | Список баз данных на сервере (для PG включает `publicConnectAllowed` и `onlyPublicConnect`). |
+| `GET` | `/api/connections/{id}/schemas` | Desktop token + session | Список схем выбранной БД (для PG включает `canCreate` и фильтрацию по `USAGE`). |
 | `GET` | `/api/connections/{id}/schemas/{schema}/tables` | Desktop token + session | Таблицы и представления схемы с базовыми метаданными. |
 | `GET` | `/api/connections/{id}/schemas/{schema}/tables/{table}` | Desktop token + session | Колонки, PK/FK, индексы, ограничения и триггеры таблицы. |
 | `GET` | `/api/connections/{id}/schemas/{schema}/views` | Desktop token + session | Представления схемы. |
@@ -160,7 +160,7 @@ HTTP-слой (`crates/server`) и фронтенд работают тольк�
 | `POST` | `/api/connections/{id}/import/preview` | Desktop token + session | Multipart-загрузка файла (`CSV` / `JSON` / `XLSX`, лимит `100 MiB`) и первичный предпросмотр с автоопределением типов. |
 | `POST` | `/api/connections/{id}/import/repreview` | Desktop token + session | Повторный предпросмотр ранее загруженного файла при изменении настроек разбора (кодировка, разделитель, лист). |
 | `POST` | `/api/connections/{id}/import/execute` | Desktop token + session | Транзакционная пакетная вставка импортируемых данных в целевую таблицу. |
-| `POST` | `/api/connections/{id}/scripts/execute` | Desktop token + session | Multipart-загрузка и пошаговое выполнение `.sql`-скрипта/дампа (лимит `100 MiB`, поддержка `GO` и `$$`). |
+| `POST` | `/api/connections/{id}/scripts/execute` | Desktop token + session | Multipart-загрузка и пошаговое выполнение `.sql`-скрипта/дампа (лимит `100 MiB`, поддержка `GO` и `$$`; событие `batchDone` содержит `messages` с уведомлениями СУБД и авто-`REVOKE`). |
 
 ### 3.5 Администрирование и управление учётными записями
 
@@ -179,8 +179,8 @@ HTTP-слой (`crates/server`) и фронтенд работают тольк�
 | `POST` | `/api/connections/{id}/admin/roles/reset-password` | Desktop token + session | Единичный или массовый сброс паролей выбранных ролей/логинов. |
 | `POST` | `/api/connections/{id}/change-password` | Desktop token + session | Самостоятельная смена собственного пароля текущим пользователем (студентом). |
 | `POST` | `/api/admin/credentials/export-xlsx` | Desktop token | Генерация Excel-ведомости (`.xlsx`) со списком созданных/сброшенных учётных записей. |
-| `POST` | `/api/connections/{id}/admin/student-setup/preview` | Desktop token + session | Предпросмотр SQL мастера автонастройки прав студентов (`CREATE ANY DATABASE` / `CREATEDB` и др.). |
-| `POST` | `/api/connections/{id}/admin/student-setup/apply` | Desktop token + session | Применение мастера автонастройки прав студентов. |
+| `POST` | `/api/connections/{id}/admin/student-setup/preview` | Desktop token + session | Предпросмотр SQL мастера автонастройки прав студентов (`CREATE ANY DATABASE` / `CREATEDB`, счётчики и опциональный `REVOKE CONNECT FROM PUBLIC` в PG даже без выбора логинов). |
+| `POST` | `/api/connections/{id}/admin/student-setup/apply` | Desktop token + session | Применение мастера автонастройки прав студентов (возвращает `revokedDatabases` и `revokedDatabasesCount`). |
 | `GET` | `/api/connections/{id}/admin/permissions` | Desktop token + session | Список выданных прав. |
 | `POST` | `/api/connections/{id}/admin/permissions` | Desktop token + session | Применение изменения прав (`GRANT` / `REVOKE`). |
 | `POST` | `/api/connections/{id}/admin/permissions/preview` | Desktop token + session | Предпросмотр SQL изменения прав. |
@@ -222,6 +222,9 @@ HTTP-слой (`crates/server`) и фронтенд работают тольк�
   - PostgreSQL: `"..."` с удвоением `"`.
   - SQL Server: `[...]` с удвоением `]`.
   - Запрещены пустые идентификаторы и нуль-байты `\0`.
+- **Авто-изоляция новых БД и фильтрация метаданных (PostgreSQL):**
+  - Политика `PG_AUTO_REVOKE_PUBLIC_CONNECT` (`all` / `non_superuser` / `off`, по умолчанию `all`) автоматически выполняет `REVOKE CONNECT ON DATABASE ... FROM PUBLIC;` сразу после успешного батча `CREATE DATABASE` (как в SQL-редакторе, так и в пошаговом запуске `.sql`-скриптов), до выполнения следующего батча (чтобы явный последующий `GRANT CONNECT ... TO PUBLIC;` в том же скрипте мог намеренно открыть общую учебную БД).
+  - Интроспекция (`databases`, `schemas`, `tables`, `views`, `table details`, `ERD`) выполняется лениво в текущем подключении без N+1 подключений и фильтруется системными проверками привилегий (`has_database_privilege`, `has_schema_privilege`, `has_table_privilege`): чужие таблицы/представления скрываются, прямые запросы к ним возвращают `403`, на ER-диаграммах исключаются FK на недоступные таблицы, а в `DatabaseInfo` / `SchemaInfo` отдаются признаки `publicConnectAllowed`, `onlyPublicConnect` и `canCreate`.
 - **CORS:** строгий список разрешённых origin (без wildcard `*` с `allow_credentials(true)`).
 - **TLS:** чистый Rust (`rustls` + криптопровайдер `ring`, без `aws-lc-sys` / OpenSSL / `libpq` / ODBC).
 
