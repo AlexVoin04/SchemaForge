@@ -306,6 +306,8 @@ const TableDesignerCore: React.FC<TableDesignerCoreProps> = ({
         if (cancelled) return;
         setTableDetailCache(effectiveConnId, selectedDb, selectedSchema, tabTable, def);
         const spec = tableDefinitionToSpec(def);
+        setLoading(false);
+        onTabLoadingChange?.(tabId, false);
         updateDesignerTab(tabId, {
           originalSpec: cloneTableSpec(spec),
           draft: spec,
@@ -317,20 +319,22 @@ const TableDesignerCore: React.FC<TableDesignerCoreProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
+        setLoading(false);
+        onTabLoadingChange?.(tabId, false);
         updateDesignerTab(tabId, {
           loaded: true,
           errorMsg: err instanceof Error ? err.message : t('common.error'),
         });
       })
       .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
+        setLoading(false);
         onTabLoadingChange?.(tabId, false);
       });
 
     return () => {
       cancelled = true;
+      setLoading(false);
+      onTabLoadingChange?.(tabId, false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modalMode, tabId, tabMode, tabLoaded, tabTable, isDisconnected]);
