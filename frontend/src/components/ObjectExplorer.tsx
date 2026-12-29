@@ -1,45 +1,44 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Code2,
   Columns3,
   Database,
-  Download,
   Eye,
-  FileCode2,
   FolderTree,
   KeyRound,
   Layers,
   ListTree,
   Loader2,
   Lock,
-  Network,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
-  Plus,
-  Power,
   RefreshCw,
   Search,
   Server,
-  Shield,
   Table2,
   Trash2,
-  Upload,
-  Wrench,
   Zap,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import { translate, type TranslationKey } from '../i18n';
 import {
-  canAccessAdminPanel,
   dbSchemaKey,
   tableDetailKey,
   useAppStore,
 } from '../store/useAppStore';
 import type { ConnectionSummary, DatabaseInfo, ObjectKind, ScriptKind } from '../types/api';
+import {
+  formatObjectQualifiedName,
+  getTransferModalParamsForNode,
+  type ExplorerMenuActionId,
+  type ExplorerMenuContext,
+  type ExplorerMenuEntry,
+  type ExplorerNodeKind,
+} from '../utils/objectExplorerMenu';
 import {
   applyPrunedExpandedKeys,
   pruneDeletedTables,
@@ -49,6 +48,7 @@ import {
   type ExplorerRefreshFetchers,
 } from '../utils/objectExplorerRefresh';
 import { CreateDatabaseModal, DropDatabaseModal } from './DatabaseModals';
+import { ExplorerContextMenu } from './ExplorerContextMenu';
 import { Button, inputClasses } from './ui';
 
 interface ContextMenuState {
@@ -59,7 +59,7 @@ interface ContextMenuState {
   dbInfo?: DatabaseInfo;
   schema?: string;
   name?: string;
-  objectKind?: ObjectKind | 'server' | 'database' | 'schema' | 'tablesFolder';
+  objectKind: ExplorerNodeKind;
 }
 
 interface DangerConfirmState {
@@ -89,7 +89,7 @@ export const ObjectExplorer: React.FC = () => {
     openTableInDataGrid,
     openTableDesigner,
     openErdDiagram,
-    openTransfer,
+    openDataTransferModal,
     openAdmin,
     notifyDatabasesChanged,
     loadCapabilities,
@@ -127,6 +127,52 @@ export const ObjectExplorer: React.FC = () => {
     conn: ConnectionSummary;
     database: string;
   } | null>(null);
+  const [copiedToast, setCopiedToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showCopiedToast = (fullName: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setCopiedToast(t('ctx.copiedName', { name: fullName }));
+    toastTimerRef.current = window.setTimeout(() => {
+      setCopiedToast(null);
+      toastTimerRef.current = null;
+    }, 2200);
+  };
+
+  const copyObjectName = async (schema: string | undefined, name: string) => {
+    const fullName = formatObjectQualifiedName(schema, name);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(fullName);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = fullName;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        textarea.remove();
+      }
+    }
+    showCopiedToast(fullName);
+  };
 
   // Drag-resize sidebar width
   const handleResizeStart = (e: React.MouseEvent) => {
@@ -552,10 +598,207 @@ export const ObjectExplorer: React.FC = () => {
   const matchesFilter = (name: string) =>
     !filterNeedle || name.toLowerCase().includes(filterNeedle);
 
-  const menuItemCls =
-    'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40';
-  const menuDangerCls =
-    'flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--danger)] hover:bg-[var(--danger-subtle)]';
+  const handleContextMenuAction = (actionId: ExplorerMenuActionId, entry: ExplorerMenuEntry) => {
+    if (!ctxMenu) return;
+    const current = ctxMenu;
+    const ctx: ExplorerMenuContext = {
+      nodeKind: current.objectKind,
+      connectionId: current.conn.id,
+      database: current.database,
+      schema: current.schema,
+      name: current.name,
+      dbInfo: current.dbInfo,
+      capabilities: capabilitiesByConn[current.conn.id],
+    };
+    const ctxCaps = capabilitiesByConn[current.conn.id];
+
+    setCtxMenu(null);
+
+    switch (actionId) {
+      case 'refreshDatabases':
+        void handleRefreshConnection(current.conn.id);
+        return;
+      case 'newQueryServer':
+        openSqlTab({
+          connectionId: current.conn.id,
+          database: current.conn.database,
+        });
+        return;
+      case 'newQueryHere':
+        openSqlTab({
+          connectionId: current.conn.id,
+          database: current.database,
+          title: current.schema ? `${current.database}.${current.schema}` : `${current.database}`,
+        });
+        return;
+      case 'createDatabase':
+        setCreateDbConn(current.conn);
+        return;
+      case 'dropDatabase':
+        setDropDbState({
+          conn: current.conn,
+          database: current.database,
+        });
+        return;
+      case 'openServerAdmin':
+        openAdmin({
+          connectionId: current.conn.id,
+          subTab:
+            ctxCaps?.isAdmin || ctxCaps?.canCreateDb || ctxCaps?.canDropAnyDb
+              ? 'databases'
+              : ctxCaps?.canManageRoles
+                ? 'roles'
+                : 'activity',
+        });
+        return;
+      case 'openAdmin':
+        openAdmin({
+          connectionId: current.conn.id,
+          database: current.database,
+          subTab: ctxCaps?.isAdmin || ctxCaps?.canManageRoles ? 'roles' : 'activity',
+        });
+        return;
+      case 'disconnect':
+        void disconnect(current.conn.id);
+        return;
+      case 'runSqlFile': {
+        const params = getTransferModalParamsForNode(ctx, 'sql');
+        if (params) openDataTransferModal(params);
+        return;
+      }
+      case 'exportDatabase':
+      case 'exportSchema':
+      case 'exportSchemaTables':
+      case 'exportTable': {
+        const params = getTransferModalParamsForNode(ctx, 'export');
+        if (params) openDataTransferModal(params);
+        return;
+      }
+      case 'importData':
+      case 'importIntoTable': {
+        const params = getTransferModalParamsForNode(ctx, 'import');
+        if (params) openDataTransferModal(params);
+        return;
+      }
+      case 'importIntoNewTable': {
+        const params = getTransferModalParamsForNode(ctx, 'importNew');
+        if (params) openDataTransferModal(params);
+        return;
+      }
+      case 'createTable':
+        if (!current.schema) return;
+        openTableDesigner({
+          connectionId: current.conn.id,
+          database: current.database,
+          schema: current.schema,
+          isNew: true,
+        });
+        return;
+      case 'openErd':
+        if (!current.schema) return;
+        openErdDiagram({
+          connectionId: current.conn.id,
+          database: current.database,
+          schema: current.schema,
+        });
+        return;
+      case 'openTableOnErd':
+        if (!current.schema || !current.name) return;
+        openErdDiagram({
+          connectionId: current.conn.id,
+          database: current.database,
+          schema: current.schema,
+          focusTable: current.name,
+        });
+        return;
+      case 'openDataEditor':
+        if (!current.schema || !current.name) return;
+        openTableInDataGrid({
+          connectionId: current.conn.id,
+          database: current.database,
+          schema: current.schema,
+          table: current.name,
+        });
+        return;
+      case 'editTableStructure':
+        if (!current.schema || !current.name) return;
+        openTableDesigner({
+          connectionId: current.conn.id,
+          database: current.database,
+          schema: current.schema,
+          table: current.name,
+          isNew: false,
+        });
+        return;
+      case 'selectTop1000':
+        if (!current.schema || !current.name) return;
+        void handleScriptAction(
+          current.conn,
+          current.database,
+          current.schema,
+          current.name,
+          current.objectKind === 'view' ? 'view' : 'table',
+          'select',
+          true,
+        );
+        return;
+      case 'scriptCreate':
+      case 'scriptSelect':
+      case 'scriptInsert':
+      case 'scriptUpdate':
+      case 'scriptDelete':
+      case 'truncate':
+      case 'drop': {
+        if (!current.schema || !current.name || !entry.scriptKind) return;
+        const kind = current.objectKind as ObjectKind;
+        void handleScriptAction(
+          current.conn,
+          current.database,
+          current.schema,
+          current.name,
+          kind,
+          entry.scriptKind,
+        );
+        return;
+      }
+      case 'copyName':
+        if (!current.name) return;
+        void copyObjectName(current.schema, current.name);
+        return;
+      case 'refresh':
+        if (current.objectKind === 'database') {
+          void handleRefreshDatabase(current.conn.id, current.database);
+        } else if (current.objectKind === 'schema' && current.schema) {
+          const sc = current.schema;
+          void handleRefreshSchema(current.conn.id, current.database, sc, {
+            refreshTables: true,
+            refreshViews: Boolean(
+              expandedRef.current[`folder:views:${current.conn.id}:${current.database}:${sc}`],
+            ),
+            refreshRoutines: Boolean(
+              expandedRef.current[`folder:routines:${current.conn.id}:${current.database}:${sc}`],
+            ),
+          });
+        } else if (current.objectKind === 'tablesFolder' && current.schema) {
+          void handleRefreshSchema(current.conn.id, current.database, current.schema, {
+            refreshTables: true,
+          });
+        } else if (current.objectKind === 'viewsFolder' && current.schema) {
+          void handleRefreshSchema(current.conn.id, current.database, current.schema, {
+            refreshViews: true,
+          });
+        } else if (current.objectKind === 'routinesFolder' && current.schema) {
+          void handleRefreshSchema(current.conn.id, current.database, current.schema, {
+            refreshRoutines: true,
+          });
+        } else if (current.objectKind === 'table' && current.schema && current.name) {
+          void loadTableDetail(current.conn.id, current.database, current.schema, current.name);
+        }
+        return;
+      default:
+        return;
+    }
+  };
 
   if (sidebarCollapsed) {
     return (
@@ -1171,6 +1414,17 @@ export const ObjectExplorer: React.FC = () => {
                                               }
                                             })
                                           }
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            setCtxMenu({
+                                              x: e.clientX,
+                                              y: e.clientY,
+                                              conn,
+                                              database: db.name,
+                                              schema: sc.name,
+                                              objectKind: 'viewsFolder',
+                                            });
+                                          }}
                                           className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                                         >
                                           {loadingKeys[viewFolderKey] ? (
@@ -1244,6 +1498,17 @@ export const ObjectExplorer: React.FC = () => {
                                               }
                                             })
                                           }
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            setCtxMenu({
+                                              x: e.clientX,
+                                              y: e.clientY,
+                                              conn,
+                                              database: db.name,
+                                              schema: sc.name,
+                                              objectKind: 'routinesFolder',
+                                            });
+                                          }}
                                           className="flex h-[24px] w-full items-center gap-1 rounded-[var(--radius-sm)] px-1 text-left text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
                                         >
                                           {loadingKeys[rtFolderKey] ? (
@@ -1342,546 +1607,35 @@ export const ObjectExplorer: React.FC = () => {
       />
 
       {/* Right-click Context Menu */}
-      {ctxMenu && (() => {
-        const ctxCaps = capabilitiesByConn[ctxMenu.conn.id];
-        const ctxCanCreateDb = Boolean(ctxCaps?.isAdmin || ctxCaps?.canCreateDb);
-        const ctxCanAdmin = canAccessAdminPanel(ctxCaps);
-        const ctxDb = ctxMenu.dbInfo;
-        const ctxHasAccess = ctxDb ? ctxDb.hasAccess !== false : true;
-        const ctxCanDropDb = Boolean(
-          ctxDb &&
-            !ctxDb.isSystem &&
-            (ctxDb.isOwner || ctxCaps?.isAdmin || ctxCaps?.canDropAnyDb),
-        );
+      {ctxMenu && (
+        <ExplorerContextMenu
+          x={ctxMenu.x}
+          y={ctxMenu.y}
+          context={{
+            nodeKind: ctxMenu.objectKind,
+            connectionId: ctxMenu.conn.id,
+            database: ctxMenu.database,
+            schema: ctxMenu.schema,
+            name: ctxMenu.name,
+            dbInfo: ctxMenu.dbInfo,
+            capabilities: capabilitiesByConn[ctxMenu.conn.id],
+          }}
+          t={t}
+          onAction={handleContextMenuAction}
+        />
+      )}
 
-        return (
-          <div
-            style={{
-              left: Math.min(ctxMenu.x, window.innerWidth - 230),
-              top: Math.min(ctxMenu.y, window.innerHeight - 320),
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className="wb-popover fixed z-50 w-52 rounded-[var(--radius-md)] p-1 text-xs"
-          >
-            {ctxMenu.objectKind === 'server' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const cid = ctxMenu.conn.id;
-                    setCtxMenu(null);
-                    void handleRefreshConnection(cid);
-                  }}
-                  className={menuItemCls}
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.refreshDatabases')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openSqlTab({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.conn.database,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.newQueryServer')}
-                </button>
-                {ctxCanCreateDb && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateDbConn(ctxMenu.conn);
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.createDatabase')}
-                  </button>
-                )}
-                {ctxCanAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openAdmin({
-                        connectionId: ctxMenu.conn.id,
-                        subTab: ctxCaps?.isAdmin || ctxCaps?.canCreateDb || ctxCaps?.canDropAnyDb
-                          ? 'databases'
-                          : ctxCaps?.canManageRoles
-                            ? 'roles'
-                            : 'activity',
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.openServerAdmin')}
-                  </button>
-                )}
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    const cid = ctxMenu.conn.id;
-                    setCtxMenu(null);
-                    void disconnect(cid);
-                  }}
-                  className={menuDangerCls}
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  {t('common.remove')}
-                </button>
-              </>
-            )}
-
-            {ctxMenu.objectKind === 'database' && (
-              <>
-                <button
-                  type="button"
-                  disabled={!ctxHasAccess}
-                  onClick={() => {
-                    if (!ctxHasAccess) return;
-                    openSqlTab({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      title: `${ctxMenu.database}`,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.newQueryHere')}
-                </button>
-                <button
-                  type="button"
-                  disabled={!ctxHasAccess}
-                  onClick={() => {
-                    if (!ctxHasAccess) return;
-                    openTransfer({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      subTab: 'script',
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Play className="h-3.5 w-3.5 text-[var(--run)]" />
-                  {t('ctx.runSqlFile')}
-                </button>
-                {(ctxCanCreateDb || ctxCanDropDb || ctxCanAdmin) && (
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                )}
-                {ctxCanCreateDb && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreateDbConn(ctxMenu.conn);
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.createDatabase')}
-                  </button>
-                )}
-                {ctxCanDropDb && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDropDbState({
-                        conn: ctxMenu.conn,
-                        database: ctxMenu.database,
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuDangerCls}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('ctx.dropDatabase')}
-                  </button>
-                )}
-                {ctxCanAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openAdmin({
-                        connectionId: ctxMenu.conn.id,
-                        database: ctxMenu.database,
-                        subTab: ctxCaps?.isAdmin || ctxCaps?.canManageRoles ? 'roles' : 'activity',
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Shield className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.openAdmin')}
-                  </button>
-                )}
-                {ctxHasAccess && (
-                  <>
-                    <div className="my-1 border-t border-[var(--border-subtle)]" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCtxMenu(null);
-                        void handleRefreshDatabase(ctxMenu.conn.id, ctxMenu.database);
-                      }}
-                      className={menuItemCls}
-                    >
-                      <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                      {t('common.refresh')}
-                    </button>
-                  </>
-                )}
-              </>
-            )}
-
-            {(ctxMenu.objectKind === 'schema' || ctxMenu.objectKind === 'tablesFolder') &&
-              ctxMenu.schema && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openTableDesigner({
-                        connectionId: ctxMenu.conn.id,
-                        database: ctxMenu.database,
-                        schema: ctxMenu.schema!,
-                        isNew: true,
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Plus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.createTable')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openErdDiagram({
-                        connectionId: ctxMenu.conn.id,
-                        database: ctxMenu.database,
-                        schema: ctxMenu.schema!,
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Network className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.openErd')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openTransfer({
-                        connectionId: ctxMenu.conn.id,
-                        database: ctxMenu.database,
-                        subTab: 'export',
-                        sourceKind: 'schema',
-                        schema: ctxMenu.schema!,
-                      });
-                      setCtxMenu(null);
-                    }}
-                    className={menuItemCls}
-                  >
-                    <Download className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.exportSchema')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const isTablesFolder = ctxMenu.objectKind === 'tablesFolder';
-                      const sc = ctxMenu.schema!;
-                      setCtxMenu(null);
-                      if (isTablesFolder) {
-                        void handleRefreshSchema(ctxMenu.conn.id, ctxMenu.database, sc, {
-                          refreshTables: true,
-                        });
-                      } else {
-                        void handleRefreshSchema(ctxMenu.conn.id, ctxMenu.database, sc, {
-                          refreshTables: true,
-                          refreshViews: Boolean(
-                            expandedRef.current[
-                              `folder:views:${ctxMenu.conn.id}:${ctxMenu.database}:${sc}`
-                            ],
-                          ),
-                          refreshRoutines: Boolean(
-                            expandedRef.current[
-                              `folder:routines:${ctxMenu.conn.id}:${ctxMenu.database}:${sc}`
-                            ],
-                          ),
-                        });
-                      }
-                    }}
-                    className={menuItemCls}
-                  >
-                    <RefreshCw className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('common.refresh')}
-                  </button>
-                </>
-              )}
-
-            {ctxMenu.objectKind === 'table' && ctxMenu.schema && ctxMenu.name && (
-              <>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      'table',
-                      'select',
-                      true,
-                    )
-                  }
-                  className={menuItemCls}
-                >
-                  <Play className="h-3.5 w-3.5 text-[var(--run)]" />
-                  {t('ctx.selectTop1000')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openTableInDataGrid({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      schema: ctxMenu.schema!,
-                      table: ctxMenu.name!,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Table2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.openDataEditor')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openTableDesigner({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      schema: ctxMenu.schema!,
-                      table: ctxMenu.name!,
-                      isNew: false,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Wrench className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.editTableStructure')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openErdDiagram({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      schema: ctxMenu.schema!,
-                      focusTable: ctxMenu.name!,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Network className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.openErd')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openTransfer({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      subTab: 'export',
-                      sourceKind: 'table',
-                      schema: ctxMenu.schema!,
-                      table: ctxMenu.name!,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Download className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.exportTable')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openTransfer({
-                      connectionId: ctxMenu.conn.id,
-                      database: ctxMenu.database,
-                      subTab: 'import',
-                      schema: ctxMenu.schema!,
-                      table: ctxMenu.name!,
-                    });
-                    setCtxMenu(null);
-                  }}
-                  className={menuItemCls}
-                >
-                  <Upload className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  {t('ctx.importIntoTable')}
-                </button>
-
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
-                <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  {t('ctx.generateScript')}
-                </div>
-                {(['create', 'select', 'insert', 'update', 'delete'] as ScriptKind[]).map((sk) => (
-                  <button
-                    key={sk}
-                    type="button"
-                    onClick={() =>
-                      void handleScriptAction(
-                        ctxMenu.conn,
-                        ctxMenu.database,
-                        ctxMenu.schema!,
-                        ctxMenu.name!,
-                        'table',
-                        sk,
-                      )
-                    }
-                    className={menuItemCls}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    {t(
-                      `ctx.script${sk.charAt(0).toUpperCase()}${sk.slice(1)}` as TranslationKey,
-                    )}
-                  </button>
-                ))}
-
-                <div className="my-1 border-t border-[var(--border-subtle)]" />
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      'table',
-                      'truncate',
-                    )
-                  }
-                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-xs text-[var(--warning)] hover:bg-[var(--warning-subtle)]"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  {t('ctx.truncate')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleScriptAction(
-                      ctxMenu.conn,
-                      ctxMenu.database,
-                      ctxMenu.schema!,
-                      ctxMenu.name!,
-                      'table',
-                      'drop',
-                    )
-                  }
-                  className={menuDangerCls}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  {t('ctx.drop')}
-                </button>
-              </>
-            )}
-
-            {(ctxMenu.objectKind === 'view' ||
-              ctxMenu.objectKind === 'function' ||
-              ctxMenu.objectKind === 'procedure') &&
-              ctxMenu.schema &&
-              ctxMenu.name && (
-                <>
-                  {ctxMenu.objectKind === 'view' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleScriptAction(
-                          ctxMenu.conn,
-                          ctxMenu.database,
-                          ctxMenu.schema!,
-                          ctxMenu.name!,
-                          'view',
-                          'select',
-                          true,
-                        )
-                      }
-                      className={menuItemCls}
-                    >
-                      <Play className="h-3.5 w-3.5 text-[var(--run)]" />
-                      {t('ctx.selectTop1000')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleScriptAction(
-                        ctxMenu.conn,
-                        ctxMenu.database,
-                        ctxMenu.schema!,
-                        ctxMenu.name!,
-                        ctxMenu.objectKind as ObjectKind,
-                        'create',
-                      )
-                    }
-                    className={menuItemCls}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.scriptCreate')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleScriptAction(
-                        ctxMenu.conn,
-                        ctxMenu.database,
-                        ctxMenu.schema!,
-                        ctxMenu.name!,
-                        ctxMenu.objectKind as ObjectKind,
-                        'select',
-                      )
-                    }
-                    className={menuItemCls}
-                  >
-                    <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    {t('ctx.scriptSelect')}
-                  </button>
-                  <div className="my-1 border-t border-[var(--border-subtle)]" />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleScriptAction(
-                        ctxMenu.conn,
-                        ctxMenu.database,
-                        ctxMenu.schema!,
-                        ctxMenu.name!,
-                        ctxMenu.objectKind as ObjectKind,
-                        'drop',
-                      )
-                    }
-                    className={menuDangerCls}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    {t('ctx.drop')}
-                  </button>
-                </>
-              )}
-          </div>
-        );
-      })()}
+      {/* Copy Name Toast */}
+      {copiedToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-8 left-1/2 z-[70] flex -translate-x-1/2 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text)] shadow-lg"
+        >
+          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--run)]" />
+          <span className="font-mono">{copiedToast}</span>
+        </div>
+      )}
 
       {/* Reusable Create / Drop Database Modals (accessible to students without Admin tab) */}
       {createDbConn && (

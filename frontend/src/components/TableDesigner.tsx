@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -17,11 +17,18 @@ import {
   ShieldCheck,
   Table2,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import { translate, type TranslationKey } from '../i18n';
-import { dbSchemaKey, tableDetailKey, useAppStore } from '../store/useAppStore';
+import {
+  dbSchemaKey,
+  tableDetailKey,
+  useAppStore,
+  type DesignerSubTab,
+  type DesignerTab,
+} from '../store/useAppStore';
 import type {
   CheckConstraintSpec,
   ColumnSpec,
@@ -50,12 +57,12 @@ import {
   tableDefinitionToSpec,
   validateTableSpec,
 } from '../utils/tableSpec';
+import { formatDesignerTabTitle } from '../utils/workspaceTabs';
 import { Badge, Button, inputClasses, selectClasses } from './ui';
+import { WorkspaceTabBar, type WorkspaceTabItem } from './WorkspaceTabBar';
 const DdlPreviewModal = lazy(() =>
   import('./DdlPreviewModal').then((m) => ({ default: m.DdlPreviewModal })),
 );
-
-type DesignerTab = 'columns' | 'fks' | 'indexes' | 'checks';
 
 export interface TableDesignerProps {
   modalMode?: boolean;
@@ -69,8 +76,15 @@ export interface TableDesignerProps {
   onClose?: () => void;
 }
 
-export const TableDesigner: React.FC<TableDesignerProps> = ({
+interface TableDesignerCoreProps extends TableDesignerProps {
+  tab?: DesignerTab;
+  onTabLoadingChange?: (tabId: string, isLoading: boolean) => void;
+}
+
+const TableDesignerCore: React.FC<TableDesignerCoreProps> = ({
   modalMode = false,
+  tab,
+  onTabLoadingChange,
   connectionId: propConnectionId,
   database: propDatabase,
   initialSpec,
@@ -84,117 +98,252 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
     locale,
     connections,
     activeConnectionId,
-    designerTarget,
     metadata,
     databasesByConnection,
     setSchemasCache,
     setTablesCache,
     setTableDetailCache,
     notifySchemaChanged,
+    openTableDesigner,
+    openNewDesignerTab,
+    updateDesignerTab,
+    transitionDesignerTab,
   } = useAppStore();
 
-  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
-    translate(locale, key, params);
+  const t = useCallback(
+    (key: TranslationKey, params?: Record<string, string | number>) =>
+      translate(locale, key, params),
+    [locale],
+  );
 
   const effectiveConnId =
     propConnectionId ??
-    designerTarget?.connectionId ??
+    tab?.connectionId ??
     activeConnectionId ??
     connections[0]?.id ??
     '';
   const activeConn = connections.find((c) => c.id === effectiveConnId) ?? null;
-  const engine: DbEngine = activeConn?.engine ?? 'postgres';
+  const isDisconnected = Boolean(!modalMode && tab && (tab.disconnected || !activeConn));
+  const engine: DbEngine = activeConn?.engine ?? tab?.engine ?? 'postgres';
   const defaultSchema = engine === 'mssql' ? 'dbo' : 'public';
 
-  const [selectedDb, setSelectedDb] = useState<string>(
-    propDatabase ?? designerTarget?.database ?? activeConn?.database ?? '',
+  // Local state used ONLY in modalMode (independent of workspace designerTabs)
+  const [localSelectedSchema, setLocalSelectedSchema] = useState<string>(
+    initialSpec?.schema ?? defaultSchema,
   );
-  const [selectedSchema, setSelectedSchema] = useState<string>(
-    initialSpec?.schema ?? designerTarget?.schema ?? defaultSchema,
-  );
-  const [selectedTableName, setSelectedTableName] = useState<string>(
-    initialSpec?.name ?? designerTarget?.table ?? '',
-  );
-  const [isNewTable, setIsNewTable] = useState<boolean>(
-    propIsNew ?? designerTarget?.isNew ?? true,
-  );
-
-  const [originalSpec, setOriginalSpec] = useState<TableSpec>(() =>
+  const [localIsNewTable, setLocalIsNewTable] = useState<boolean>(propIsNew ?? true);
+  const [localOriginalSpec, setLocalOriginalSpec] = useState<TableSpec>(() =>
     initialSpec
       ? cloneTableSpec(initialSpec)
       : createEmptyTableSpec(engine, defaultSchema, 'new_table'),
   );
-  const [draft, setDraft] = useState<TableSpec>(() =>
+  const [localDraft, setLocalDraft] = useState<TableSpec>(() =>
     initialSpec
       ? cloneTableSpec(initialSpec)
       : createEmptyTableSpec(engine, defaultSchema, 'new_table'),
   );
+  const [localSubTab, setLocalSubTab] = useState<DesignerSubTab>('columns');
+  const [localValidationErrors, setLocalValidationErrors] = useState<string[]>([]);
+  const [localErrorMsg, setLocalErrorMsg] = useState<string | null>(null);
+  const [localSuccessMsg, setLocalSuccessMsg] = useState<string | null>(null);
+  const [localCustomTypeRows, setLocalCustomTypeRows] = useState<Record<number, boolean>>({});
+  const [localFkTargetColsMap, setLocalFkTargetColsMap] = useState<Record<string, string[]>>({});
 
-  const [activeSubTab, setActiveSubTab] = useState<DesignerTab>('columns');
+  // Ephemeral async states
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [previewModal, setPreviewModal] = useState<DdlPreviewResult | null>(null);
-  const [validationErrors, setValidationErrors] = useState<string[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [customTypeRows, setCustomTypeRows] = useState<Record<number, boolean>>({});
-  const [fkTargetColsMap, setFkTargetColsMap] = useState<Record<string, string[]>>({});
+
+  // Unified accessors: tab-backed in standalone mode, local-state-backed in modalMode
+  const selectedDb = modalMode
+    ? (propDatabase ?? activeConn?.database ?? '')
+    : (tab?.database ?? activeConn?.database ?? '');
+  const selectedSchema = modalMode ? localSelectedSchema : (tab?.schema ?? defaultSchema);
+  const selectedTableName = modalMode ? localOriginalSpec.name : (tab?.table ?? '');
+  const isNewTable = modalMode ? localIsNewTable : tab?.mode === 'create';
+  const originalSpec = modalMode
+    ? localOriginalSpec
+    : (tab?.originalSpec ?? createEmptyTableSpec(engine, defaultSchema, 'new_table'));
+  const draft = modalMode
+    ? localDraft
+    : (tab?.draft ?? createEmptyTableSpec(engine, defaultSchema, 'new_table'));
+  const activeSubTab = modalMode ? localSubTab : (tab?.activeSubTab ?? 'columns');
+  const validationErrors = modalMode ? localValidationErrors : (tab?.validationErrors ?? []);
+  const errorMsg = modalMode ? localErrorMsg : (tab?.errorMsg ?? null);
+  const successMsg = modalMode ? localSuccessMsg : (tab?.successMsg ?? null);
+  const customTypeRows = modalMode ? localCustomTypeRows : (tab?.customTypeRows ?? {});
+  const fkTargetColsMap = modalMode ? localFkTargetColsMap : (tab?.fkTargetColsMap ?? {});
+
+  const tabId = tab?.id;
+
+  const setDraft = useCallback(
+    (updater: TableSpec | ((prev: TableSpec) => TableSpec)) => {
+      if (modalMode || !tabId) {
+        setLocalDraft(updater);
+        return;
+      }
+      const latest = useAppStore.getState().designerTabs.find((item) => item.id === tabId);
+      if (!latest) return;
+      const nextDraft = typeof updater === 'function' ? updater(latest.draft) : updater;
+      updateDesignerTab(tabId, {
+        draft: nextDraft,
+        isDirty: !areTableSpecsEqual(nextDraft, latest.originalSpec),
+      });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setActiveSubTab = useCallback(
+    (next: DesignerSubTab) => {
+      if (modalMode || !tabId) {
+        setLocalSubTab(next);
+        return;
+      }
+      updateDesignerTab(tabId, { activeSubTab: next });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setValidationErrors = useCallback(
+    (errs: string[]) => {
+      if (modalMode || !tabId) {
+        setLocalValidationErrors(errs);
+        return;
+      }
+      updateDesignerTab(tabId, { validationErrors: errs });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setErrorMsg = useCallback(
+    (msg: string | null) => {
+      if (modalMode || !tabId) {
+        setLocalErrorMsg(msg);
+        return;
+      }
+      updateDesignerTab(tabId, { errorMsg: msg });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setSuccessMsg = useCallback(
+    (msg: string | null) => {
+      if (modalMode || !tabId) {
+        setLocalSuccessMsg(msg);
+        return;
+      }
+      updateDesignerTab(tabId, { successMsg: msg });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setCustomTypeRows = useCallback(
+    (
+      updater:
+        | Record<number, boolean>
+        | ((prev: Record<number, boolean>) => Record<number, boolean>),
+    ) => {
+      if (modalMode || !tabId) {
+        setLocalCustomTypeRows(updater);
+        return;
+      }
+      const latest = useAppStore.getState().designerTabs.find((item) => item.id === tabId);
+      if (!latest) return;
+      const next = typeof updater === 'function' ? updater(latest.customTypeRows) : updater;
+      updateDesignerTab(tabId, { customTypeRows: next });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
+
+  const setFkTargetColsMap = useCallback(
+    (
+      updater:
+        | Record<string, string[]>
+        | ((prev: Record<string, string[]>) => Record<string, string[]>),
+    ) => {
+      if (modalMode || !tabId) {
+        setLocalFkTargetColsMap(updater);
+        return;
+      }
+      const latest = useAppStore.getState().designerTabs.find((item) => item.id === tabId);
+      if (!latest) return;
+      const next = typeof updater === 'function' ? updater(latest.fkTargetColsMap) : updater;
+      updateDesignerTab(tabId, { fkTargetColsMap: next });
+    },
+    [modalMode, tabId, updateDesignerTab],
+  );
 
   // Sync from modal initialSpec when opened
   useEffect(() => {
     if (!modalMode || !initialSpec) return;
-    setOriginalSpec(cloneTableSpec(initialSpec));
-    setDraft(cloneTableSpec(initialSpec));
-    setSelectedSchema(initialSpec.schema);
-    setSelectedTableName(initialSpec.name);
-    setIsNewTable(!!propIsNew);
-    setValidationErrors([]);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setCustomTypeRows({});
+    setLocalOriginalSpec(cloneTableSpec(initialSpec));
+    setLocalDraft(cloneTableSpec(initialSpec));
+    setLocalSelectedSchema(initialSpec.schema);
+    setLocalIsNewTable(!!propIsNew);
+    setLocalValidationErrors([]);
+    setLocalErrorMsg(null);
+    setLocalSuccessMsg(null);
+    setLocalCustomTypeRows({});
   }, [modalMode, initialSpec, propIsNew]);
 
-  // Sync from Object Explorer designerTarget in standalone mode
+  // Load table definition once when an edit-mode standalone tab has not been loaded yet
+  const tabMode = tab?.mode;
+  const tabLoaded = tab?.loaded ?? true;
+  const tabTable = tab?.table;
   useEffect(() => {
-    if (modalMode || !designerTarget) return;
-    const conn = connections.find((c) => c.id === designerTarget.connectionId);
-    const eng: DbEngine = conn?.engine ?? 'postgres';
-    setSelectedDb(designerTarget.database);
-    setSelectedSchema(designerTarget.schema);
-    setIsNewTable(designerTarget.isNew);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    setValidationErrors([]);
-    setCustomTypeRows({});
-
-    if (designerTarget.isNew || !designerTarget.table) {
-      const fresh = createEmptyTableSpec(eng, designerTarget.schema, 'new_table');
-      setSelectedTableName('');
-      setOriginalSpec(cloneTableSpec(fresh));
-      setDraft(fresh);
+    if (modalMode || !tabId || tabMode !== 'edit' || tabLoaded || !tabTable || isDisconnected) {
       return;
     }
+    let cancelled = false;
+    setLoading(true);
+    onTabLoadingChange?.(tabId, true);
+    updateDesignerTab(tabId, { errorMsg: null, successMsg: null });
 
-    setSelectedTableName(designerTarget.table);
-    void loadTableForEditing(
-      designerTarget.connectionId,
-      designerTarget.database,
-      designerTarget.schema,
-      designerTarget.table,
-    );
+    apiClient
+      .getTableDetails(effectiveConnId, selectedSchema, tabTable, selectedDb)
+      .then((def) => {
+        if (cancelled) return;
+        setTableDetailCache(effectiveConnId, selectedDb, selectedSchema, tabTable, def);
+        const spec = tableDefinitionToSpec(def);
+        setLoading(false);
+        onTabLoadingChange?.(tabId, false);
+        updateDesignerTab(tabId, {
+          originalSpec: cloneTableSpec(spec),
+          draft: spec,
+          loaded: true,
+          isDirty: false,
+          customTypeRows: {},
+          errorMsg: null,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoading(false);
+        onTabLoadingChange?.(tabId, false);
+        updateDesignerTab(tabId, {
+          loaded: true,
+          errorMsg: err instanceof Error ? err.message : t('common.error'),
+        });
+      })
+      .finally(() => {
+        setLoading(false);
+        onTabLoadingChange?.(tabId, false);
+      });
+
+    return () => {
+      cancelled = true;
+      setLoading(false);
+      onTabLoadingChange?.(tabId, false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [designerTarget?.refreshToken, modalMode]);
+  }, [modalMode, tabId, tabMode, tabLoaded, tabTable, isDisconnected]);
 
-  // Sync database default when connection changes in standalone mode
+  // Preload schemas for selected DB in standalone mode
   useEffect(() => {
-    if (modalMode || !activeConn) return;
-    if (!selectedDb) {
-      setSelectedDb(activeConn.database);
-    }
-    const meta = metadata[activeConn.id];
+    if (modalMode || !activeConn || isDisconnected) return;
     const db = selectedDb || activeConn.database;
-    if (db && !meta?.schemasByDb[db]) {
+    if (db && !metadata[activeConn.id]?.schemasByDb[db]) {
       apiClient
         .listSchemas(activeConn.id, db)
         .then((res) => setSchemasCache(activeConn.id, db, res.schemas))
@@ -203,11 +352,11 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeConn?.id, selectedDb, modalMode]);
+  }, [activeConn?.id, selectedDb, modalMode, isDisconnected]);
 
   // Preload tables list for current schema in standalone mode
   useEffect(() => {
-    if (modalMode || !activeConn || !selectedDb || !selectedSchema) return;
+    if (modalMode || !activeConn || !selectedDb || !selectedSchema || isDisconnected) return;
     const dsKey = dbSchemaKey(selectedDb, selectedSchema);
     if (!metadata[activeConn.id]?.tablesByDbSchema[dsKey]) {
       apiClient
@@ -218,38 +367,18 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeConn?.id, selectedDb, selectedSchema, modalMode]);
-
-  const loadTableForEditing = async (
-    connId: string,
-    db: string,
-    schema: string,
-    table: string,
-  ) => {
-    setLoading(true);
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const def = await apiClient.getTableDetails(connId, schema, table, db);
-      setTableDetailCache(connId, db, schema, table, def);
-      const spec = tableDefinitionToSpec(def);
-      setOriginalSpec(cloneTableSpec(spec));
-      setDraft(spec);
-      setIsNewTable(false);
-      setCustomTypeRows({});
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [activeConn?.id, selectedDb, selectedSchema, modalMode, isDisconnected]);
 
   const connMeta = effectiveConnId ? metadata[effectiveConnId] : undefined;
   const cachedDatabases =
     (effectiveConnId ? databasesByConnection[effectiveConnId] : undefined) ?? connMeta?.databases;
   const databases =
     cachedDatabases ??
-    (activeConn ? [{ name: activeConn.database, isSystem: false, hasAccess: true, isOwner: false }] : []);
+    (activeConn
+      ? [{ name: activeConn.database, isSystem: false, hasAccess: true, isOwner: false }]
+      : selectedDb
+        ? [{ name: selectedDb, isSystem: false, hasAccess: true, isOwner: false }]
+        : []);
   const loadedSchemas = connMeta?.schemasByDb[selectedDb] ?? [];
   const schemas = loadedSchemas.filter((s) => !s.isSystem);
   const schemaList = schemas.length > 0 ? schemas.map((s) => s.name) : [defaultSchema];
@@ -309,7 +438,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
 
   // Fetch target table columns lazily when an FK references a table whose columns aren't loaded yet
   useEffect(() => {
-    if (!effectiveConnId || !selectedDb) return;
+    if (!effectiveConnId || !selectedDb || isDisconnected) return;
     for (const fk of draft.foreignKeys) {
       if (!fk.targetSchema || !fk.targetTable) continue;
       const key = `${fk.targetSchema}.${fk.targetTable}`;
@@ -331,12 +460,13 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft.foreignKeys, effectiveConnId, selectedDb]);
+  }, [draft.foreignKeys, effectiveConnId, selectedDb, isDisconnected]);
 
-  const isDirty = useMemo(
-    () => isNewTable || !areTableSpecsEqual(draft, originalSpec),
-    [draft, originalSpec, isNewTable],
+  const hasSpecChanges = useMemo(
+    () => !areTableSpecsEqual(draft, originalSpec),
+    [draft, originalSpec],
   );
+  const isDirty = modalMode ? isNewTable || hasSpecChanges : hasSpecChanges;
 
   const catalog = getDataTypeCatalog(engine);
 
@@ -500,6 +630,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
   };
 
   const handlePreviewSql = async () => {
+    if (isDisconnected) return;
     const errs = validateTableSpec(draft, (k, p) => t(k as TranslationKey, p));
     setValidationErrors(errs);
     setErrorMsg(null);
@@ -528,7 +659,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
   };
 
   const handleApplyToDb = async () => {
-    if (createRestriction.blocked) return;
+    if (createRestriction.blocked || isDisconnected) return;
     const errs = validateTableSpec(draft, (k, p) => t(k as TranslationKey, p));
     setValidationErrors(errs);
     setErrorMsg(null);
@@ -550,6 +681,8 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
       });
 
       const updatedDef = result.updatedTables[0];
+      const nextSpec = updatedDef ? tableDefinitionToSpec(updatedDef) : cloneTableSpec(draft);
+
       if (updatedDef) {
         setTableDetailCache(
           effectiveConnId,
@@ -558,18 +691,18 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           updatedDef.name,
           updatedDef,
         );
-        const refreshedSpec = tableDefinitionToSpec(updatedDef);
-        setOriginalSpec(cloneTableSpec(refreshedSpec));
-        setDraft(refreshedSpec);
-        setSelectedSchema(refreshedSpec.schema);
-        setSelectedTableName(refreshedSpec.name);
-        setIsNewTable(false);
-        onApplySuccess?.(refreshedSpec, result);
-      } else {
-        setOriginalSpec(cloneTableSpec(draft));
-        setIsNewTable(false);
-        onApplySuccess?.(draft, result);
       }
+
+      if (modalMode) {
+        setLocalOriginalSpec(cloneTableSpec(nextSpec));
+        setLocalDraft(cloneTableSpec(nextSpec));
+        setLocalSelectedSchema(nextSpec.schema);
+        setLocalIsNewTable(false);
+      } else if (tabId) {
+        transitionDesignerTab(tabId, nextSpec);
+      }
+
+      onApplySuccess?.(nextSpec, result);
 
       const affectedTables: Array<{ schema?: string; name: string }> = [];
       if (originalSpec.name && !isNewTable) {
@@ -621,7 +754,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
     onSaveDraft?.(cloneTableSpec(draft));
   };
 
-  const subTabs: { id: DesignerTab; label: string; icon: React.ReactNode; count?: number }[] = [
+  const subTabs: { id: DesignerSubTab; label: string; icon: React.ReactNode; count?: number }[] = [
     {
       id: 'columns',
       label: t('designer.tabColumns'),
@@ -690,8 +823,14 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <div className="h-4 w-px bg-[var(--border)]" />
 
           <select
+            disabled={!isNewTable || isDisconnected}
             value={selectedDb}
-            onChange={(e) => setSelectedDb(e.target.value)}
+            onChange={(e) => {
+              const nextDb = e.target.value;
+              if (tabId) {
+                updateDesignerTab(tabId, { database: nextDb });
+              }
+            }}
             className={selectClasses('font-mono')}
           >
             {databases.map((db) => (
@@ -702,12 +841,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           </select>
 
           <select
+            disabled={!isNewTable || isDisconnected}
             value={selectedSchema}
             onChange={(e) => {
               const sc = e.target.value;
-              setSelectedSchema(sc);
-              if (isNewTable) {
-                setDraft((prev) => ({ ...prev, schema: sc }));
+              if (tabId) {
+                const latest = useAppStore.getState().designerTabs.find((item) => item.id === tabId);
+                if (latest) {
+                  const nextDraft = isNewTable ? { ...latest.draft, schema: sc } : latest.draft;
+                  updateDesignerTab(tabId, {
+                    schema: sc,
+                    draft: nextDraft,
+                    isDirty: !areTableSpecsEqual(nextDraft, latest.originalSpec),
+                  });
+                }
               }
             }}
             className={selectClasses('font-mono')}
@@ -720,12 +867,18 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           </select>
 
           <select
+            disabled={isDisconnected}
             value={isNewTable ? '' : selectedTableName}
             onChange={(e) => {
               const tbl = e.target.value;
               if (!tbl || !effectiveConnId) return;
-              setSelectedTableName(tbl);
-              void loadTableForEditing(effectiveConnId, selectedDb, selectedSchema, tbl);
+              openTableDesigner({
+                connectionId: effectiveConnId,
+                database: selectedDb,
+                schema: selectedSchema,
+                table: tbl,
+                isNew: false,
+              });
             }}
             className={selectClasses('max-w-[200px] font-mono')}
           >
@@ -740,23 +893,20 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => {
-              const fresh = createEmptyTableSpec(engine, selectedSchema || defaultSchema, 'new_table');
-              setIsNewTable(true);
-              setSelectedTableName('');
-              setOriginalSpec(cloneTableSpec(fresh));
-              setDraft(fresh);
-              setValidationErrors([]);
-              setErrorMsg(null);
-              setSuccessMsg(null);
-              setCustomTypeRows({});
-            }}
+            disabled={isDisconnected || connections.length === 0}
+            onClick={() =>
+              openNewDesignerTab({
+                connectionId: effectiveConnId || undefined,
+                database: selectedDb || undefined,
+                schema: selectedSchema || defaultSchema,
+              })
+            }
           >
             <Plus className="h-3.5 w-3.5" />
             {t('designer.newTable')}
           </Button>
 
-          {isDirty && (
+          {(isNewTable || isDirty) && (
             <Badge tone="warning" className="ml-auto">
               {isNewTable ? t('designer.badgeNew') : t('designer.badgeModified')}
             </Badge>
@@ -836,9 +986,18 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
       </div>
 
       {/* Banners */}
-      {(createRestriction.blocked || validationErrors.length > 0 || errorMsg || successMsg) && (
+      {(isDisconnected || createRestriction.blocked || validationErrors.length > 0 || errorMsg || successMsg) && (
         <div className="shrink-0 space-y-1.5 border-b border-[var(--border)] bg-[var(--bg-surface)] px-3 py-2">
-          {createRestriction.blocked && (
+          {isDisconnected && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{t('tabs.disconnectedBanner')}</span>
+            </div>
+          )}
+          {createRestriction.blocked && !isDisconnected && (
             <div
               role="alert"
               className="flex items-start gap-2 rounded-[var(--radius-sm)] border border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-2 text-xs text-[var(--warning)]"
@@ -1662,7 +1821,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <Button
             variant="ghost"
             size="sm"
-            disabled={!isDirty || previewLoading || applying}
+            disabled={!hasSpecChanges || previewLoading || applying}
             onClick={handleDiscard}
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -1679,7 +1838,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <Button
             variant="secondary"
             size="sm"
-            disabled={previewLoading || applying}
+            disabled={isDisconnected || previewLoading || applying}
             onClick={() => void handlePreviewSql()}
           >
             {previewLoading ? (
@@ -1700,7 +1859,9 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
           <Button
             variant="primary"
             size="sm"
-            disabled={applying || createRestriction.blocked || (!isNewTable && !isDirty)}
+            disabled={
+              isDisconnected || applying || createRestriction.blocked || (!isNewTable && !hasSpecChanges)
+            }
             title={createRestriction.blocked ? t('designer.applyDisabledNoCreate') : undefined}
             onClick={() => void handleApplyToDb()}
           >
@@ -1721,7 +1882,7 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
             title={t('ddl.previewTitle')}
             preview={previewModal}
             applying={applying}
-            allowApply={!createRestriction.blocked}
+            allowApply={!createRestriction.blocked && !isDisconnected}
             connectionId={effectiveConnId}
             database={selectedDb}
             error={errorMsg}
@@ -1747,4 +1908,126 @@ export const TableDesigner: React.FC<TableDesignerProps> = ({
   }
 
   return content;
+};
+
+export const TableDesigner: React.FC<TableDesignerProps> = (props) => {
+  const {
+    locale,
+    connections,
+    designerTabs,
+    activeDesignerTabId,
+    setActiveDesignerTabId,
+    openNewDesignerTab,
+    closeDesignerTab,
+    closeOtherDesignerTabs,
+    closeAllDesignerTabs,
+  } = useAppStore();
+
+  const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
+
+  const handleTabLoadingChange = useCallback((tabId: string, isLoading: boolean) => {
+    setLoadingByTab((prev) => {
+      if (Boolean(prev[tabId]) === isLoading) return prev;
+      const next = { ...prev };
+      if (isLoading) {
+        next[tabId] = true;
+      } else {
+        delete next[tabId];
+      }
+      return next;
+    });
+  }, []);
+
+  if (props.modalMode) {
+    return <TableDesignerCore {...props} modalMode />;
+  }
+
+  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
+  const activeTab: DesignerTab | null =
+    designerTabs.find((tab) => tab.id === activeDesignerTabId) ?? designerTabs[0] ?? null;
+
+  const tabItems: WorkspaceTabItem[] = designerTabs.map((tab) => {
+    const boundConn = connections.find((c) => c.id === tab.connectionId);
+    const connShort = boundConn
+      ? `${boundConn.username}@${boundConn.host}`
+      : tab.connectionLabel;
+    const addr = boundConn
+      ? `${boundConn.username}@${boundConn.host}:${boundConn.port}`
+      : tab.connectionAddress;
+    const schemaName =
+      tab.mode === 'create' ? tab.draft.schema.trim() || tab.schema : tab.schema;
+    const title = formatDesignerTabTitle(tab, t('designer.newTable'));
+    const subtitle =
+      tab.mode === 'create'
+        ? connShort
+          ? `${connShort} · ${tab.database}.${schemaName}`
+          : `${tab.database}.${schemaName}`
+        : connShort
+          ? `${connShort} · ${tab.database}`
+          : tab.database;
+    const fullTarget =
+      tab.mode === 'edit' && tab.table
+        ? `${tab.database}.${tab.schema}.${tab.table}`
+        : `${tab.database}.${schemaName}`;
+    const tooltip = addr ? `${addr} · ${fullTarget}` : fullTarget;
+
+    return {
+      id: tab.id,
+      title,
+      subtitle,
+      tooltip,
+      icon: tab.mode === 'create' ? <Plus className="h-3 w-3" /> : <Wrench className="h-3 w-3" />,
+      isDirty: tab.isDirty,
+      disconnected: Boolean(tab.disconnected || !boundConn),
+      loading: Boolean(loadingByTab[tab.id]),
+    };
+  });
+
+  return (
+    <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
+      <WorkspaceTabBar
+        tabs={tabItems}
+        activeTabId={activeTab?.id ?? null}
+        locale={locale}
+        onSelectTab={setActiveDesignerTabId}
+        onCloseTab={closeDesignerTab}
+        onCloseOtherTabs={closeOtherDesignerTabs}
+        onCloseAllTabs={closeAllDesignerTabs}
+        onAddTab={() => openNewDesignerTab()}
+        addTabTitle={t('designer.newTableTab')}
+        addTabDisabled={connections.length === 0}
+      />
+
+      {activeTab ? (
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <TableDesignerCore
+            key={activeTab.id}
+            modalMode={false}
+            tab={activeTab}
+            onTabLoadingChange={handleTabLoadingChange}
+          />
+        </div>
+      ) : (
+        <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] p-8">
+          <div className="max-w-md rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
+            <Wrench className="mx-auto mb-2.5 h-6 w-6 text-[var(--text-muted)]" />
+            <p className="text-xs text-[var(--text-secondary)]">{t('designer.noTabOpen')}</p>
+            <div className="mt-4 flex justify-center">
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={connections.length === 0}
+                onClick={() => openNewDesignerTab()}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {t('designer.newTable')}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };

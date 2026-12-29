@@ -19,12 +19,18 @@ import type {
   SessionInfo,
   TableDefinition,
   TableInfo,
-  TableRef,
   TableSpec,
   ViewInfo,
   WorkspaceTab,
 } from '../types/api';
+import {
+  type DataTransferModalState,
+  type DataTransferModalTab,
+  type OpenDataTransferModalParams,
+} from '../utils/objectExplorerMenu';
 import { ensureUniquePresetId, mergeBrowserPresets } from '../utils/presetsTransfer';
+import { doesSchemaChangeAffectTable } from '../utils/sqlHelpers';
+import { cloneTableSpec, createEmptyTableSpec } from '../utils/tableSpec';
 import {
   clearUserPresetsOnEndSession,
   hasPersistedUserPresets,
@@ -32,6 +38,38 @@ import {
   migrateUserPresetsStorage,
   saveUserPresets,
 } from '../utils/userPresetsStorage';
+import {
+  closeAllTabs,
+  closeOtherTabs,
+  closeTabById,
+  formatConnectionDisplay,
+  handleTabsOnDisconnect,
+  hasDataPendingChanges,
+  openOrFocusDataTab,
+  openOrFocusDesignerTab,
+  openOrFocusErdTab,
+  transitionDesignerTabToEdit,
+  type DataGridPendingChanges,
+  type DataGridTab,
+  type DesignerSubTab,
+  type DesignerTab,
+  type DesignerTabMode,
+  type ErdTab,
+  type ErdViewport,
+} from '../utils/workspaceTabs';
+
+export type {
+  DataGridPendingChanges,
+  DataGridTab,
+  DataTransferModalState,
+  DataTransferModalTab,
+  DesignerSubTab,
+  DesignerTab,
+  DesignerTabMode,
+  ErdTab,
+  ErdViewport,
+  OpenDataTransferModalParams,
+};
 
 export type Theme = 'dark' | 'light';
 
@@ -105,11 +143,14 @@ export interface SqlTab {
   id: string;
   title: string;
   connectionId: string;
+  connectionLabel?: string;
+  connectionAddress?: string;
   database: string;
   sql: string;
   fileName?: string;
   savedContent?: string;
   isDirty?: boolean;
+  disconnected?: boolean;
   running: boolean;
   activeQueryId: string | null;
   result: QueryResult | null;
@@ -133,42 +174,11 @@ export interface QueryHistoryItem {
   errorMessage?: string;
 }
 
-export interface DataGridTarget {
-  connectionId: string;
-  database: string;
-  schema: string;
-  table: string;
-  refreshToken: number;
-}
-
-export interface TableDesignerTarget {
-  connectionId: string;
-  database: string;
-  schema: string;
-  table?: string;
-  isNew: boolean;
-  refreshToken: number;
-}
-
-export interface ErdTarget {
-  connectionId: string;
-  database: string;
-  schema: string;
-  focusTable?: string;
-  refreshToken: number;
-}
-
-export interface TransferTarget {
-  connectionId: string;
-  database: string;
-  subTab: 'export' | 'import' | 'script';
-  sourceKind?: 'table' | 'schema' | 'query';
-  schema?: string;
-  table?: string;
-  sql?: string;
-  queryName?: string;
-  refreshToken: number;
-}
+const CLOSED_DATA_TRANSFER_MODAL: DataTransferModalState = {
+  isOpen: false,
+  initialTab: 'export',
+  refreshToken: 0,
+};
 
 export interface AdminTarget {
   connectionId: string;
@@ -193,16 +203,6 @@ export interface SchemaChangeEvent {
   affectedTables?: Array<{ schema?: string; name: string }>;
   revision: number;
   timestamp: number;
-}
-
-export interface ErdSavedCanvasState {
-  database: string;
-  schema: string;
-  loadedTables: string[]; // `${schema}.${name}` keys
-  originalSpecs: Record<string, TableSpec>;
-  workingSpecs: Record<string, TableSpec>;
-  droppedTables: TableRef[];
-  nodePositions: Record<string, { x: number; y: number }>;
 }
 
 export interface ConnectionMetadataCache {
@@ -265,15 +265,19 @@ function createSqlTabObj(
   const num = tabSequence++;
   const initialSql = opts?.sql ?? makeDefaultSql(conn);
   const baseline = opts?.savedContent ?? initialSql;
+  const connInfo = formatConnectionDisplay(conn);
   return {
     id: makeId(),
     title: opts?.title ?? opts?.fileName ?? `SQL #${num}`,
     connectionId: conn.id,
+    connectionLabel: connInfo.connectionLabel,
+    connectionAddress: connInfo.connectionAddress,
     database: opts?.database ?? conn.database,
     sql: initialSql,
     fileName: opts?.fileName,
     savedContent: baseline,
     isDirty: initialSql !== baseline,
+    disconnected: false,
     running: false,
     activeQueryId: null,
     result: null,
@@ -310,19 +314,21 @@ interface AppState {
   activeSqlTabId: string | null;
   queryHistory: QueryHistoryItem[];
 
-  // Stage 2: Data Grid
-  dataGridTarget: DataGridTarget | null;
+  // Multi-tab Data Grid
+  dataTabs: DataGridTab[];
+  activeDataTabId: string | null;
 
-  // Stage 3: Table Designer & ERD
-  designerTarget: TableDesignerTarget | null;
-  erdTarget: ErdTarget | null;
+  // Multi-tab Table Designer & ERD
+  designerTabs: DesignerTab[];
+  activeDesignerTabId: string | null;
+  erdTabs: ErdTab[];
+  activeErdTabId: string | null;
   metadataRefreshToken: number;
   schemaRevision: number;
   lastSchemaChange: SchemaChangeEvent | null;
-  erdWorkspaceByConn: Record<string, ErdSavedCanvasState>;
 
-  // Stage 4: Data Transfer & Administration
-  transferTarget: TransferTarget | null;
+  // Stage 4: Data Transfer modal & Administration
+  dataTransferModal: DataTransferModalState;
   adminTarget: AdminTarget | null;
   databasesRefreshToken: number;
   databasesRefreshConnId: string | null;
@@ -366,21 +372,28 @@ interface AppState {
     savedContent?: string;
   }) => string | null;
   closeSqlTab: (tabId: string) => void;
+  closeOtherSqlTabs: (tabId: string) => void;
+  closeAllSqlTabs: () => void;
   setActiveSqlTabId: (tabId: string) => void;
   updateSqlTab: (tabId: string, patch: Partial<SqlTab>) => void;
   renameSqlTab: (tabId: string, title: string) => void;
   addQueryHistory: (item: Omit<QueryHistoryItem, 'id' | 'timestamp'>) => void;
   clearQueryHistory: () => void;
 
-  // Data Grid actions
+  // Data Grid tab actions
   openTableInDataGrid: (target: {
     connectionId: string;
     database: string;
     schema: string;
     table: string;
   }) => void;
+  setActiveDataTabId: (tabId: string) => void;
+  updateDataTab: (tabId: string, patch: Partial<DataGridTab>) => void;
+  closeDataTab: (tabId: string) => void;
+  closeOtherDataTabs: (tabId: string) => void;
+  closeAllDataTabs: () => void;
 
-  // Stage 3: Table Designer & ERD actions
+  // Table Designer tab actions
   openTableDesigner: (target: {
     connectionId: string;
     database: string;
@@ -388,12 +401,36 @@ interface AppState {
     table?: string;
     isNew: boolean;
   }) => void;
+  openNewDesignerTab: (opts?: {
+    connectionId?: string;
+    database?: string;
+    schema?: string;
+  }) => string | null;
+  setActiveDesignerTabId: (tabId: string) => void;
+  updateDesignerTab: (tabId: string, patch: Partial<DesignerTab>) => void;
+  transitionDesignerTab: (tabId: string, savedSpec: TableSpec) => void;
+  closeDesignerTab: (tabId: string) => void;
+  closeOtherDesignerTabs: (tabId: string) => void;
+  closeAllDesignerTabs: () => void;
+
+  // ERD tab actions
   openErdDiagram: (target: {
     connectionId: string;
     database: string;
     schema: string;
     focusTable?: string;
   }) => void;
+  openBlankErdTab: (opts?: {
+    connectionId?: string;
+    database?: string;
+    schema?: string;
+  }) => string | null;
+  setActiveErdTabId: (tabId: string) => void;
+  updateErdTab: (tabId: string, patch: Partial<ErdTab>) => void;
+  closeErdTab: (tabId: string) => void;
+  closeOtherErdTabs: (tabId: string) => void;
+  closeAllErdTabs: () => void;
+
   notifySchemaChanged: (change: {
     connectionId: string;
     database: string;
@@ -406,10 +443,10 @@ interface AppState {
     broadTableChange?: boolean;
     affectedTables?: Array<{ schema?: string; name: string }>;
   }) => void;
-  setErdWorkspaceState: (connId: string, state: ErdSavedCanvasState) => void;
 
-  // Stage 4: Data Transfer & Administration actions
-  openTransfer: (target: Omit<TransferTarget, 'refreshToken'>) => void;
+  // Stage 4: Data Transfer modal & Administration actions
+  openDataTransferModal: (params?: OpenDataTransferModalParams) => void;
+  closeDataTransferModal: () => void;
   openAdmin: (target: Omit<AdminTarget, 'refreshToken'>) => void;
   notifyDatabasesChanged: (connId: string) => void;
   refreshDatabases: (connId: string) => Promise<DatabaseInfo[] | null>;
@@ -471,14 +508,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   sqlTabs: [],
   activeSqlTabId: null,
   queryHistory: [],
-  dataGridTarget: null,
-  designerTarget: null,
-  erdTarget: null,
+  dataTabs: [],
+  activeDataTabId: null,
+  designerTabs: [],
+  activeDesignerTabId: null,
+  erdTabs: [],
+  activeErdTabId: null,
   metadataRefreshToken: 0,
   schemaRevision: 0,
   lastSchemaChange: null,
-  erdWorkspaceByConn: {},
-  transferTarget: null,
+  dataTransferModal: CLOSED_DATA_TRANSFER_MODAL,
   adminTarget: null,
   databasesRefreshToken: 0,
   databasesRefreshConnId: null,
@@ -686,7 +725,22 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const session = await apiClient.fetchSession().catch(() => null);
     set((state) => {
-      const remainingTabs = state.sqlTabs.filter((t) => t.connectionId !== id);
+      const sqlAfter = handleTabsOnDisconnect(
+        state.sqlTabs.map((t) => ({
+          ...t,
+          isDirty: Boolean(t.isDirty && t.sql.trim().length > 0),
+        })),
+        state.activeSqlTabId,
+        id,
+      );
+      const dataAfter = handleTabsOnDisconnect(state.dataTabs, state.activeDataTabId, id);
+      const designerAfter = handleTabsOnDisconnect(
+        state.designerTabs,
+        state.activeDesignerTabId,
+        id,
+      );
+      const erdAfter = handleTabsOnDisconnect(state.erdTabs, state.activeErdTabId, id);
+
       const nextMetadata = { ...state.metadata };
       delete nextMetadata[id];
       const nextDbsByConn = { ...state.databasesByConnection };
@@ -698,18 +752,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.activeTab === 'admin' && !canAccessAdminPanel(nextActiveCaps)
           ? 'sql'
           : state.activeTab;
-      const nextGridTarget =
-        state.dataGridTarget?.connectionId === id ? null : state.dataGridTarget;
-      const nextDesignerTarget =
-        state.designerTarget?.connectionId === id ? null : state.designerTarget;
-      const nextErdTarget =
-        state.erdTarget?.connectionId === id ? null : state.erdTarget;
-      const nextTransferTarget =
-        state.transferTarget?.connectionId === id ? null : state.transferTarget;
+      const nextDataTransferModal =
+        state.dataTransferModal.isOpen && state.dataTransferModal.connectionId === id
+          ? CLOSED_DATA_TRANSFER_MODAL
+          : state.dataTransferModal;
       const nextAdminTarget =
         state.adminTarget?.connectionId === id ? null : state.adminTarget;
-      const nextErdWorkspaces = { ...state.erdWorkspaceByConn };
-      delete nextErdWorkspaces[id];
       return {
         connections: remaining,
         activeConnectionId: nextActive,
@@ -717,18 +765,17 @@ export const useAppStore = create<AppState>((set, get) => ({
         session,
         capabilitiesByConn: nextCaps,
         databasesByConnection: nextDbsByConn,
-        sqlTabs: remainingTabs,
-        activeSqlTabId:
-          state.activeSqlTabId && remainingTabs.some((t) => t.id === state.activeSqlTabId)
-            ? state.activeSqlTabId
-            : (remainingTabs[0]?.id ?? null),
+        sqlTabs: sqlAfter.tabs,
+        activeSqlTabId: sqlAfter.activeTabId,
+        dataTabs: dataAfter.tabs,
+        activeDataTabId: dataAfter.activeTabId,
+        designerTabs: designerAfter.tabs,
+        activeDesignerTabId: designerAfter.activeTabId,
+        erdTabs: erdAfter.tabs,
+        activeErdTabId: erdAfter.activeTabId,
         metadata: nextMetadata,
-        dataGridTarget: nextGridTarget,
-        designerTarget: nextDesignerTarget,
-        erdTarget: nextErdTarget,
-        transferTarget: nextTransferTarget,
+        dataTransferModal: nextDataTransferModal,
         adminTarget: nextAdminTarget,
-        erdWorkspaceByConn: nextErdWorkspaces,
       };
     });
   },
@@ -768,10 +815,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         sqlTabs: [],
         activeSqlTabId: null,
         queryHistory: [],
-        dataGridTarget: null,
-        designerTarget: null,
-        erdTarget: null,
-        transferTarget: null,
+        dataTabs: [],
+        activeDataTabId: null,
+        designerTabs: [],
+        activeDesignerTabId: null,
+        erdTabs: [],
+        activeErdTabId: null,
+        dataTransferModal: CLOSED_DATA_TRANSFER_MODAL,
         adminTarget: null,
         databasesRefreshToken: 0,
         databasesRefreshConnId: null,
@@ -780,7 +830,6 @@ export const useAppStore = create<AppState>((set, get) => ({
         metadataRefreshToken: 0,
         schemaRevision: 0,
         lastSchemaChange: null,
-        erdWorkspaceByConn: {},
         metadata: {},
       });
     }
@@ -930,6 +979,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
+  closeOtherSqlTabs: (tabId) => {
+    set((state) => {
+      const kept = state.sqlTabs.find((t) => t.id === tabId);
+      if (!kept) return state;
+      return { sqlTabs: [kept], activeSqlTabId: kept.id };
+    });
+  },
+
+  closeAllSqlTabs: () => {
+    set({ sqlTabs: [], activeSqlTabId: null });
+  },
+
   setActiveSqlTabId: (tabId) => set({ activeSqlTabId: tabId }),
 
   updateSqlTab: (tabId, patch) => {
@@ -940,6 +1001,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         if ('sql' in patch || 'savedContent' in patch) {
           const baseline = next.savedContent ?? '';
           next.isDirty = next.sql !== baseline;
+        }
+        if ('connectionId' in patch && patch.connectionId) {
+          const bound = state.connections.find((c) => c.id === patch.connectionId);
+          if (bound) {
+            const info = formatConnectionDisplay(bound);
+            next.connectionLabel = info.connectionLabel;
+            next.connectionAddress = info.connectionAddress;
+            next.disconnected = false;
+          }
         }
         return next;
       }),
@@ -968,72 +1038,321 @@ export const useAppStore = create<AppState>((set, get) => ({
   clearQueryHistory: () => set({ queryHistory: [] }),
 
   openTableInDataGrid: (target) => {
-    set({
-      dataGridTarget: {
-        ...target,
-        refreshToken: Date.now(),
-      },
-      activeConnectionId: target.connectionId,
-      activeTab: 'data',
+    set((state) => {
+      const conn = state.connections.find((c) => c.id === target.connectionId);
+      const res = openOrFocusDataTab(
+        state.dataTabs,
+        {
+          ...target,
+          schemaRevision: state.schemaRevision,
+          connInfo: formatConnectionDisplay(conn),
+        },
+        makeId,
+      );
+      return {
+        dataTabs: res.tabs,
+        activeDataTabId: res.activeTabId,
+        activeConnectionId: target.connectionId,
+        activeTab: 'data',
+      };
     });
+  },
+
+  setActiveDataTabId: (tabId) => set({ activeDataTabId: tabId }),
+
+  updateDataTab: (tabId, patch) => {
+    set((state) => ({
+      dataTabs: state.dataTabs.map((t) => {
+        if (t.id !== tabId) return t;
+        const next: DataGridTab = { ...t, ...patch };
+        if ('pendingChanges' in patch && patch.pendingChanges) {
+          next.isDirty = hasDataPendingChanges(patch.pendingChanges);
+        }
+        return next;
+      }),
+    }));
+  },
+
+  closeDataTab: (tabId) => {
+    set((state) => {
+      const res = closeTabById(state.dataTabs, state.activeDataTabId, tabId);
+      return { dataTabs: res.tabs, activeDataTabId: res.activeTabId };
+    });
+  },
+
+  closeOtherDataTabs: (tabId) => {
+    set((state) => {
+      const res = closeOtherTabs(state.dataTabs, state.activeDataTabId, tabId);
+      return { dataTabs: res.tabs, activeDataTabId: res.activeTabId };
+    });
+  },
+
+  closeAllDataTabs: () => {
+    const res = closeAllTabs<DataGridTab>();
+    set({ dataTabs: res.tabs, activeDataTabId: res.activeTabId });
   },
 
   openTableDesigner: (target) => {
-    set({
-      designerTarget: {
-        ...target,
-        refreshToken: Date.now(),
-      },
-      activeConnectionId: target.connectionId,
-      activeTab: 'designer',
+    set((state) => {
+      const conn = state.connections.find((c) => c.id === target.connectionId);
+      const engine = conn?.engine ?? 'postgres';
+      const mode: DesignerTabMode = target.isNew || !target.table ? 'create' : 'edit';
+      const emptySpec = createEmptyTableSpec(
+        engine,
+        target.schema,
+        mode === 'edit' && target.table ? target.table : 'new_table',
+      );
+      const res = openOrFocusDesignerTab(
+        state.designerTabs,
+        {
+          connectionId: target.connectionId,
+          database: target.database,
+          schema: target.schema,
+          table: target.table,
+          mode,
+          initialSpec: cloneTableSpec(emptySpec),
+          connInfo: formatConnectionDisplay(conn),
+        },
+        makeId,
+      );
+      return {
+        designerTabs: res.tabs,
+        activeDesignerTabId: res.activeTabId,
+        activeConnectionId: target.connectionId,
+        activeTab: 'designer',
+      };
     });
   },
 
-  openErdDiagram: (target) => {
-    set({
-      erdTarget: {
-        ...target,
-        refreshToken: Date.now(),
+  openNewDesignerTab: (opts) => {
+    const state = get();
+    const activeTab = state.designerTabs.find((t) => t.id === state.activeDesignerTabId);
+    const connId =
+      opts?.connectionId ??
+      (activeTab && !activeTab.disconnected ? activeTab.connectionId : undefined) ??
+      state.activeConnectionId ??
+      state.connections[0]?.id;
+    const conn = state.connections.find((c) => c.id === connId);
+    if (!conn) return null;
+
+    const defaultSchema = conn.engine === 'mssql' ? 'dbo' : 'public';
+    const database =
+      opts?.database ??
+      (activeTab && activeTab.connectionId === conn.id ? activeTab.database : undefined) ??
+      conn.database;
+    const schema =
+      opts?.schema ??
+      (activeTab && activeTab.connectionId === conn.id && activeTab.database === database
+        ? activeTab.schema
+        : undefined) ??
+      defaultSchema;
+
+    const emptySpec = createEmptyTableSpec(conn.engine, schema, 'new_table');
+    const res = openOrFocusDesignerTab(
+      state.designerTabs,
+      {
+        connectionId: conn.id,
+        database,
+        schema,
+        mode: 'create',
+        initialSpec: cloneTableSpec(emptySpec),
+        connInfo: formatConnectionDisplay(conn),
       },
-      activeConnectionId: target.connectionId,
+      makeId,
+    );
+    set({
+      designerTabs: res.tabs,
+      activeDesignerTabId: res.activeTabId,
+      activeConnectionId: conn.id,
+      activeTab: 'designer',
+    });
+    return res.tabId;
+  },
+
+  setActiveDesignerTabId: (tabId) => set({ activeDesignerTabId: tabId }),
+
+  updateDesignerTab: (tabId, patch) => {
+    set((state) => ({
+      designerTabs: state.designerTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  transitionDesignerTab: (tabId, savedSpec) => {
+    set((state) => ({
+      designerTabs: transitionDesignerTabToEdit(state.designerTabs, tabId, cloneTableSpec(savedSpec)),
+    }));
+  },
+
+  closeDesignerTab: (tabId) => {
+    set((state) => {
+      const res = closeTabById(state.designerTabs, state.activeDesignerTabId, tabId);
+      return { designerTabs: res.tabs, activeDesignerTabId: res.activeTabId };
+    });
+  },
+
+  closeOtherDesignerTabs: (tabId) => {
+    set((state) => {
+      const res = closeOtherTabs(state.designerTabs, state.activeDesignerTabId, tabId);
+      return { designerTabs: res.tabs, activeDesignerTabId: res.activeTabId };
+    });
+  },
+
+  closeAllDesignerTabs: () => {
+    const res = closeAllTabs<DesignerTab>();
+    set({ designerTabs: res.tabs, activeDesignerTabId: res.activeTabId });
+  },
+
+  openErdDiagram: (target) => {
+    set((state) => {
+      const conn = state.connections.find((c) => c.id === target.connectionId);
+      const res = openOrFocusErdTab(
+        state.erdTabs,
+        {
+          ...target,
+          connInfo: formatConnectionDisplay(conn),
+        },
+        makeId,
+      );
+      return {
+        erdTabs: res.tabs,
+        activeErdTabId: res.activeTabId,
+        activeConnectionId: target.connectionId,
+        activeTab: 'erd',
+      };
+    });
+  },
+
+  openBlankErdTab: (opts) => {
+    const state = get();
+    const activeTab = state.erdTabs.find((t) => t.id === state.activeErdTabId);
+    const connId =
+      opts?.connectionId ??
+      (activeTab && !activeTab.disconnected ? activeTab.connectionId : undefined) ??
+      state.activeConnectionId ??
+      state.connections[0]?.id;
+    const conn = state.connections.find((c) => c.id === connId);
+    if (!conn) return null;
+
+    const defaultSchema = conn.engine === 'mssql' ? 'dbo' : 'public';
+    const database =
+      opts?.database ??
+      (activeTab && activeTab.connectionId === conn.id ? activeTab.database : undefined) ??
+      conn.database;
+    const schema =
+      opts?.schema ??
+      (activeTab && activeTab.connectionId === conn.id && activeTab.database === database
+        ? activeTab.schema
+        : undefined) ??
+      defaultSchema;
+
+    const res = openOrFocusErdTab(
+      state.erdTabs,
+      {
+        connectionId: conn.id,
+        database,
+        schema,
+        isBlank: true,
+        connInfo: formatConnectionDisplay(conn),
+      },
+      makeId,
+    );
+    set({
+      erdTabs: res.tabs,
+      activeErdTabId: res.activeTabId,
+      activeConnectionId: conn.id,
       activeTab: 'erd',
     });
+    return res.tabId;
+  },
+
+  setActiveErdTabId: (tabId) => set({ activeErdTabId: tabId }),
+
+  updateErdTab: (tabId, patch) => {
+    set((state) => ({
+      erdTabs: state.erdTabs.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+    }));
+  },
+
+  closeErdTab: (tabId) => {
+    set((state) => {
+      const res = closeTabById(state.erdTabs, state.activeErdTabId, tabId);
+      return { erdTabs: res.tabs, activeErdTabId: res.activeTabId };
+    });
+  },
+
+  closeOtherErdTabs: (tabId) => {
+    set((state) => {
+      const res = closeOtherTabs(state.erdTabs, state.activeErdTabId, tabId);
+      return { erdTabs: res.tabs, activeErdTabId: res.activeTabId };
+    });
+  },
+
+  closeAllErdTabs: () => {
+    const res = closeAllTabs<ErdTab>();
+    set({ erdTabs: res.tabs, activeErdTabId: res.activeTabId });
   },
 
   notifySchemaChanged: (change) => {
     set((state) => {
       const nextRev = state.schemaRevision + 1;
+      const nextEvent: SchemaChangeEvent = {
+        ...change,
+        schemas: change.schemas ?? [],
+        revision: nextRev,
+        timestamp: Date.now(),
+      };
+      const nextDataTabs = state.dataTabs.map((tab) => {
+        if (tab.disconnected || !doesSchemaChangeAffectTable(nextEvent, tab)) {
+          return tab;
+        }
+        if (tab.isDirty) {
+          return {
+            ...tab,
+            schemaOutdated: true,
+            lastSeenSchemaRevision: nextRev,
+          };
+        }
+        return {
+          ...tab,
+          pendingReload: true,
+          lastSeenSchemaRevision: nextRev,
+        };
+      });
       return {
         metadataRefreshToken: state.metadataRefreshToken + 1,
         schemaRevision: nextRev,
-        lastSchemaChange: {
-          ...change,
-          schemas: change.schemas ?? [],
-          revision: nextRev,
-          timestamp: Date.now(),
-        },
+        lastSchemaChange: nextEvent,
+        dataTabs: nextDataTabs,
       };
     });
   },
 
-  setErdWorkspaceState: (connId, workspace) => {
+  openDataTransferModal: (params) => {
     set((state) => ({
-      erdWorkspaceByConn: {
-        ...state.erdWorkspaceByConn,
-        [connId]: workspace,
+      dataTransferModal: {
+        isOpen: true,
+        initialTab: params?.initialTab ?? 'export',
+        connectionId:
+          params?.connectionId ?? state.activeConnectionId ?? state.connections[0]?.id,
+        database: params?.database,
+        schema: params?.schema,
+        table: params?.table,
+        exportSourceKind: params?.exportSourceKind,
+        sqlQuery: params?.sqlQuery,
+        queryName: params?.queryName,
+        importTargetMode: params?.importTargetMode,
+        refreshToken: Date.now() + Math.random(),
       },
     }));
   },
 
-  openTransfer: (target) => {
-    set({
-      transferTarget: {
-        ...target,
-        refreshToken: Date.now(),
+  closeDataTransferModal: () => {
+    set((state) => ({
+      dataTransferModal: {
+        ...state.dataTransferModal,
+        isOpen: false,
       },
-      activeConnectionId: target.connectionId,
-      activeTab: 'transfer',
-    });
+    }));
   },
 
   openAdmin: (target) => {
