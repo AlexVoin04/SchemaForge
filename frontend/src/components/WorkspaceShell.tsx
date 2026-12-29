@@ -2,7 +2,6 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   Code2,
-  Database,
   Globe,
   KeyRound,
   Loader2,
@@ -17,6 +16,7 @@ import {
   Table2,
   Wrench,
 } from 'lucide-react';
+import logoMark from '../assets/logo-mark.svg';
 import { translate, type TranslationKey } from '../i18n';
 import { canAccessAdminPanel, useAppStore } from '../store/useAppStore';
 import type { WorkspaceTab } from '../types/api';
@@ -114,9 +114,13 @@ export const WorkspaceShell: React.FC = () => {
       {/* Top Header (Classic Workbench 42px) */}
       <header className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[var(--radius-sm)] bg-[var(--accent)] text-white">
-            <Database className="h-3.5 w-3.5" />
-          </div>
+          <img
+            src={logoMark}
+            alt="SchemaForge"
+            width={24}
+            height={24}
+            className="h-6 w-6 shrink-0"
+          />
           <div className="hidden sm:flex items-center gap-1.5">
             <span className="text-[13px] font-semibold tracking-tight text-[var(--text)]">
               {t('app.title')}

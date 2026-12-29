@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">SchemaForge Favicon</title>
+  <g id="container">
+    <rect x="0" y="0" width="256" height="256" rx="48" fill="#1e1f22"/>
+  </g>
+  <g id="symbol">
+    <path fill="#4682fa" d="M 50 50 H 116 V 76 H 62 V 114 H 104 L 116 126 V 194 L 104 206 H 36 V 180 H 90 V 142 H 50 L 36 128 V 64 Z"/>
+    <path fill="#4682fa" d="M 154 50 H 220 V 76 H 166 V 114 H 208 V 128 L 194 142 H 166 V 206 H 140 V 64 Z"/>
+    <rect x="192" y="180" width="28" height="26" fill="#d9a441"/>
+  </g>
+</svg>
