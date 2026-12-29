@@ -1,4 +1,8 @@
-# SchemaForge
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/logo-horizontal-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./docs/assets/logo-horizontal-light.svg">
+  <img alt="SchemaForge" src="./docs/assets/logo-horizontal-light.svg" height="56">
+</picture>
 
 **SchemaForge** — современный кросс-СУБД клиент (Database IDE) для учебных заведений, заменяющий **Microsoft SQL Server Management Studio (SSMS)** и **pgAdmin 4**. Работает с **PostgreSQL** и **Microsoft SQL Server** из единой кодовой базы — как портативное Windows-приложение без прав администратора или как веб-сервис в Docker-контейнере.
 

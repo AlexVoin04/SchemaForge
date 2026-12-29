@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">SchemaForge logo mark</title>
+  <g id="symbol">
+    <path fill="#3574f0" d="M 40 40 H 120 V 72 H 56 V 112 H 104 L 120 128 V 200 L 104 216 H 24 V 184 H 88 V 144 H 40 L 24 128 V 56 Z"/>
+    <path fill="#3574f0" d="M 160 40 H 232 V 72 H 176 V 112 H 224 V 128 L 208 144 H 176 V 216 H 144 V 56 Z"/>
+    <rect x="200" y="184" width="32" height="32" fill="#d9a441"/>
+  </g>
+</svg>

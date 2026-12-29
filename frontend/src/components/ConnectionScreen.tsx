@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookmarkPlus,
   CheckCircle2,
-  Database,
   Download,
   Eye,
   EyeOff,
@@ -26,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
+import logoMark from '../assets/logo-mark.svg';
 import { translate, type TranslationKey } from '../i18n';
 import { loadLastConnectionHint, useAppStore } from '../store/useAppStore';
 import type {
@@ -412,9 +412,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({ modalMode = 
       {/* Header strip */}
       <div className="flex items-center justify-between border-b border-[var(--border)] bg-[var(--bg-app)] px-5 py-3">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] bg-[var(--accent)] text-white">
-            <Database className="h-4 w-4" />
-          </div>
+          <img
+            src={logoMark}
+            alt="SchemaForge"
+            width={36}
+            height={36}
+            className="h-9 w-9 shrink-0"
+          />
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-semibold tracking-tight text-[var(--text)]">
