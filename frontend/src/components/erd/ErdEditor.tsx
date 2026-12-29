@@ -15,9 +15,11 @@ import {
   type EdgeChange,
   type NodeChange,
   type OnNodeDrag,
+  type Viewport,
 } from '@xyflow/react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Code2,
@@ -30,6 +32,7 @@ import {
   ListChecks,
   Loader2,
   Maximize2,
+  Network,
   Play,
   Plus,
   RotateCcw,
@@ -53,8 +56,10 @@ import {
   tableDefinitionToSpec,
   tableKey,
 } from '../../utils/tableSpec';
+import { formatErdTabTitle } from '../../utils/workspaceTabs';
 import { Badge, Button, selectClasses } from '../ui';
 import { ErrorBoundary } from '../ErrorBoundary';
+import { WorkspaceTabBar, type WorkspaceTabItem } from '../WorkspaceTabBar';
 import { ErdFkEdge, type ErdFkEdgeType } from './ErdFkEdge';
 import { ErdFkModal, type PendingFkConnection } from './ErdFkModal';
 import {
@@ -134,34 +139,43 @@ function isColumnUniqueOrSinglePk(spec: TableSpec, colName: string): boolean {
   return false;
 }
 
-const ErdCanvasInner: React.FC = () => {
-  // Shallow selector excluding erdWorkspaceByConn so persisting positions never re-renders the canvas.
+interface ErdCanvasInnerProps {
+  tabId: string;
+  onTabLoadingChange?: (tabId: string, isLoading: boolean) => void;
+}
+
+const ErdCanvasInner: React.FC<ErdCanvasInnerProps> = ({ tabId, onTabLoadingChange }) => {
+  // Atomic shallow selector: NEVER subscribes to erdTabs positions/viewport so persisting
+  // drag/pan updates never triggers a re-render cycle (prevents React error #185).
   const {
     locale,
     theme,
     connections,
-    activeConnectionId,
-    erdTarget,
     metadata,
     setSchemasCache,
     setTablesCache,
     setTableDetailCache,
     notifySchemaChanged,
-    setErdWorkspaceState,
+    updateErdTab,
+    focusToken,
+    tabDisconnected,
   } = useAppStore(
-    useShallow((s) => ({
-      locale: s.locale,
-      theme: s.theme,
-      connections: s.connections,
-      activeConnectionId: s.activeConnectionId,
-      erdTarget: s.erdTarget,
-      metadata: s.metadata,
-      setSchemasCache: s.setSchemasCache,
-      setTablesCache: s.setTablesCache,
-      setTableDetailCache: s.setTableDetailCache,
-      notifySchemaChanged: s.notifySchemaChanged,
-      setErdWorkspaceState: s.setErdWorkspaceState,
-    })),
+    useShallow((s) => {
+      const selfTab = s.erdTabs.find((item) => item.id === tabId);
+      return {
+        locale: s.locale,
+        theme: s.theme,
+        connections: s.connections,
+        metadata: s.metadata,
+        setSchemasCache: s.setSchemasCache,
+        setTablesCache: s.setTablesCache,
+        setTableDetailCache: s.setTableDetailCache,
+        notifySchemaChanged: s.notifySchemaChanged,
+        updateErdTab: s.updateErdTab,
+        focusToken: selfTab?.focusToken ?? 0,
+        tabDisconnected: Boolean(selfTab?.disconnected),
+      };
+    }),
   );
 
   const { fitView } = useReactFlow();
@@ -171,41 +185,48 @@ const ErdCanvasInner: React.FC = () => {
     [locale],
   );
 
-  const activeConn =
-    connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
-  const connId = activeConn?.id ?? '';
-  const engine: DbEngine = activeConn?.engine ?? 'postgres';
+  // Read initial tab snapshot ONCE per mount (ErdEditor keys ReactFlowProvider by activeErdTabId)
+  const initialTab = useMemo(
+    () => useAppStore.getState().erdTabs.find((item) => item.id === tabId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tabId],
+  );
+
+  const connId = initialTab?.connectionId ?? '';
+  const activeConn = connections.find((c) => c.id === connId) ?? null;
+  const isDisconnected = Boolean(tabDisconnected || !activeConn);
+  const engine: DbEngine = activeConn?.engine ?? initialTab?.engine ?? 'postgres';
   const defaultSchema = engine === 'mssql' ? 'dbo' : 'public';
 
-  const initialWs = useMemo(
-    () => (connId ? useAppStore.getState().erdWorkspaceByConn[connId] : undefined),
-    // Only read initial snapshot once per mount; connId changes are handled by the effect below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
-
   const [selectedDb, setSelectedDb] = useState<string>(
-    initialWs?.database || activeConn?.database || '',
+    initialTab?.database || activeConn?.database || '',
   );
   const [selectedSchema, setSelectedSchema] = useState<string>(
-    initialWs?.schema || defaultSchema,
+    initialTab?.schema || defaultSchema,
   );
-  const [loadedTables, setLoadedTables] = useState<string[]>(initialWs?.loadedTables ?? []);
+  const [fileName, setFileName] = useState<string | undefined>(initialTab?.fileName);
+  const [isFullSchema, setIsFullSchema] = useState<boolean>(initialTab?.isFullSchema ?? false);
+  const [loadedTables, setLoadedTables] = useState<string[]>(initialTab?.loadedTables ?? []);
   const [originalSpecs, setOriginalSpecs] = useState<Record<string, TableSpec>>(
-    initialWs?.originalSpecs ?? {},
+    initialTab?.originalSpecs ?? {},
   );
   const [workingSpecs, setWorkingSpecs] = useState<Record<string, TableSpec>>(
-    initialWs?.workingSpecs ?? {},
+    initialTab?.workingSpecs ?? {},
   );
-  const [droppedTables, setDroppedTables] = useState<TableRef[]>(initialWs?.droppedTables ?? []);
+  const [droppedTables, setDroppedTables] = useState<TableRef[]>(initialTab?.droppedTables ?? []);
   const [nodePositions, setNodePositions] = useState<Record<string, { x: number; y: number }>>(
-    initialWs?.nodePositions ?? {},
+    initialTab?.nodePositions ?? {},
+  );
+  const initialViewport = useMemo<Viewport | undefined>(
+    () => initialTab?.viewport,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tabId],
   );
   // Ref mirrors nodePositions so structural node updates can read initial coords without depending on drag updates.
   const nodePositionsRef = useRef<Record<string, { x: number; y: number }>>(
-    initialWs?.nodePositions ?? {},
+    initialTab?.nodePositions ?? {},
   );
-  // Incremented ONLY on explicit layout resets (load schema, auto layout, load JSON, switch connection).
+  // Incremented ONLY on explicit layout resets (load schema, auto layout, load JSON).
   const [layoutVersion, setLayoutVersion] = useState<number>(0);
   const appliedLayoutVersionRef = useRef<number>(-1);
 
@@ -214,7 +235,7 @@ const ErdCanvasInner: React.FC = () => {
 
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [layoutDir, setLayoutDir] = useState<'LR' | 'TB'>('LR');
+  const [layoutDir, setLayoutDir] = useState<'LR' | 'TB'>(initialTab?.layoutDir ?? 'LR');
   const [loading, setLoading] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -239,7 +260,9 @@ const ErdCanvasInner: React.FC = () => {
   } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const lastHydratedConnRef = useRef<string>(connId);
+  const lastHandledFocusTokenRef = useRef<number>(0);
+  const loadedTablesRef = useRef<string[]>(loadedTables);
+  loadedTablesRef.current = loadedTables;
 
   const applyNewPositions = useCallback(
     (nextPos: Record<string, { x: number; y: number }>, forceSyncToCanvas = false) => {
@@ -252,73 +275,106 @@ const ErdCanvasInner: React.FC = () => {
     [],
   );
 
-  // Hydrate workspace when connection changes (read from getState() to avoid subscribing to erdWorkspaceByConn)
-  useEffect(() => {
-    if (!connId || lastHydratedConnRef.current === connId) return;
-    lastHydratedConnRef.current = connId;
-    const ws = useAppStore.getState().erdWorkspaceByConn[connId];
-    setHoveredEdgeId(null);
-    setSelectedEdgeId(null);
-    if (ws) {
-      setSelectedDb(ws.database || activeConn?.database || '');
-      setSelectedSchema(ws.schema || defaultSchema);
-      setLoadedTables(ws.loadedTables);
-      setOriginalSpecs(ws.originalSpecs);
-      setWorkingSpecs(ws.workingSpecs);
-      setDroppedTables(ws.droppedTables);
-      applyNewPositions(ws.nodePositions, true);
-    } else {
-      setSelectedDb(activeConn?.database || '');
-      setSelectedSchema(defaultSchema);
-      setLoadedTables([]);
-      setOriginalSpecs({});
-      setWorkingSpecs({});
-      setDroppedTables([]);
-      applyNewPositions({}, true);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connId]);
+  const droppedSet = useMemo(
+    () => new Set(droppedTables.map((d) => tableKey(d.schema, d.name))),
+    [droppedTables],
+  );
 
-  // Persist workspace to store (only fires on committed edits or onNodeDragStop, never during drag)
+  // Compute pending diff stats
+  const pendingDiffStats = useMemo(() => {
+    let created = 0;
+    let modified = 0;
+    const dropped = droppedTables.length;
+    for (const k of loadedTables) {
+      if (droppedSet.has(k)) continue;
+      const w = workingSpecs[k];
+      if (!w) continue;
+      const orig = originalSpecs[k];
+      if (!orig) created += 1;
+      else if (!areTableSpecsEqual(orig, w)) modified += 1;
+    }
+    return { created, modified, dropped, total: created + modified + dropped };
+  }, [loadedTables, workingSpecs, originalSpecs, droppedTables, droppedSet]);
+
+  // Persist tab workspace to store (only fires on committed edits or onNodeDragStop, never during drag)
   useEffect(() => {
-    if (!connId) return;
-    setErdWorkspaceState(connId, {
+    updateErdTab(tabId, {
       database: selectedDb,
       schema: selectedSchema,
+      fileName,
+      isFullSchema,
       loadedTables,
       originalSpecs,
       workingSpecs,
       droppedTables,
       nodePositions,
+      layoutDir,
+      isDirty: pendingDiffStats.total > 0,
     });
   }, [
-    connId,
+    tabId,
     selectedDb,
     selectedSchema,
+    fileName,
+    isFullSchema,
     loadedTables,
     originalSpecs,
     workingSpecs,
     droppedTables,
     nodePositions,
-    setErdWorkspaceState,
+    layoutDir,
+    pendingDiffStats.total,
+    updateErdTab,
   ]);
 
   // Preload schemas for selected DB
   const hasCachedSchemas = Boolean(connId && selectedDb && metadata[connId]?.schemasByDb[selectedDb]);
   useEffect(() => {
-    if (!connId || !selectedDb || hasCachedSchemas) return;
+    if (!connId || !selectedDb || hasCachedSchemas || isDisconnected) return;
     apiClient
       .listSchemas(connId, selectedDb)
       .then((res) => setSchemasCache(connId, selectedDb, res.schemas))
       .catch(() => {
         // silent
       });
-  }, [connId, selectedDb, hasCachedSchemas, setSchemasCache]);
+  }, [connId, selectedDb, hasCachedSchemas, isDisconnected, setSchemasCache]);
+
+  const focusNodeByTableName = useCallback(
+    (schemaName: string, tableName: string, availableKeys: string[]): boolean => {
+      const targetKeyLower = tableKey(schemaName, tableName).toLowerCase();
+      const matched =
+        availableKeys.find((k) => k.toLowerCase() === targetKeyLower) ??
+        availableKeys.find((k) => k.toLowerCase().endsWith(`.${tableName.toLowerCase()}`));
+      if (!matched) return false;
+      setRfNodes((prev) =>
+        prev.map((n) => ({
+          ...n,
+          selected: n.id === matched,
+        })),
+      );
+      setTimeout(() => {
+        void fitView({
+          nodes: [{ id: matched }],
+          padding: 0.45,
+          duration: 280,
+          maxZoom: 1.15,
+        });
+      }, 90);
+      return true;
+    },
+    [fitView],
+  );
 
   const handleLoadSchema = useCallback(
-    async (dbToLoad: string, schemaToLoad: string, subset?: string[]) => {
-      if (!connId || !schemaToLoad) return;
+    async (
+      dbToLoad: string,
+      schemaToLoad: string,
+      subset?: string[],
+      focusTableName?: string,
+    ) => {
+      if (!connId || !schemaToLoad || isDisconnected) return;
       setLoading(true);
+      onTabLoadingChange?.(tabId, true);
       setErrorMsg(null);
       setSuccessMsg(null);
       setHoveredEdgeId(null);
@@ -420,51 +476,80 @@ const ErdCanvasInner: React.FC = () => {
         const layoutPositions = computeAutoLayout(tempNodes, tempEdges, layoutDir);
         setSelectedDb(dbToLoad);
         setSelectedSchema(schemaToLoad);
+        setFileName(undefined);
+        setIsFullSchema(!subset);
         setOriginalSpecs(nextOrig);
         setWorkingSpecs(nextWork);
         setLoadedTables(nextKeys);
         setDroppedTables([]);
         applyNewPositions(layoutPositions, true);
 
-        setTimeout(() => {
-          void fitView({ padding: 0.16, duration: 250 });
-        }, 80);
+        if (focusTableName) {
+          setTimeout(() => {
+            const focused = focusNodeByTableName(schemaToLoad, focusTableName, nextKeys);
+            if (!focused) {
+              void fitView({ padding: 0.16, duration: 250 });
+            }
+          }, 100);
+        } else {
+          setTimeout(() => {
+            void fitView({ padding: 0.16, duration: 250 });
+          }, 80);
+        }
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : t('common.error'));
       } finally {
         setLoading(false);
+        onTabLoadingChange?.(tabId, false);
       }
     },
-    [connId, layoutDir, fitView, setTablesCache, setTableDetailCache, applyNewPositions, t],
+    [
+      connId,
+      isDisconnected,
+      layoutDir,
+      fitView,
+      focusNodeByTableName,
+      onTabLoadingChange,
+      tabId,
+      setTablesCache,
+      setTableDetailCache,
+      applyNewPositions,
+      t,
+    ],
   );
 
-  // Trigger from Object Explorer ("Open on ER Diagram")
+  // Auto-load schema on first mount when opened from Object Explorer
   useEffect(() => {
-    if (!erdTarget || erdTarget.connectionId !== connId) return;
-    void handleLoadSchema(erdTarget.database, erdTarget.schema);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [erdTarget?.refreshToken, connId]);
-
-  const droppedSet = useMemo(
-    () => new Set(droppedTables.map((d) => tableKey(d.schema, d.name))),
-    [droppedTables],
-  );
-
-  // Compute pending diff stats
-  const pendingDiffStats = useMemo(() => {
-    let created = 0;
-    let modified = 0;
-    const dropped = droppedTables.length;
-    for (const k of loadedTables) {
-      if (droppedSet.has(k)) continue;
-      const w = workingSpecs[k];
-      if (!w) continue;
-      const orig = originalSpecs[k];
-      if (!orig) created += 1;
-      else if (!areTableSpecsEqual(orig, w)) modified += 1;
+    if (!initialTab?.needsAutoLoad || isDisconnected) return;
+    updateErdTab(tabId, { needsAutoLoad: false });
+    if (initialTab.focusToken > 0) {
+      lastHandledFocusTokenRef.current = initialTab.focusToken;
     }
-    return { created, modified, dropped, total: created + modified + dropped };
-  }, [loadedTables, workingSpecs, originalSpecs, droppedTables, droppedSet]);
+    void handleLoadSchema(
+      initialTab.database,
+      initialTab.schema,
+      undefined,
+      initialTab.focusTable,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId]);
+
+  // Focus/center a specific table when "Open on ER Diagram" is triggered for an already-open tab
+  useEffect(() => {
+    if (!focusToken || focusToken === lastHandledFocusTokenRef.current) return;
+    lastHandledFocusTokenRef.current = focusToken;
+    const latestTab = useAppStore.getState().erdTabs.find((item) => item.id === tabId);
+    const targetTable = latestTab?.focusTable;
+    if (!targetTable) return;
+    const focused = focusNodeByTableName(
+      selectedSchema,
+      targetTable,
+      loadedTablesRef.current,
+    );
+    if (!focused && !isDisconnected) {
+      void handleLoadSchema(selectedDb, selectedSchema, undefined, targetTable);
+    }
+  }, [focusToken, tabId, selectedDb, selectedSchema, isDisconnected, focusNodeByTableName, handleLoadSchema]);
 
   const handleDeleteFkEdge = useCallback((edgeId: string) => {
     const rest = edgeId.replace(/^fk:/, '');
@@ -565,6 +650,7 @@ const ErdCanvasInner: React.FC = () => {
 
   const handleHideNode = useCallback((key: string) => {
     setLoadedTables((prev) => prev.filter((k) => k !== key));
+    setIsFullSchema(false);
   }, []);
 
   // Build FK edges (including pending added and deleted edges) with elevated zIndex on selected/hovered
@@ -997,8 +1083,21 @@ const ErdCanvasInner: React.FC = () => {
     return err instanceof Error ? err.message : t('common.error');
   };
 
+  const handleMoveEnd = useCallback(
+    (_event: MouseEvent | TouchEvent | null, viewport: Viewport) => {
+      updateErdTab(tabId, {
+        viewport: {
+          x: Math.round(viewport.x * 100) / 100,
+          y: Math.round(viewport.y * 100) / 100,
+          zoom: Math.round(viewport.zoom * 1000) / 1000,
+        },
+      });
+    },
+    [tabId, updateErdTab],
+  );
+
   const handlePreviewDiagramSql = async () => {
-    if (!connId) return;
+    if (!connId || isDisconnected) return;
     setPreviewLoading(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -1019,7 +1118,7 @@ const ErdCanvasInner: React.FC = () => {
 
   const handleExportFullSql = async () => {
     setExportMenuOpen(false);
-    if (!connId || loadedTables.length === 0) return;
+    if (!connId || isDisconnected || loadedTables.length === 0) return;
     setPreviewLoading(true);
     setErrorMsg(null);
     try {
@@ -1038,7 +1137,7 @@ const ErdCanvasInner: React.FC = () => {
   };
 
   const handleApplyDiagramChanges = async () => {
-    if (!connId) return;
+    if (!connId || isDisconnected) return;
     setApplying(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -1151,6 +1250,8 @@ const ErdCanvasInner: React.FC = () => {
       const doc = parseDiagramJson(text);
       if (doc.database) setSelectedDb(doc.database);
       if (doc.schema) setSelectedSchema(doc.schema);
+      setFileName(file.name);
+      setIsFullSchema(false);
       setLoadedTables(doc.loadedTables);
       setOriginalSpecs(doc.originalSpecs);
       setWorkingSpecs(doc.workingSpecs);
@@ -1177,7 +1278,7 @@ const ErdCanvasInner: React.FC = () => {
   };
 
   const openSelectTablesPicker = async () => {
-    if (!connId || !selectedSchema) return;
+    if (!connId || !selectedSchema || isDisconnected) return;
     const dsKey = dbSchemaKey(selectedDb, selectedSchema);
     let tables = metadata[connId]?.tablesByDbSchema[dsKey];
     if (!tables) {
@@ -1225,6 +1326,7 @@ const ErdCanvasInner: React.FC = () => {
         {/* Schema Loading Group */}
         <div className="flex flex-wrap items-center gap-1.5">
           <select
+            disabled={isDisconnected}
             value={selectedDb}
             onChange={(e) => setSelectedDb(e.target.value)}
             className={selectClasses('font-mono')}
@@ -1237,6 +1339,7 @@ const ErdCanvasInner: React.FC = () => {
           </select>
 
           <select
+            disabled={isDisconnected}
             value={selectedSchema}
             onChange={(e) => setSelectedSchema(e.target.value)}
             className={selectClasses('font-mono')}
@@ -1251,7 +1354,7 @@ const ErdCanvasInner: React.FC = () => {
           <Button
             variant={isCanvasEmpty ? 'primary' : 'secondary'}
             size="sm"
-            disabled={loading || !connId}
+            disabled={loading || !connId || isDisconnected}
             onClick={() => void handleLoadSchema(selectedDb, selectedSchema)}
           >
             {loading ? (
@@ -1265,7 +1368,7 @@ const ErdCanvasInner: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            disabled={loading || !connId}
+            disabled={loading || !connId || isDisconnected}
             onClick={() => void openSelectTablesPicker()}
           >
             <ListChecks className="h-3.5 w-3.5" />
@@ -1275,7 +1378,7 @@ const ErdCanvasInner: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            disabled={!connId}
+            disabled={!connId || isDisconnected}
             onClick={handleAddTableClick}
           >
             <Plus className="h-3.5 w-3.5" />
@@ -1331,7 +1434,7 @@ const ErdCanvasInner: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            disabled={!hasPendingDiff || previewLoading}
+            disabled={isDisconnected || !hasPendingDiff || previewLoading}
             onClick={() => void handlePreviewDiagramSql()}
           >
             {previewLoading ? (
@@ -1345,7 +1448,7 @@ const ErdCanvasInner: React.FC = () => {
           <Button
             variant={hasPendingDiff ? 'primary' : 'secondary'}
             size="sm"
-            disabled={!hasPendingDiff || applying}
+            disabled={isDisconnected || !hasPendingDiff || applying}
             onClick={() => void handleApplyDiagramChanges()}
           >
             {applying ? (
@@ -1433,8 +1536,9 @@ const ErdCanvasInner: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  disabled={isDisconnected}
                   onClick={() => void handleExportFullSql()}
-                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)]"
+                  className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-xs text-[var(--text)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <FileCode2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
                   {t('erd.exportSql')}
@@ -1446,6 +1550,12 @@ const ErdCanvasInner: React.FC = () => {
       </div>
 
       {/* Status / Error Banners */}
+      {isDisconnected && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('tabs.disconnectedBanner')}</span>
+        </div>
+      )}
       {errorMsg && (
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--danger-border)] bg-[var(--danger-subtle)] px-3 py-1.5 font-mono text-xs text-[var(--danger)]">
           <span>{errorMsg}</span>
@@ -1478,12 +1588,18 @@ const ErdCanvasInner: React.FC = () => {
                 <Button
                   variant="primary"
                   size="md"
+                  disabled={!connId || isDisconnected}
                   onClick={() => void handleLoadSchema(selectedDb, selectedSchema)}
                 >
                   <Layers className="h-3.5 w-3.5" />
                   {t('erd.loadSchema')}
                 </Button>
-                <Button variant="secondary" size="md" onClick={handleAddTableClick}>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={!connId || isDisconnected}
+                  onClick={handleAddTableClick}
+                >
                   <Plus className="h-3.5 w-3.5" />
                   {t('erd.addTable')}
                 </Button>
@@ -1499,8 +1615,10 @@ const ErdCanvasInner: React.FC = () => {
             colorMode={theme}
             connectionMode={ConnectionMode.Loose}
             elevateEdgesOnSelect={true}
+            defaultViewport={initialViewport}
             onNodesChange={handleNodesChange}
             onNodeDragStop={handleNodeDragStop}
+            onMoveEnd={handleMoveEnd}
             onEdgesChange={handleEdgesChange}
             onEdgeClick={handleEdgeClick}
             onPaneClick={handlePaneClick}
@@ -1686,7 +1804,7 @@ const ErdCanvasInner: React.FC = () => {
             title={previewState.title}
             preview={previewState.preview}
             applying={applying}
-            allowApply={previewState.allowApply}
+            allowApply={previewState.allowApply && !isDisconnected}
             downloadFileName={previewState.downloadName}
             connectionId={connId}
             database={selectedDb}
@@ -1700,13 +1818,150 @@ const ErdCanvasInner: React.FC = () => {
   );
 };
 
-export const ErdEditor: React.FC = () => {
-  const locale = useAppStore((s) => s.locale);
+interface ErdTabBarProps {
+  loadingByTab: Record<string, boolean>;
+}
+
+const ErdTabBar: React.FC<ErdTabBarProps> = React.memo(({ loadingByTab }) => {
+  const {
+    locale,
+    connections,
+    erdTabs,
+    activeErdTabId,
+    setActiveErdTabId,
+    openBlankErdTab,
+    closeErdTab,
+    closeOtherErdTabs,
+    closeAllErdTabs,
+  } = useAppStore(
+    useShallow((s) => ({
+      locale: s.locale,
+      connections: s.connections,
+      erdTabs: s.erdTabs,
+      activeErdTabId: s.activeErdTabId,
+      setActiveErdTabId: s.setActiveErdTabId,
+      openBlankErdTab: s.openBlankErdTab,
+      closeErdTab: s.closeErdTab,
+      closeOtherErdTabs: s.closeOtherErdTabs,
+      closeAllErdTabs: s.closeAllErdTabs,
+    })),
+  );
+
+  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
+  const tabItems: WorkspaceTabItem[] = useMemo(
+    () =>
+      erdTabs.map((tab) => {
+        const boundConn = connections.find((c) => c.id === tab.connectionId);
+        const connShort = boundConn
+          ? `${boundConn.username}@${boundConn.host}`
+          : tab.connectionLabel;
+        const addr = boundConn
+          ? `${boundConn.username}@${boundConn.host}:${boundConn.port}`
+          : tab.connectionAddress;
+        const title = formatErdTabTitle(tab, t('erd.tabTablesShort'), t('erd.newTabTitle'));
+        const subtitle = connShort ? `${connShort} · ${tab.database}` : tab.database;
+        const targetInfo = tab.fileName
+          ? `${tab.database}.${tab.schema} [${tab.fileName}]`
+          : `${tab.database}.${tab.schema}`;
+        const tooltip = addr ? `${addr} · ${targetInfo}` : targetInfo;
+
+        return {
+          id: tab.id,
+          title,
+          subtitle,
+          tooltip,
+          icon: <Network className="h-3 w-3" />,
+          isDirty: tab.isDirty,
+          disconnected: Boolean(tab.disconnected || !boundConn),
+          loading: Boolean(loadingByTab[tab.id]),
+        };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [connections, erdTabs, loadingByTab, locale],
+  );
+
   return (
-    <ErrorBoundary locale={locale} moduleName={translate(locale, 'tab.erd')}>
-      <ReactFlowProvider>
-        <ErdCanvasInner />
-      </ReactFlowProvider>
+    <WorkspaceTabBar
+      tabs={tabItems}
+      activeTabId={activeErdTabId}
+      locale={locale}
+      onSelectTab={setActiveErdTabId}
+      onCloseTab={closeErdTab}
+      onCloseOtherTabs={closeOtherErdTabs}
+      onCloseAllTabs={closeAllErdTabs}
+      onAddTab={() => openBlankErdTab()}
+      addTabTitle={t('erd.newTabTooltip')}
+      addTabDisabled={connections.length === 0}
+    />
+  );
+});
+
+ErdTabBar.displayName = 'ErdTabBar';
+
+export const ErdEditor: React.FC = () => {
+  // Atomic shallow selector excluding erdTabs array so node/viewport persistence never re-renders ErdEditor.
+  const { locale, activeErdTabId, hasConnections, openBlankErdTab } = useAppStore(
+    useShallow((s) => ({
+      locale: s.locale,
+      activeErdTabId: s.activeErdTabId ?? s.erdTabs[0]?.id ?? null,
+      hasConnections: s.connections.length > 0,
+      openBlankErdTab: s.openBlankErdTab,
+    })),
+  );
+
+  const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
+  const handleTabLoadingChange = useCallback((tabId: string, isLoading: boolean) => {
+    setLoadingByTab((prev) => {
+      if (Boolean(prev[tabId]) === isLoading) return prev;
+      const next = { ...prev };
+      if (isLoading) {
+        next[tabId] = true;
+      } else {
+        delete next[tabId];
+      }
+      return next;
+    });
+  }, []);
+
+  const t = (key: TranslationKey, params?: Record<string, string | number>) =>
+    translate(locale, key, params);
+
+  return (
+    <ErrorBoundary locale={locale} moduleName={t('tab.erd')}>
+      <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
+        <ErdTabBar loadingByTab={loadingByTab} />
+
+        {activeErdTabId ? (
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <ReactFlowProvider key={activeErdTabId}>
+              <ErdCanvasInner
+                tabId={activeErdTabId}
+                onTabLoadingChange={handleTabLoadingChange}
+              />
+            </ReactFlowProvider>
+          </div>
+        ) : (
+          <div className="flex flex-1 items-center justify-center bg-[var(--bg-canvas)] p-8">
+            <div className="max-w-md rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
+              <Network className="mx-auto mb-2.5 h-7 w-7 text-[var(--text-muted)]" />
+              <p className="text-xs text-[var(--text-secondary)]">{t('erd.noTabOpen')}</p>
+              <div className="mt-4 flex justify-center">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  disabled={!hasConnections}
+                  onClick={() => openBlankErdTab()}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {t('erd.newTabButton')}
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </ErrorBoundary>
   );
 };

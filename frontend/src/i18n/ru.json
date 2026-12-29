@@ -188,6 +188,20 @@
   "tab.transfer": "Экспорт / Импорт",
   "tab.admin": "Администрирование",
 
+  "tabs.newTab": "Новая вкладка",
+  "tabs.unsavedChanges": "Несохранённые изменения",
+  "tabs.disconnectedBadge": "Отключено",
+  "tabs.disconnectedHint": "Подключение к серверу закрыто — отправка изменений в БД заблокирована",
+  "tabs.disconnectedBanner": "Подключение закрыто. Несохранённые правки сохранены во вкладке, но отправка запросов и изменений в БД заблокирована.",
+  "tabs.ctxClose": "Закрыть",
+  "tabs.ctxCloseOthers": "Закрыть другие",
+  "tabs.ctxCloseAll": "Закрыть все",
+  "tabs.closeDirtyTitle": "Закрыть вкладку «{name}»?",
+  "tabs.closeDirtyMessage": "Во вкладке есть несохранённые изменения. Если закрыть её сейчас, они будут потеряны.",
+  "tabs.closeDirtyMultipleTitle": "Закрыть вкладки с несохранёнными изменениями ({count})?",
+  "tabs.closeDirtyMultipleMessage": "В {count} вкладках есть несохранённые изменения. При закрытии они будут потеряны.",
+  "tabs.closeWithoutSaving": "Закрыть без сохранения",
+
   "sql.newTab": "Новая вкладка",
   "sql.tabDefaultTitle": "Запрос {n}",
   "sql.renameTabPrompt": "Переименовать вкладку (двойной клик)",
@@ -281,7 +295,7 @@
 
   "grid.exportTable": "Экспорт",
 
-  "grid.noTableSelected": "Выберите таблицу в Обозревателе объектов («Открыть данные») для просмотра и редактирования строк.",
+  "grid.noTableSelected": "Выберите таблицу в обозревателе объектов и нажмите «Открыть данные».",
   "grid.noPkWarning": "У таблицы отсутствует первичный ключ (PK). Обновление и удаление строк отключены; доступна только вставка.",
   "grid.addRow": "Добавить строку",
   "grid.deleteRow": "Пометить на удаление",
@@ -405,6 +419,8 @@
   "designer.errIndexColumnsRequired": "Выберите хотя бы одну колонку для индекса '{name}'.",
   "designer.errCheckNameRequired": "Укажите имя для каждого CHECK-ограничения.",
   "designer.errCheckExprRequired": "Заполните SQL-выражение для CHECK '{name}'.",
+  "designer.newTableTab": "Создать новую таблицу",
+  "designer.noTabOpen": "Выберите таблицу в обозревателе объектов («Редактировать структуру») или создайте новую таблицу.",
 
   "erd.loadSchema": "Загрузить схему",
   "erd.selectTables": "Выбор таблиц",
@@ -445,6 +461,11 @@
   "erd.fkSourceLabel": "От (дочерняя колонка):",
   "erd.fkTargetLabel": "К (родительская колонка):",
   "erd.fkCreateBtn": "Создать связь",
+  "erd.tabTablesShort": "табл.",
+  "erd.newTabTitle": "Новая диаграмма",
+  "erd.newTabTooltip": "Новая вкладка ER-диаграммы",
+  "erd.newTabButton": "Новая ER-диаграмма",
+  "erd.noTabOpen": "Выберите схему или таблицу в обозревателе объектов («Открыть ER-диаграмму») либо создайте новую вкладку диаграммы.",
 
   "transfer.title": "Потоковый экспорт, импорт и скрипты",
   "transfer.noConnection": "Нет активного подключения к базе данных.",

@@ -23,7 +23,6 @@ import {
   MessageSquare,
   Pencil,
   Play,
-  Plus,
   Save,
   Server,
   Square,
@@ -50,6 +49,7 @@ import {
 import { CellValueModal, renderCellDisplay } from './CellRenderer';
 import { ExplainPlanViewer } from './ExplainPlanViewer';
 import { Badge, Button } from './ui';
+import { WorkspaceTabBar, type WorkspaceTabItem } from './WorkspaceTabBar';
 
 ensureMonacoSqlSetup();
 
@@ -78,12 +78,6 @@ interface PendingOpenSqlFile {
   content: string;
   encoding: SqlFileEncoding;
   handle?: FsFileHandle;
-}
-
-interface TabContextMenuState {
-  tabId: string;
-  x: number;
-  y: number;
 }
 
 function downloadSqlBlob(content: string, filename: string): void {
@@ -291,6 +285,8 @@ export const SqlIde: React.FC = () => {
     databasesByConnection,
     openSqlTab,
     closeSqlTab,
+    closeOtherSqlTabs,
+    closeAllSqlTabs,
     setActiveSqlTabId,
     updateSqlTab,
     renameSqlTab,
@@ -321,7 +317,6 @@ export const SqlIde: React.FC = () => {
   const [stopping, setStopping] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [fileNotice, setFileNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
-  const [tabContextMenu, setTabContextMenu] = useState<TabContextMenuState | null>(null);
   const [closeConfirmTabId, setCloseConfirmTabId] = useState<string | null>(null);
   const [pendingOpenFile, setPendingOpenFile] = useState<PendingOpenSqlFile | null>(null);
   const [inspectCell, setInspectCell] = useState<{
@@ -355,20 +350,6 @@ export const SqlIde: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    if (!tabContextMenu) return;
-    const handleOutside = () => setTabContextMenu(null);
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTabContextMenu(null);
-    };
-    window.addEventListener('click', handleOutside);
-    window.addEventListener('keydown', handleEsc);
-    return () => {
-      window.removeEventListener('click', handleOutside);
-      window.removeEventListener('keydown', handleEsc);
-    };
-  }, [tabContextMenu]);
-
   // Ensure at least one SQL tab exists when a connection is active
   useEffect(() => {
     if (sqlTabs.length === 0 && connections.length > 0) {
@@ -380,7 +361,8 @@ export const SqlIde: React.FC = () => {
     sqlTabs.find((tab) => tab.id === activeSqlTabId) ?? sqlTabs[0] ?? null;
 
   const tabConn =
-    connections.find((c) => c.id === activeTab?.connectionId) ?? connections[0] ?? null;
+    connections.find((c) => c.id === activeTab?.connectionId) ?? null;
+  const isTabDisconnected = Boolean(activeTab?.disconnected || !tabConn);
 
   // Ensure databases for this tab's connection are loaded even if Object Explorer hasn't expanded it yet
   const tabConnId = tabConn?.id ?? '';
@@ -464,6 +446,7 @@ export const SqlIde: React.FC = () => {
 
   const executeSql = useCallback(
     async (tab: SqlTab, sqlOverride?: string) => {
+      if (tab.disconnected || !connections.some((c) => c.id === tab.connectionId)) return;
       const sqlToRun = (sqlOverride ?? getSqlToExecute()).trim();
       if (!sqlToRun || tab.running) return;
 
@@ -573,6 +556,7 @@ export const SqlIde: React.FC = () => {
     },
     [
       addQueryHistory,
+      connections,
       getSqlToExecute,
       notifySchemaChanged,
       refreshCapabilities,
@@ -606,7 +590,7 @@ export const SqlIde: React.FC = () => {
   };
 
   const handleExplain = async (analyze: boolean) => {
-    if (!activeTab) return;
+    if (!activeTab || isTabDisconnected) return;
     const sqlToExplain = getSqlToExecute().trim();
     if (!sqlToExplain) return;
     const ddlChanges = analyze ? detectDdlChanges(sqlToExplain) : null;
@@ -906,17 +890,22 @@ export const SqlIde: React.FC = () => {
     [closeSqlTab],
   );
 
-  const requestCloseTab = useCallback(
-    (tab: SqlTab) => {
-      if (sqlTabs.length <= 1) return;
-      if (tab.isDirty && tab.sql.trim().length > 0) {
-        setCloseConfirmTabId(tab.id);
-        return;
+  const performCloseOtherTabs = useCallback(
+    (keepTabId: string) => {
+      for (const tab of sqlTabs) {
+        if (tab.id !== keepTabId) {
+          tabHandlesRef.current.delete(tab.id);
+        }
       }
-      performCloseTab(tab.id);
+      closeOtherSqlTabs(keepTabId);
     },
-    [performCloseTab, sqlTabs.length],
+    [closeOtherSqlTabs, sqlTabs],
   );
+
+  const performCloseAllTabs = useCallback(() => {
+    tabHandlesRef.current.clear();
+    closeAllSqlTabs();
+  }, [closeAllSqlTabs]);
 
   // Refs pointing to latest actions for Monaco keybindings
   const executeLatestRef = useRef<() => void>(() => {});
@@ -955,21 +944,45 @@ export const SqlIde: React.FC = () => {
     );
   };
 
-  if (!activeTab || !tabConn) {
+  if (!activeTab) {
     return null;
   }
 
+  const activeEngine = tabConn?.engine ?? 'postgres';
   const activeResultSet =
     activeTab.result?.resultSets[activeTab.activeResultSetIndex] ??
     activeTab.result?.resultSets[0] ??
     null;
 
-  const contextMenuTab = tabContextMenu
-    ? sqlTabs.find((tab) => tab.id === tabContextMenu.tabId) ?? null
-    : null;
   const closeConfirmTab = closeConfirmTabId
     ? sqlTabs.find((tab) => tab.id === closeConfirmTabId) ?? null
     : null;
+
+  const sqlTabItems: WorkspaceTabItem[] = sqlTabs.map((tab) => {
+    const boundConn = connections.find((c) => c.id === tab.connectionId);
+    const connShort = boundConn
+      ? `${boundConn.username}@${boundConn.host}`
+      : tab.connectionLabel;
+    const connTag = connShort ? `${connShort} · ${tab.database}` : tab.database;
+    const fileInfo = tab.fileName ? ` [${tab.fileName}]` : '';
+    const dirtyInfo = tab.isDirty ? ` • ${t('sql.unsavedChanges')}` : '';
+    const addr = boundConn
+      ? `${boundConn.username}@${boundConn.host}:${boundConn.port}`
+      : tab.connectionAddress;
+    const fullTooltip = addr
+      ? `${addr} · ${tab.database}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`
+      : `${tab.title}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`;
+    return {
+      id: tab.id,
+      title: tab.title,
+      subtitle: connTag,
+      tooltip: fullTooltip,
+      icon: <FileCode2 className="h-3 w-3" />,
+      isDirty: Boolean(tab.isDirty),
+      disconnected: Boolean(tab.disconnected || !boundConn),
+      loading: tab.running,
+    };
+  });
 
   return (
     <div
@@ -990,103 +1003,99 @@ export const SqlIde: React.FC = () => {
         className="hidden"
       />
 
-      {/* SQL Tabs Bar */}
-      <div className="flex h-8 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--bg-app)] px-2">
-        {sqlTabs.map((tab) => {
-          const isActive = tab.id === activeTab.id;
-          const isRenaming = renamingTabId === tab.id;
-          const boundConn = connections.find((c) => c.id === tab.connectionId);
-          const connTag = boundConn
-            ? `${boundConn.username}@${boundConn.host} · ${tab.database}`
-            : tab.database;
-          const fileInfo = tab.fileName ? ` [${tab.fileName}]` : '';
-          const dirtyInfo = tab.isDirty ? ` • ${t('sql.unsavedChanges')}` : '';
-          const fullTooltip = boundConn
-            ? `${boundConn.username}@${boundConn.host}:${boundConn.port} / ${tab.database}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`
-            : `${tab.title}${fileInfo}${dirtyInfo} — ${t('sql.renameTabPrompt')}`;
+      {/* Unified Classic Workbench Tab Bar */}
+      <WorkspaceTabBar
+        tabs={sqlTabItems}
+        activeTabId={activeTab.id}
+        locale={locale}
+        minTabs={1}
+        onSelectTab={setActiveSqlTabId}
+        onCloseTab={performCloseTab}
+        onCloseOtherTabs={performCloseOtherTabs}
+        onCloseAllTabs={performCloseAllTabs}
+        onAddTab={() => openSqlTab({ connectionId: activeConnectionId ?? connections[0]?.id })}
+        addTabTitle={t('sql.newTab')}
+        addTabDisabled={connections.length === 0}
+        onDoubleClickTab={(item) => {
+          setRenamingTabId(item.id);
+          setRenameDraft(item.title);
+        }}
+        renderTabTitle={(item) => {
+          if (renamingTabId !== item.id) return undefined;
           return (
-            <div
-              key={tab.id}
-              onClick={() => setActiveSqlTabId(tab.id)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setTabContextMenu({ tabId: tab.id, x: e.clientX, y: e.clientY });
+            <input
+              type="text"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={() => {
+                renameSqlTab(item.id, renameDraft);
+                setRenamingTabId(null);
               }}
-              onDoubleClick={() => {
-                setRenamingTabId(tab.id);
-                setRenameDraft(tab.title);
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  renameSqlTab(item.id, renameDraft);
+                  setRenamingTabId(null);
+                } else if (e.key === 'Escape') {
+                  setRenamingTabId(null);
+                }
               }}
-              title={fullTooltip}
-              className={`group flex shrink-0 cursor-pointer items-center gap-1.5 border-x border-t-2 px-2.5 text-xs transition-colors ${
-                isActive
-                  ? 'border-x-[var(--border)] border-t-[var(--accent)] bg-[var(--bg-canvas)] font-medium text-[var(--text)]'
-                  : 'border-x-transparent border-t-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]'
-              }`}
-            >
-              {tab.running && <Loader2 className="h-3 w-3 animate-spin text-[var(--run)]" />}
-              {isRenaming ? (
-                <input
-                  type="text"
-                  autoFocus
-                  value={renameDraft}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={() => {
-                    renameSqlTab(tab.id, renameDraft);
-                    setRenamingTabId(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      renameSqlTab(tab.id, renameDraft);
-                      setRenamingTabId(null);
-                    } else if (e.key === 'Escape') {
-                      setRenamingTabId(null);
-                    }
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                  className="w-28 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1 py-0 text-xs text-[var(--text)] outline-none"
-                />
-              ) : (
-                <span className="inline-flex max-w-[160px] items-center gap-1">
-                  {tab.isDirty && (
-                    <span
-                      title={t('sql.unsavedChanges')}
-                      className="shrink-0 font-bold text-[var(--warning)]"
-                    >
-                      •
-                    </span>
-                  )}
-                  <span className="truncate">{tab.title}</span>
-                </span>
-              )}
-              <span className="max-w-[160px] truncate font-mono text-[10px] text-[var(--text-muted)]">
-                {connTag}
-              </span>
-              {sqlTabs.length > 1 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    requestCloseTab(tab);
-                  }}
-                  className="rounded p-0.5 text-[var(--text-muted)] opacity-60 hover:bg-[var(--bg-hover)] hover:text-[var(--text)] hover:opacity-100"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
+              onClick={(e) => e.stopPropagation()}
+              className="w-28 rounded-[var(--radius-sm)] border border-[var(--accent)] bg-[var(--bg-canvas)] px-1 py-0 text-xs text-[var(--text)] outline-none"
+            />
           );
-        })}
-
-        <button
-          type="button"
-          onClick={() => openSqlTab({ connectionId: activeConnectionId ?? connections[0]?.id })}
-          title={t('sql.newTab')}
-          className="my-1 ml-1 inline-flex h-6 w-6 items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      </div>
+        }}
+        onInterceptCloseTab={(item) => {
+          const target = sqlTabs.find((tab) => tab.id === item.id);
+          if (target && target.isDirty && target.sql.trim().length > 0) {
+            setCloseConfirmTabId(target.id);
+            return true;
+          }
+          return false;
+        }}
+        renderExtraContextMenuItems={(item, closeMenu) => {
+          const target = sqlTabs.find((tab) => tab.id === item.id);
+          if (!target) return null;
+          return (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenu();
+                  void saveSqlTab(target, false);
+                }}
+                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
+              >
+                <Save className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <span>{t('sql.ctxSave')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenu();
+                  void saveSqlTab(target, true);
+                }}
+                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
+              >
+                <FileDown className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <span>{t('sql.ctxSaveAs')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeMenu();
+                  setRenamingTabId(target.id);
+                  setRenameDraft(target.title);
+                }}
+                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
+              >
+                <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                <span>{t('sql.ctxRename')}</span>
+              </button>
+            </>
+          );
+        }}
+      />
 
       {/* Primary Execution Toolbar (No Traffic-Light Colors) */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-2.5 py-1">
@@ -1095,7 +1104,7 @@ export const SqlIde: React.FC = () => {
           <Button
             variant="run"
             size="sm"
-            disabled={activeTab.running || !activeTab.sql.trim()}
+            disabled={isTabDisconnected || activeTab.running || !activeTab.sql.trim()}
             onClick={() => void executeSql(activeTab)}
           >
             {activeTab.running ? (
@@ -1127,10 +1136,10 @@ export const SqlIde: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
-            disabled={activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
+            disabled={isTabDisconnected || activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
             onClick={() => void handleExplain(false)}
             title={
-              tabConn.engine === 'mssql'
+              activeEngine === 'mssql'
                 ? t('sql.explainMssqlEstimatedTooltip')
                 : t('sql.explainPgEstimatedTooltip')
             }
@@ -1141,24 +1150,24 @@ export const SqlIde: React.FC = () => {
               <GitBranch className="h-3.5 w-3.5" />
             )}
             <span>
-              {tabConn.engine === 'mssql' ? t('sql.explainMssqlEstimated') : t('sql.explain')}
+              {activeEngine === 'mssql' ? t('sql.explainMssqlEstimated') : t('sql.explain')}
             </span>
           </Button>
 
           <Button
             variant="ghost"
             size="sm"
-            disabled={activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
+            disabled={isTabDisconnected || activeTab.running || activeTab.explainLoading || !activeTab.sql.trim()}
             onClick={() => void handleExplain(true)}
             title={
-              tabConn.engine === 'mssql'
+              activeEngine === 'mssql'
                 ? t('sql.explainMssqlActualTooltip')
                 : t('sql.explainPgActualTooltip')
             }
           >
             <GitBranch className="h-3.5 w-3.5" />
             <span>
-              {tabConn.engine === 'mssql' ? t('sql.explainMssqlActual') : t('sql.explainAnalyze')}
+              {activeEngine === 'mssql' ? t('sql.explainMssqlActual') : t('sql.explainAnalyze')}
             </span>
           </Button>
 
@@ -1168,7 +1177,7 @@ export const SqlIde: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
-            disabled={!activeTab.sql.trim() || !tabConn}
+            disabled={!activeTab.sql.trim() || !tabConn || isTabDisconnected}
             onClick={() => {
               if (!tabConn) return;
               openTransfer({
@@ -1190,7 +1199,7 @@ export const SqlIde: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
-            disabled={!tabConn}
+            disabled={!tabConn || isTabDisconnected}
             onClick={() => {
               if (!tabConn) return;
               openTransfer({
@@ -1207,18 +1216,27 @@ export const SqlIde: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Show connection selector only when multiple connections exist (avoids duplicating header/tab info) */}
-          {connections.length > 1 && (
+          {/* Show connection selector when multiple connections exist or tab is disconnected and a connection is available */}
+          {(connections.length > 1 || (isTabDisconnected && connections.length > 0)) && (
             <div
-              title={`${tabConn.username}@${tabConn.host}:${tabConn.port}`}
+              title={
+                tabConn
+                  ? `${tabConn.username}@${tabConn.host}:${tabConn.port}`
+                  : activeTab.connectionAddress ?? t('tabs.disconnectedBadge')
+              }
               className="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-2 text-xs text-[var(--text)]"
             >
               <Server className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
               <select
-                value={tabConn.id}
+                value={tabConn?.id ?? ''}
                 onChange={(e) => handleSwitchTabConnection(activeTab.id, e.target.value)}
                 className="max-w-[180px] truncate bg-transparent font-mono text-xs text-[var(--text)] outline-none"
               >
+                {!tabConn && (
+                  <option value="" disabled>
+                    {t('tabs.disconnectedBadge')}
+                  </option>
+                )}
                 {connections.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.username}@{c.host} ({c.engine === 'mssql' ? 'MSSQL' : 'PG'})
@@ -1233,9 +1251,10 @@ export const SqlIde: React.FC = () => {
             <Database className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             <span className="text-[11px] text-[var(--text-muted)]">{t('sql.databaseLabel')}</span>
             <select
+              disabled={isTabDisconnected}
               value={activeTab.database}
               onChange={(e) => updateSqlTab(activeTab.id, { database: e.target.value })}
-              className="bg-transparent font-mono text-xs font-medium text-[var(--text)] outline-none"
+              className="bg-transparent font-mono text-xs font-medium text-[var(--text)] outline-none disabled:opacity-50"
             >
               {availableDatabases.map((dbName) => (
                 <option key={dbName} value={dbName}>
@@ -1568,9 +1587,9 @@ export const SqlIde: React.FC = () => {
               <ExplainPlanViewer
                 plan={activeTab.explain}
                 loading={activeTab.explainLoading}
-                engine={tabConn.engine}
+                engine={activeEngine}
                 locale={locale}
-                canRun={!activeTab.running && !activeTab.explainLoading && Boolean(activeTab.sql.trim())}
+                canRun={!isTabDisconnected && !activeTab.running && !activeTab.explainLoading && Boolean(activeTab.sql.trim())}
                 onRunExplain={(analyze) => void handleExplain(analyze)}
               />
             )}
@@ -1643,70 +1662,6 @@ export const SqlIde: React.FC = () => {
               ))
             )}
           </div>
-        </div>
-      )}
-
-      {/* Tab Context Menu */}
-      {tabContextMenu && contextMenuTab && (
-        <div
-          style={{ left: tabContextMenu.x, top: tabContextMenu.y }}
-          onClick={(e) => e.stopPropagation()}
-          className="wb-popover fixed z-50 w-44 rounded-[var(--radius-md)] p-1 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              const target = contextMenuTab;
-              setTabContextMenu(null);
-              void saveSqlTab(target, false);
-            }}
-            className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
-          >
-            <Save className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>{t('sql.ctxSave')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const target = contextMenuTab;
-              setTabContextMenu(null);
-              void saveSqlTab(target, true);
-            }}
-            className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
-          >
-            <FileDown className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>{t('sql.ctxSaveAs')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const target = contextMenuTab;
-              setTabContextMenu(null);
-              setRenamingTabId(target.id);
-              setRenameDraft(target.title);
-            }}
-            className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--text)] hover:bg-[var(--bg-hover)]"
-          >
-            <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-            <span>{t('sql.ctxRename')}</span>
-          </button>
-          {sqlTabs.length > 1 && (
-            <>
-              <div className="my-1 h-px bg-[var(--border-subtle)]" />
-              <button
-                type="button"
-                onClick={() => {
-                  const target = contextMenuTab;
-                  setTabContextMenu(null);
-                  requestCloseTab(target);
-                }}
-                className="flex w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 py-1 text-left text-[var(--danger)] hover:bg-[var(--danger-subtle)]"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>{t('sql.ctxClose')}</span>
-              </button>
-            </>
-          )}
         </div>
       )}
 

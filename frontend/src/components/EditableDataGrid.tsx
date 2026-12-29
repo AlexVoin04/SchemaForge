@@ -37,7 +37,7 @@ import {
 } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
 import { translate, type Locale, type TranslationKey } from '../i18n';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type DataGridTab } from '../store/useAppStore';
 import type {
   CellValue,
   ColumnInfo,
@@ -48,7 +48,6 @@ import type {
   RowInsert,
   RowUpdate,
   SortSpec,
-  TableDataResponse,
   TableMutationPreview,
 } from '../types/api';
 import {
@@ -64,7 +63,7 @@ import {
   toggleAutoFitColumnWidth,
   type EditingCellTarget,
 } from '../utils/dataGridHelpers';
-import { doesSchemaChangeAffectTable } from '../utils/sqlHelpers';
+import { createEmptyDataPendingChanges } from '../utils/workspaceTabs';
 import {
   cellToEditableString,
   CellValueModal,
@@ -73,6 +72,7 @@ import {
   stringToCellValue,
 } from './CellRenderer';
 import { Badge, Button, inputClasses, selectClasses } from './ui';
+import { WorkspaceTabBar, type WorkspaceTabItem } from './WorkspaceTabBar';
 
 interface GridRowModel {
   kind: 'existing' | 'new';
@@ -426,122 +426,192 @@ function cellsEqual(a: CellValue, b: CellValue): boolean {
   return (a as { value: unknown }).value === (b as { value: unknown }).value;
 }
 
+const EMPTY_SORT: SortSpec[] = [];
+const EMPTY_FILTERS: FilterSpec[] = [];
+const EMPTY_SIZING: ColumnSizingState = {};
+const EMPTY_EDITS: Record<string, Record<string, CellValue>> = {};
+const EMPTY_DELETES: Record<string, boolean> = {};
+const EMPTY_NEW_ROWS: { id: string; values: Record<string, CellValue> }[] = [];
+
 export const EditableDataGrid: React.FC = () => {
-  const { locale, connections, dataGridTarget, schemaRevision, lastSchemaChange, openTransfer } =
-    useAppStore();
-  const activeConn = connections.find((c) => c.id === dataGridTarget?.connectionId);
-  const engine: DbEngine = activeConn?.engine ?? 'postgres';
+  const {
+    locale,
+    connections,
+    dataTabs,
+    activeDataTabId,
+    setActiveDataTabId,
+    updateDataTab,
+    closeDataTab,
+    closeOtherDataTabs,
+    closeAllDataTabs,
+    openTransfer,
+  } = useAppStore();
+
+  const activeTab: DataGridTab | null =
+    dataTabs.find((tab) => tab.id === activeDataTabId) ?? dataTabs[0] ?? null;
+  const activeTabId = activeTab?.id ?? null;
+
+  const activeConn = activeTab
+    ? connections.find((c) => c.id === activeTab.connectionId) ?? null
+    : null;
+  const isDisconnected = Boolean(activeTab && (activeTab.disconnected || !activeConn));
+  const engine: DbEngine = activeConn?.engine ?? activeTab?.engine ?? 'postgres';
   const t = useCallback(
     (key: TranslationKey, params?: Record<string, string | number>) =>
       translate(locale, key, params),
     [locale],
   );
 
-  const [data, setData] = useState<TableDataResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  // Per-tab persistent state from Zustand
+  const data = activeTab?.data ?? null;
+  const error = activeTab?.error ?? null;
+  const successMsg = activeTab?.successMsg ?? null;
+  const page = activeTab?.page ?? 1;
+  const pageSize = activeTab?.pageSize ?? 100;
+  const sort = activeTab?.sort ?? EMPTY_SORT;
+  const showFilters = activeTab?.showFilters ?? false;
+  const draftFilters = activeTab?.draftFilters ?? EMPTY_FILTERS;
+  const appliedFilters = activeTab?.appliedFilters ?? EMPTY_FILTERS;
+  const columnSizing = activeTab?.columnSizing ?? EMPTY_SIZING;
+  const editedCells = activeTab?.pendingChanges.editedCells ?? EMPTY_EDITS;
+  const deletedRows = activeTab?.pendingChanges.deletedRows ?? EMPTY_DELETES;
+  const newRows = activeTab?.pendingChanges.newRows ?? EMPTY_NEW_ROWS;
+  const schemaOutdated = activeTab?.schemaOutdated ?? false;
 
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(100);
-  const [sort, setSort] = useState<SortSpec[]>([]);
-  const [showFilters, setShowFilters] = useState(false);
-  const [draftFilters, setDraftFilters] = useState<FilterSpec[]>([]);
-  const [appliedFilters, setAppliedFilters] = useState<FilterSpec[]>([]);
-
-  // Staged edits
-  const [editedCells, setEditedCells] = useState<Record<string, Record<string, CellValue>>>({});
-  const [deletedRows, setDeletedRows] = useState<Record<string, boolean>>({});
-  const [newRows, setNewRows] = useState<{ id: string; values: Record<string, CellValue> }[]>([]);
-
-  // Active inline editor (draftText lives locally inside InlineCellEditor to avoid remounts/cursor jumps)
+  // Ephemeral local UI state (loading map by tabId + active modals/inline editor)
+  const [loadingByTab, setLoadingByTab] = useState<Record<string, boolean>>({});
+  const loading = Boolean(activeTabId && loadingByTab[activeTabId]);
   const [editingCell, setEditingCell] = useState<EditingCellTarget | null>(null);
-
-  // Manual column widths (columnId -> px)
-  const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
-
-  // Long text / JSON modal editor
   const [modalCell, setModalCell] = useState<{
     rowKey: string;
     isNew: boolean;
     col: ColumnInfo;
     value: CellValue;
   } | null>(null);
-
-  // SQL Preview modal
   const [previewModal, setPreviewModal] = useState<TableMutationPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
 
   const scrollParentRef = useRef<HTMLDivElement>(null);
-  const lastSeenSchemaRevisionRef = useRef<number>(schemaRevision);
-  const [schemaOutdated, setSchemaOutdated] = useState(false);
+  const fetchSeqByTabRef = useRef<Record<string, number>>({});
+
+  // Clear transient inline editor / modals when switching active tab
+  useEffect(() => {
+    setEditingCell(null);
+    setModalCell(null);
+    setPreviewModal(null);
+  }, [activeTabId]);
+
+  const patchActiveTab = useCallback(
+    (patch: Partial<DataGridTab>) => {
+      if (!activeTabId) return;
+      updateDataTab(activeTabId, patch);
+    },
+    [activeTabId, updateDataTab],
+  );
 
   const clearPendingChanges = useCallback(() => {
-    setEditedCells({});
-    setDeletedRows({});
-    setNewRows([]);
+    if (!activeTabId) return;
+    updateDataTab(activeTabId, {
+      pendingChanges: createEmptyDataPendingChanges(),
+    });
     setEditingCell(null);
-  }, []);
+  }, [activeTabId, updateDataTab]);
 
-  // Reset pagination/filters/edits/column widths when target table changes
+  const fetchTabData = useCallback(
+    async (
+      tabId: string,
+      overrides?: {
+        page?: number;
+        pageSize?: number;
+        sort?: SortSpec[];
+        appliedFilters?: FilterSpec[];
+      },
+    ) => {
+      const state = useAppStore.getState();
+      const targetTab = state.dataTabs.find((item) => item.id === tabId);
+      if (!targetTab || targetTab.disconnected) return;
+      if (!state.connections.some((c) => c.id === targetTab.connectionId)) return;
+
+      const reqPage = overrides?.page ?? targetTab.page;
+      const reqPageSize = overrides?.pageSize ?? targetTab.pageSize;
+      const reqSort = overrides?.sort ?? targetTab.sort;
+      const reqFilters = overrides?.appliedFilters ?? targetTab.appliedFilters;
+
+      const seq = (fetchSeqByTabRef.current[tabId] ?? 0) + 1;
+      fetchSeqByTabRef.current[tabId] = seq;
+
+      setLoadingByTab((prev) => ({ ...prev, [tabId]: true }));
+      updateDataTab(tabId, { error: null, pendingReload: false });
+
+      try {
+        const res = await apiClient.queryTableRows(
+          targetTab.connectionId,
+          targetTab.schema,
+          targetTab.table,
+          {
+            database: targetTab.database,
+            page: reqPage,
+            pageSize: reqPageSize,
+            sort: reqSort,
+            filters: reqFilters,
+          },
+        );
+        if (fetchSeqByTabRef.current[tabId] !== seq) return;
+        updateDataTab(tabId, {
+          data: res,
+          schemaOutdated: false,
+          pendingReload: false,
+          error: null,
+        });
+      } catch (err) {
+        if (fetchSeqByTabRef.current[tabId] !== seq) return;
+        updateDataTab(tabId, {
+          successMsg: null,
+          pendingReload: false,
+          error:
+            err instanceof ApiError
+              ? err.detail
+                ? `${err.message} (${err.detail})`
+                : err.message
+              : err instanceof Error
+                ? err.message
+                : t('common.error'),
+        });
+      } finally {
+        if (fetchSeqByTabRef.current[tabId] === seq) {
+          setLoadingByTab((prev) => {
+            const next = { ...prev };
+            delete next[tabId];
+            return next;
+          });
+        }
+      }
+    },
+    [t, updateDataTab],
+  );
+
+  // Trigger initial load or schema-change auto-reload when active tab needs it
+  const activePendingReload = Boolean(activeTab?.pendingReload);
+  const activeHasData = Boolean(activeTab?.data);
+  const activeHasError = Boolean(activeTab?.error);
+
   useEffect(() => {
-    setPage(1);
-    setSort([]);
-    setDraftFilters([]);
-    setAppliedFilters([]);
-    setColumnSizing({});
-    clearPendingChanges();
-    setSchemaOutdated(false);
-    setSuccessMsg(null);
-    setError(null);
-  }, [
-    dataGridTarget?.connectionId,
-    dataGridTarget?.database,
-    dataGridTarget?.schema,
-    dataGridTarget?.table,
-    clearPendingChanges,
-  ]);
-
-  const fetchData = useCallback(async () => {
-    if (!dataGridTarget) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiClient.queryTableRows(
-        dataGridTarget.connectionId,
-        dataGridTarget.schema,
-        dataGridTarget.table,
-        {
-          database: dataGridTarget.database,
-          page,
-          pageSize,
-          sort,
-          filters: appliedFilters,
-        },
-      );
-      setData(res);
-      setSchemaOutdated(false);
-    } catch (err) {
-      setSuccessMsg(null);
-      setError(
-        err instanceof ApiError
-          ? err.detail
-            ? `${err.message} (${err.detail})`
-            : err.message
-          : err instanceof Error
-            ? err.message
-            : t('common.error'),
-      );
-    } finally {
-      setLoading(false);
+    if (!activeTabId || isDisconnected) return;
+    if (activePendingReload) {
+      if (editingCell) {
+        updateDataTab(activeTabId, { pendingReload: false, schemaOutdated: true });
+        return;
+      }
+      void fetchTabData(activeTabId);
+      return;
     }
-  }, [appliedFilters, dataGridTarget, page, pageSize, sort, t]);
-
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData, dataGridTarget?.refreshToken]);
+    if (!activeHasData && !activeHasError && !loadingByTab[activeTabId]) {
+      void fetchTabData(activeTabId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTabId, activePendingReload, activeHasData, activeHasError, isDisconnected]);
 
   const hasPk = (data?.primaryKey.length ?? 0) > 0;
 
@@ -574,51 +644,72 @@ export const EditableDataGrid: React.FC = () => {
     return out;
   }, [data, newRows]);
 
-  const unsetNewRowCell = useCallback((rowKey: string, colName: string) => {
-    setNewRows((prev) =>
-      prev.map((nr) => {
+  const unsetNewRowCell = useCallback(
+    (rowKey: string, colName: string) => {
+      if (!activeTabId) return;
+      const current = useAppStore.getState().dataTabs.find((item) => item.id === activeTabId);
+      if (!current) return;
+      const nextNewRows = current.pendingChanges.newRows.map((nr) => {
         if (nr.id !== rowKey) return nr;
         const nextValues = { ...nr.values };
         delete nextValues[colName];
         return { ...nr, values: nextValues };
-      }),
-    );
-  }, []);
+      });
+      updateDataTab(activeTabId, {
+        pendingChanges: {
+          ...current.pendingChanges,
+          newRows: nextNewRows,
+        },
+      });
+    },
+    [activeTabId, updateDataTab],
+  );
 
   const setCellValue = useCallback(
     (rowKey: string, isNew: boolean, col: ColumnInfo, nextVal: CellValue) => {
+      if (!activeTabId) return;
+      const current = useAppStore.getState().dataTabs.find((item) => item.id === activeTabId);
+      if (!current) return;
+
       if (isNew) {
-        setNewRows((prev) =>
-          prev.map((nr) =>
-            nr.id === rowKey ? { ...nr, values: { ...nr.values, [col.name]: nextVal } } : nr,
-          ),
+        const nextNewRows = current.pendingChanges.newRows.map((nr) =>
+          nr.id === rowKey ? { ...nr, values: { ...nr.values, [col.name]: nextVal } } : nr,
         );
+        updateDataTab(activeTabId, {
+          pendingChanges: {
+            ...current.pendingChanges,
+            newRows: nextNewRows,
+          },
+        });
         return;
       }
 
-      if (!data) return;
+      if (!current.data) return;
       const origIdx = Number(rowKey.replace('row_', ''));
       const colIdx = colIndexByName.get(col.name);
       if (colIdx === undefined) return;
-      const origVal = data.rows[origIdx]?.[colIdx];
+      const origVal = current.data.rows[origIdx]?.[colIdx];
 
-      setEditedCells((prev) => {
-        const rowEdits = { ...(prev[rowKey] ?? {}) };
-        if (origVal && cellsEqual(origVal, nextVal)) {
-          delete rowEdits[col.name];
-        } else {
-          rowEdits[col.name] = nextVal;
-        }
-        const next = { ...prev };
-        if (Object.keys(rowEdits).length === 0) {
-          delete next[rowKey];
-        } else {
-          next[rowKey] = rowEdits;
-        }
-        return next;
+      const rowEdits = { ...(current.pendingChanges.editedCells[rowKey] ?? {}) };
+      if (origVal && cellsEqual(origVal, nextVal)) {
+        delete rowEdits[col.name];
+      } else {
+        rowEdits[col.name] = nextVal;
+      }
+      const nextEdited = { ...current.pendingChanges.editedCells };
+      if (Object.keys(rowEdits).length === 0) {
+        delete nextEdited[rowKey];
+      } else {
+        nextEdited[rowKey] = rowEdits;
+      }
+      updateDataTab(activeTabId, {
+        pendingChanges: {
+          ...current.pendingChanges,
+          editedCells: nextEdited,
+        },
       });
     },
-    [colIndexByName, data],
+    [activeTabId, colIndexByName, updateDataTab],
   );
 
   const commitInlineEdit = useCallback(
@@ -678,38 +769,68 @@ export const EditableDataGrid: React.FC = () => {
   );
 
   const handleAddRow = () => {
-    if (!data) return;
+    if (!data || !activeTabId || isDisconnected) return;
+    const current = useAppStore.getState().dataTabs.find((item) => item.id === activeTabId);
+    if (!current) return;
     const id = `new_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     // Leave all columns unset so IDENTITY / SERIAL / DEFAULT / NULL columns are not pre-filled with ""
-    setNewRows((prev) => [{ id, values: {} }, ...prev]);
-    setSuccessMsg(null);
+    updateDataTab(activeTabId, {
+      pendingChanges: {
+        ...current.pendingChanges,
+        newRows: [{ id, values: {} }, ...current.pendingChanges.newRows],
+      },
+      successMsg: null,
+    });
   };
 
-  const toggleDeleteRow = useCallback((row: GridRowModel) => {
-    if (row.kind === 'new') {
-      setNewRows((prev) => prev.filter((nr) => nr.id !== row.rowKey));
-      return;
-    }
-    setDeletedRows((prev) => {
-      const next = { ...prev };
-      if (next[row.rowKey]) {
-        delete next[row.rowKey];
-      } else {
-        next[row.rowKey] = true;
-      }
-      return next;
-    });
-  }, []);
+  const toggleDeleteRow = useCallback(
+    (row: GridRowModel) => {
+      if (!activeTabId) return;
+      const current = useAppStore.getState().dataTabs.find((item) => item.id === activeTabId);
+      if (!current) return;
 
-  const toggleSort = useCallback((colName: string) => {
-    setPage(1);
-    setSort((prev) => {
-      const existing = prev.find((s) => s.column === colName);
-      if (!existing) return [{ column: colName, direction: 'asc' }];
-      if (existing.direction === 'asc') return [{ column: colName, direction: 'desc' }];
-      return [];
-    });
-  }, []);
+      if (row.kind === 'new') {
+        updateDataTab(activeTabId, {
+          pendingChanges: {
+            ...current.pendingChanges,
+            newRows: current.pendingChanges.newRows.filter((nr) => nr.id !== row.rowKey),
+          },
+        });
+        return;
+      }
+
+      const nextDeleted = { ...current.pendingChanges.deletedRows };
+      if (nextDeleted[row.rowKey]) {
+        delete nextDeleted[row.rowKey];
+      } else {
+        nextDeleted[row.rowKey] = true;
+      }
+      updateDataTab(activeTabId, {
+        pendingChanges: {
+          ...current.pendingChanges,
+          deletedRows: nextDeleted,
+        },
+      });
+    },
+    [activeTabId, updateDataTab],
+  );
+
+  const toggleSort = useCallback(
+    (colName: string) => {
+      if (!activeTabId || isDisconnected) return;
+      const current = useAppStore.getState().dataTabs.find((item) => item.id === activeTabId);
+      if (!current) return;
+      const existing = current.sort.find((s) => s.column === colName);
+      const nextSort: SortSpec[] = !existing
+        ? [{ column: colName, direction: 'asc' }]
+        : existing.direction === 'asc'
+          ? [{ column: colName, direction: 'desc' }]
+          : [];
+      updateDataTab(activeTabId, { page: 1, sort: nextSort });
+      void fetchTabData(activeTabId, { page: 1, sort: nextSort });
+    },
+    [activeTabId, fetchTabData, isDisconnected, updateDataTab],
+  );
 
   const buildMutationPayload = useCallback((): {
     inserts: RowInsert[];
@@ -769,81 +890,71 @@ export const EditableDataGrid: React.FC = () => {
     return { ins, upd, del, total: ins + upd + del };
   }, [deletedRows, editedCells, newRows.length]);
 
-  // Reload table metadata & rows when DDL alters the open table (or prompt if unsaved edits exist)
-  useEffect(() => {
-    if (schemaRevision === lastSeenSchemaRevisionRef.current) return;
-    lastSeenSchemaRevisionRef.current = schemaRevision;
-    if (!dataGridTarget || !doesSchemaChangeAffectTable(lastSchemaChange, dataGridTarget)) {
-      return;
-    }
-    if (pendingCounts.total === 0 && !editingCell) {
-      void fetchData();
-    } else {
-      setSchemaOutdated(true);
-    }
-  }, [schemaRevision, lastSchemaChange, dataGridTarget, pendingCounts.total, editingCell, fetchData]);
-
   const handlePreviewSql = async () => {
-    if (!dataGridTarget || pendingCounts.total === 0) return;
+    if (!activeTab || isDisconnected || pendingCounts.total === 0) return;
     setPreviewLoading(true);
-    setError(null);
+    updateDataTab(activeTab.id, { error: null });
     try {
       const payload = buildMutationPayload();
       const preview = await apiClient.previewTableMutations(
-        dataGridTarget.connectionId,
-        dataGridTarget.schema,
-        dataGridTarget.table,
+        activeTab.connectionId,
+        activeTab.schema,
+        activeTab.table,
         {
-          database: dataGridTarget.database,
+          database: activeTab.database,
           ...payload,
         },
       );
       setPreviewModal(preview);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.error'));
+      updateDataTab(activeTab.id, {
+        error: err instanceof Error ? err.message : t('common.error'),
+      });
     } finally {
       setPreviewLoading(false);
     }
   };
 
   const handleApplyChanges = async () => {
-    if (!dataGridTarget || pendingCounts.total === 0) return;
+    if (!activeTab || isDisconnected || pendingCounts.total === 0) return;
+    const targetId = activeTab.id;
     setApplying(true);
-    setError(null);
-    setSuccessMsg(null);
+    updateDataTab(targetId, { error: null, successMsg: null });
     try {
       const payload = buildMutationPayload();
       const res = await apiClient.applyTableMutations(
-        dataGridTarget.connectionId,
-        dataGridTarget.schema,
-        dataGridTarget.table,
+        activeTab.connectionId,
+        activeTab.schema,
+        activeTab.table,
         {
-          database: dataGridTarget.database,
+          database: activeTab.database,
           ...payload,
         },
       );
       setPreviewModal(null);
-      clearPendingChanges();
-      setSuccessMsg(
-        t('grid.applySuccess', {
+      updateDataTab(targetId, {
+        pendingChanges: createEmptyDataPendingChanges(),
+        successMsg: t('grid.applySuccess', {
           ins: res.inserted,
           upd: res.updated,
           del: res.deleted,
           ms: res.executionTimeMs,
         }),
-      );
-      await fetchData();
+      });
+      setEditingCell(null);
+      await fetchTabData(targetId);
     } catch (err) {
-      setSuccessMsg(null);
-      setError(
-        err instanceof ApiError
-          ? err.detail
-            ? `${err.message} (${err.detail})`
-            : err.message
-          : err instanceof Error
-            ? err.message
-            : t('common.error'),
-      );
+      updateDataTab(targetId, {
+        successMsg: null,
+        error:
+          err instanceof ApiError
+            ? err.detail
+              ? `${err.message} (${err.detail})`
+              : err.message
+            : err instanceof Error
+              ? err.message
+              : t('common.error'),
+      });
     } finally {
       setApplying(false);
     }
@@ -937,12 +1048,23 @@ export const EditableDataGrid: React.FC = () => {
     ],
   );
 
+  const handleColumnSizingChange = useCallback(
+    (updater: ColumnSizingState | ((prev: ColumnSizingState) => ColumnSizingState)) => {
+      if (!activeTabId) return;
+      const current =
+        useAppStore.getState().dataTabs.find((item) => item.id === activeTabId)?.columnSizing ?? {};
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      updateDataTab(activeTabId, { columnSizing: next });
+    },
+    [activeTabId, updateDataTab],
+  );
+
   const table = useReactTable({
     data: gridRows,
     columns: tableColumns,
     getRowId: (row) => row.rowKey,
     state: { columnSizing },
-    onColumnSizingChange: setColumnSizing,
+    onColumnSizingChange: handleColumnSizingChange,
     enableColumnResizing: true,
     columnResizeMode: 'onChange',
     defaultColumn: {
@@ -981,6 +1103,7 @@ export const EditableDataGrid: React.FC = () => {
 
   const handleAutoFitColumn = useCallback(
     (colId: string, col: ColumnInfo, colIdx: number) => {
+      if (!activeTabId) return;
       const visibleRowItems = rowVirtualizer.getVirtualItems();
       const sampledRows =
         visibleRowItems.length > 0
@@ -994,12 +1117,46 @@ export const EditableDataGrid: React.FC = () => {
         return row.cells[colIdx];
       });
       const autoWidth = computeAutoFitColumnWidth(col, cellValues);
-      setColumnSizing((prev) => toggleAutoFitColumnWidth(prev, colId, autoWidth));
+      const currentSizing =
+        useAppStore.getState().dataTabs.find((item) => item.id === activeTabId)?.columnSizing ?? {};
+      updateDataTab(activeTabId, {
+        columnSizing: toggleAutoFitColumnWidth(currentSizing, colId, autoWidth),
+      });
     },
-    [editedCells, gridRows, rowVirtualizer],
+    [activeTabId, editedCells, gridRows, rowVirtualizer, updateDataTab],
   );
 
-  if (!dataGridTarget) {
+  const tabBarItems: WorkspaceTabItem[] = useMemo(
+    () =>
+      dataTabs.map((tab) => {
+        const boundConn = connections.find((c) => c.id === tab.connectionId);
+        const connShort = boundConn
+          ? `${boundConn.username}@${boundConn.host}`
+          : tab.connectionLabel;
+        const addr = boundConn
+          ? `${boundConn.username}@${boundConn.host}:${boundConn.port}`
+          : tab.connectionAddress;
+        const subtitle = connShort
+          ? `${connShort} · ${tab.database}.${tab.schema}`
+          : `${tab.database}.${tab.schema}`;
+        const tooltip = addr
+          ? `${addr} · ${tab.database}.${tab.schema}.${tab.table}`
+          : `${tab.database}.${tab.schema}.${tab.table}`;
+        return {
+          id: tab.id,
+          title: tab.table,
+          subtitle,
+          tooltip,
+          icon: <Table2 className="h-3 w-3" />,
+          isDirty: tab.isDirty,
+          disconnected: Boolean(tab.disconnected || !boundConn),
+          loading: Boolean(loadingByTab[tab.id]),
+        };
+      }),
+    [connections, dataTabs, loadingByTab],
+  );
+
+  if (!activeTab) {
     return (
       <div className="flex h-full items-center justify-center bg-[var(--bg-canvas)] p-8">
         <div className="max-w-md rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-7 text-center">
@@ -1013,23 +1170,40 @@ export const EditableDataGrid: React.FC = () => {
   const totalPages = data ? Math.max(1, Math.ceil(data.totalRows / data.pageSize)) : 1;
   const totalWidth = colVirtualizer.getTotalSize();
 
+  const applyFilterValues = (nextApplied: FilterSpec[]) => {
+    if (isDisconnected) return;
+    patchActiveTab({ page: 1, appliedFilters: nextApplied });
+    void fetchTabData(activeTab.id, { page: 1, appliedFilters: nextApplied });
+  };
+
   return (
     <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
+      {/* Multi-Tab Bar (no '+' button — tables open from Object Explorer) */}
+      <WorkspaceTabBar
+        tabs={tabBarItems}
+        activeTabId={activeTab.id}
+        locale={locale}
+        onSelectTab={setActiveDataTabId}
+        onCloseTab={closeDataTab}
+        onCloseOtherTabs={closeOtherDataTabs}
+        onCloseAllTabs={closeAllDataTabs}
+      />
+
       {/* Top Action Toolbar */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-2.5 py-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--bg-surface)] px-2 font-mono text-xs font-medium text-[var(--text)]">
             <Table2 className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
             <span>
-              {dataGridTarget.database}.{dataGridTarget.schema}.{dataGridTarget.table}
+              {activeTab.database}.{activeTab.schema}.{activeTab.table}
             </span>
           </div>
 
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => void fetchData()}
-            disabled={loading}
+            onClick={() => void fetchTabData(activeTab.id)}
+            disabled={loading || isDisconnected}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             {t('common.refresh')}
@@ -1039,12 +1213,14 @@ export const EditableDataGrid: React.FC = () => {
             variant={showFilters || appliedFilters.length > 0 ? 'secondary' : 'ghost'}
             size="sm"
             onClick={() => {
-              setShowFilters((s) => !s);
-              if (!showFilters && draftFilters.length === 0 && data?.columns[0]) {
-                setDraftFilters([
+              const nextOpen = !showFilters;
+              const patch: Partial<DataGridTab> = { showFilters: nextOpen };
+              if (nextOpen && draftFilters.length === 0 && data?.columns[0]) {
+                patch.draftFilters = [
                   { column: data.columns[0].name, operator: 'contains', value: '' },
-                ]);
+                ];
               }
+              patchActiveTab(patch);
             }}
             className={
               showFilters || appliedFilters.length > 0 ? 'border-[var(--accent)] text-[var(--text)]' : ''
@@ -1063,7 +1239,7 @@ export const EditableDataGrid: React.FC = () => {
             variant="secondary"
             size="sm"
             onClick={handleAddRow}
-            disabled={!data}
+            disabled={!data || isDisconnected}
           >
             <Plus className="h-3.5 w-3.5" />
             {t('grid.addRow')}
@@ -1072,14 +1248,15 @@ export const EditableDataGrid: React.FC = () => {
           <Button
             variant="ghost"
             size="sm"
+            disabled={isDisconnected}
             onClick={() =>
               openTransfer({
-                connectionId: dataGridTarget.connectionId,
-                database: dataGridTarget.database,
+                connectionId: activeTab.connectionId,
+                database: activeTab.database,
                 subTab: 'export',
                 sourceKind: 'table',
-                schema: dataGridTarget.schema,
-                table: dataGridTarget.table,
+                schema: activeTab.schema,
+                table: activeTab.table,
               })
             }
           >
@@ -1103,7 +1280,7 @@ export const EditableDataGrid: React.FC = () => {
           <Button
             variant="secondary"
             size="sm"
-            disabled={pendingCounts.total === 0 || previewLoading}
+            disabled={isDisconnected || pendingCounts.total === 0 || previewLoading}
             onClick={() => void handlePreviewSql()}
           >
             {previewLoading ? (
@@ -1117,7 +1294,7 @@ export const EditableDataGrid: React.FC = () => {
           <Button
             variant="primary"
             size="sm"
-            disabled={pendingCounts.total === 0 || applying}
+            disabled={isDisconnected || pendingCounts.total === 0 || applying}
             onClick={() => void handleApplyChanges()}
           >
             {applying ? (
@@ -1150,11 +1327,11 @@ export const EditableDataGrid: React.FC = () => {
                 <select
                   value={f.column}
                   onChange={(e) =>
-                    setDraftFilters((prev) =>
-                      prev.map((item, i) =>
+                    patchActiveTab({
+                      draftFilters: draftFilters.map((item, i) =>
                         i === idx ? { ...item, column: e.target.value } : item,
                       ),
-                    )
+                    })
                   }
                   className={selectClasses('font-mono')}
                 >
@@ -1168,13 +1345,13 @@ export const EditableDataGrid: React.FC = () => {
                 <select
                   value={f.operator}
                   onChange={(e) =>
-                    setDraftFilters((prev) =>
-                      prev.map((item, i) =>
+                    patchActiveTab({
+                      draftFilters: draftFilters.map((item, i) =>
                         i === idx
                           ? { ...item, operator: e.target.value as FilterOperator }
                           : item,
                       ),
-                    )
+                    })
                   }
                   className={selectClasses()}
                 >
@@ -1190,16 +1367,15 @@ export const EditableDataGrid: React.FC = () => {
                     type="text"
                     value={f.value ?? ''}
                     onChange={(e) =>
-                      setDraftFilters((prev) =>
-                        prev.map((item, i) =>
+                      patchActiveTab({
+                        draftFilters: draftFilters.map((item, i) =>
                           i === idx ? { ...item, value: e.target.value } : item,
                         ),
-                      )
+                      })
                     }
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
-                        setPage(1);
-                        setAppliedFilters(draftFilters.map((item) => ({ ...item })));
+                        applyFilterValues(draftFilters.map((item) => ({ ...item })));
                       }
                     }}
                     placeholder={t('grid.filterValuePlaceholder')}
@@ -1211,7 +1387,9 @@ export const EditableDataGrid: React.FC = () => {
                   variant="danger-ghost"
                   size="icon-xs"
                   onClick={() =>
-                    setDraftFilters((prev) => prev.filter((_, i) => i !== idx))
+                    patchActiveTab({
+                      draftFilters: draftFilters.filter((_, i) => i !== idx),
+                    })
                   }
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1226,10 +1404,12 @@ export const EditableDataGrid: React.FC = () => {
               size="xs"
               onClick={() => {
                 if (!data.columns[0]) return;
-                setDraftFilters((prev) => [
-                  ...prev,
-                  { column: data.columns[0].name, operator: 'eq', value: '' },
-                ]);
+                patchActiveTab({
+                  draftFilters: [
+                    ...draftFilters,
+                    { column: data.columns[0].name, operator: 'eq', value: '' },
+                  ],
+                });
               }}
             >
               <Plus className="h-3 w-3" />
@@ -1238,20 +1418,18 @@ export const EditableDataGrid: React.FC = () => {
             <Button
               variant="primary"
               size="xs"
-              onClick={() => {
-                setPage(1);
-                setAppliedFilters(draftFilters.map((item) => ({ ...item })));
-              }}
+              disabled={isDisconnected}
+              onClick={() => applyFilterValues(draftFilters.map((item) => ({ ...item })))}
             >
               {t('grid.applyFilters')}
             </Button>
             <Button
               variant="ghost"
               size="xs"
+              disabled={isDisconnected}
               onClick={() => {
-                setDraftFilters([]);
-                setAppliedFilters([]);
-                setPage(1);
+                patchActiveTab({ draftFilters: [], appliedFilters: [], page: 1 });
+                void fetchTabData(activeTab.id, { page: 1, appliedFilters: [] });
               }}
             >
               {t('grid.clearFilters')}
@@ -1261,7 +1439,14 @@ export const EditableDataGrid: React.FC = () => {
       )}
 
       {/* Warnings / Status Banners */}
-      {schemaOutdated && (
+      {isDisconnected && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{t('tabs.disconnectedBanner')}</span>
+        </div>
+      )}
+
+      {schemaOutdated && !isDisconnected && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warning-border)] bg-[var(--warning-subtle)] px-3 py-1.5 text-xs text-[var(--warning)]">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
@@ -1274,8 +1459,8 @@ export const EditableDataGrid: React.FC = () => {
               disabled={loading}
               onClick={() => {
                 clearPendingChanges();
-                setSchemaOutdated(false);
-                void fetchData();
+                patchActiveTab({ schemaOutdated: false });
+                void fetchTabData(activeTab.id);
               }}
             >
               <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
@@ -1283,7 +1468,7 @@ export const EditableDataGrid: React.FC = () => {
             </Button>
             <button
               type="button"
-              onClick={() => setSchemaOutdated(false)}
+              onClick={() => patchActiveTab({ schemaOutdated: false })}
               className="rounded p-0.5 hover:opacity-75"
             >
               <X className="h-3.5 w-3.5" />
@@ -1305,7 +1490,11 @@ export const EditableDataGrid: React.FC = () => {
             <XCircle className="h-3.5 w-3.5 shrink-0" />
             {error}
           </span>
-          <button type="button" onClick={() => setError(null)} className="hover:opacity-75">
+          <button
+            type="button"
+            onClick={() => patchActiveTab({ error: null })}
+            className="hover:opacity-75"
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -1317,7 +1506,11 @@ export const EditableDataGrid: React.FC = () => {
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
             {successMsg}
           </span>
-          <button type="button" onClick={() => setSuccessMsg(null)} className="hover:opacity-75">
+          <button
+            type="button"
+            onClick={() => patchActiveTab({ successMsg: null })}
+            className="hover:opacity-75"
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -1477,10 +1670,12 @@ export const EditableDataGrid: React.FC = () => {
             <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               <span>{t('grid.pageSize')}</span>
               <select
+                disabled={isDisconnected}
                 value={pageSize}
                 onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
+                  const nextSize = Number(e.target.value);
+                  patchActiveTab({ pageSize: nextSize, page: 1 });
+                  void fetchTabData(activeTab.id, { pageSize: nextSize, page: 1 });
                 }}
                 className={selectClasses('h-6 px-1.5 font-mono text-[11px] tabular-nums')}
               >
@@ -1495,8 +1690,12 @@ export const EditableDataGrid: React.FC = () => {
             <Button
               variant="secondary"
               size="xs"
-              disabled={page <= 1 || loading}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              disabled={page <= 1 || loading || isDisconnected}
+              onClick={() => {
+                const nextPage = Math.max(1, page - 1);
+                patchActiveTab({ page: nextPage });
+                void fetchTabData(activeTab.id, { page: nextPage });
+              }}
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               {t('grid.prevPage')}
@@ -1504,8 +1703,12 @@ export const EditableDataGrid: React.FC = () => {
             <Button
               variant="secondary"
               size="xs"
-              disabled={page >= totalPages || loading}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              disabled={page >= totalPages || loading || isDisconnected}
+              onClick={() => {
+                const nextPage = Math.min(totalPages, page + 1);
+                patchActiveTab({ page: nextPage });
+                void fetchTabData(activeTab.id, { page: nextPage });
+              }}
             >
               {t('grid.nextPage')}
               <ChevronRight className="h-3.5 w-3.5" />

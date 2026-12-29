@@ -188,6 +188,20 @@
   "tab.transfer": "Export / Import",
   "tab.admin": "Administration",
 
+  "tabs.newTab": "New tab",
+  "tabs.unsavedChanges": "Unsaved changes",
+  "tabs.disconnectedBadge": "Disconnected",
+  "tabs.disconnectedHint": "Server connection was closed — sending changes to the database is blocked",
+  "tabs.disconnectedBanner": "Connection closed. Unsaved changes are preserved in this tab, but queries and database writes are disabled.",
+  "tabs.ctxClose": "Close",
+  "tabs.ctxCloseOthers": "Close others",
+  "tabs.ctxCloseAll": "Close all",
+  "tabs.closeDirtyTitle": "Close tab \"{name}\"?",
+  "tabs.closeDirtyMessage": "This tab has unsaved changes. Closing it now will discard them.",
+  "tabs.closeDirtyMultipleTitle": "Close tabs with unsaved changes ({count})?",
+  "tabs.closeDirtyMultipleMessage": "{count} tabs have unsaved changes. Closing them will discard those edits.",
+  "tabs.closeWithoutSaving": "Close without saving",
+
   "sql.newTab": "New Tab",
   "sql.tabDefaultTitle": "Query {n}",
   "sql.renameTabPrompt": "Rename tab (double-click)",
@@ -281,7 +295,7 @@
 
   "grid.exportTable": "Export",
 
-  "grid.noTableSelected": "Select a table in the Object Explorer (\"Open Data\") to view and edit rows.",
+  "grid.noTableSelected": "Select a table in Object Explorer and click \"Open Data\".",
   "grid.noPkWarning": "This table has no Primary Key (PK). Row updates and deletes are disabled; only inserts are allowed.",
   "grid.addRow": "Add Row",
   "grid.deleteRow": "Mark for Deletion",
@@ -405,6 +419,8 @@
   "designer.errIndexColumnsRequired": "Select at least one column for index '{name}'.",
   "designer.errCheckNameRequired": "Every CHECK constraint must have a name.",
   "designer.errCheckExprRequired": "Enter a SQL expression for CHECK '{name}'.",
+  "designer.newTableTab": "Create new table",
+  "designer.noTabOpen": "Select a table in Object Explorer (\"Edit Structure\") or create a new table.",
 
   "erd.loadSchema": "Load Schema",
   "erd.selectTables": "Select Tables",
@@ -445,6 +461,11 @@
   "erd.fkSourceLabel": "From (child column):",
   "erd.fkTargetLabel": "To (referenced column):",
   "erd.fkCreateBtn": "Create Relation",
+  "erd.tabTablesShort": "tbl",
+  "erd.newTabTitle": "New diagram",
+  "erd.newTabTooltip": "New ER diagram tab",
+  "erd.newTabButton": "New ER Diagram",
+  "erd.noTabOpen": "Select a schema or table in Object Explorer (\"Open ER Diagram\") or create a new diagram tab.",
 
   "transfer.title": "Streaming Export, Import & SQL Scripts",
   "transfer.noConnection": "No active database connection.",
