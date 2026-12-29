@@ -6,7 +6,7 @@ export type MssqlAuthMode = 'sqlLogin' | 'windowsIntegrated' | 'windowsCredentia
 
 export type RuntimeMode = 'web' | 'desktop';
 
-export type WorkspaceTab = 'sql' | 'data' | 'designer' | 'erd' | 'transfer' | 'admin';
+export type WorkspaceTab = 'sql' | 'data' | 'designer' | 'erd' | 'admin';
 
 export type PresetSource = 'system' | 'user';
 

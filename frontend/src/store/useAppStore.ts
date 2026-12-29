@@ -23,6 +23,11 @@ import type {
   ViewInfo,
   WorkspaceTab,
 } from '../types/api';
+import {
+  type DataTransferModalState,
+  type DataTransferModalTab,
+  type OpenDataTransferModalParams,
+} from '../utils/objectExplorerMenu';
 import { ensureUniquePresetId, mergeBrowserPresets } from '../utils/presetsTransfer';
 import { doesSchemaChangeAffectTable } from '../utils/sqlHelpers';
 import { cloneTableSpec, createEmptyTableSpec } from '../utils/tableSpec';
@@ -56,11 +61,14 @@ import {
 export type {
   DataGridPendingChanges,
   DataGridTab,
+  DataTransferModalState,
+  DataTransferModalTab,
   DesignerSubTab,
   DesignerTab,
   DesignerTabMode,
   ErdTab,
   ErdViewport,
+  OpenDataTransferModalParams,
 };
 
 export type Theme = 'dark' | 'light';
@@ -166,17 +174,11 @@ export interface QueryHistoryItem {
   errorMessage?: string;
 }
 
-export interface TransferTarget {
-  connectionId: string;
-  database: string;
-  subTab: 'export' | 'import' | 'script';
-  sourceKind?: 'table' | 'schema' | 'query';
-  schema?: string;
-  table?: string;
-  sql?: string;
-  queryName?: string;
-  refreshToken: number;
-}
+const CLOSED_DATA_TRANSFER_MODAL: DataTransferModalState = {
+  isOpen: false,
+  initialTab: 'export',
+  refreshToken: 0,
+};
 
 export interface AdminTarget {
   connectionId: string;
@@ -325,8 +327,8 @@ interface AppState {
   schemaRevision: number;
   lastSchemaChange: SchemaChangeEvent | null;
 
-  // Stage 4: Data Transfer & Administration
-  transferTarget: TransferTarget | null;
+  // Stage 4: Data Transfer modal & Administration
+  dataTransferModal: DataTransferModalState;
   adminTarget: AdminTarget | null;
   databasesRefreshToken: number;
   databasesRefreshConnId: string | null;
@@ -442,8 +444,9 @@ interface AppState {
     affectedTables?: Array<{ schema?: string; name: string }>;
   }) => void;
 
-  // Stage 4: Data Transfer & Administration actions
-  openTransfer: (target: Omit<TransferTarget, 'refreshToken'>) => void;
+  // Stage 4: Data Transfer modal & Administration actions
+  openDataTransferModal: (params?: OpenDataTransferModalParams) => void;
+  closeDataTransferModal: () => void;
   openAdmin: (target: Omit<AdminTarget, 'refreshToken'>) => void;
   notifyDatabasesChanged: (connId: string) => void;
   refreshDatabases: (connId: string) => Promise<DatabaseInfo[] | null>;
@@ -514,7 +517,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   metadataRefreshToken: 0,
   schemaRevision: 0,
   lastSchemaChange: null,
-  transferTarget: null,
+  dataTransferModal: CLOSED_DATA_TRANSFER_MODAL,
   adminTarget: null,
   databasesRefreshToken: 0,
   databasesRefreshConnId: null,
@@ -749,8 +752,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         state.activeTab === 'admin' && !canAccessAdminPanel(nextActiveCaps)
           ? 'sql'
           : state.activeTab;
-      const nextTransferTarget =
-        state.transferTarget?.connectionId === id ? null : state.transferTarget;
+      const nextDataTransferModal =
+        state.dataTransferModal.isOpen && state.dataTransferModal.connectionId === id
+          ? CLOSED_DATA_TRANSFER_MODAL
+          : state.dataTransferModal;
       const nextAdminTarget =
         state.adminTarget?.connectionId === id ? null : state.adminTarget;
       return {
@@ -769,7 +774,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         erdTabs: erdAfter.tabs,
         activeErdTabId: erdAfter.activeTabId,
         metadata: nextMetadata,
-        transferTarget: nextTransferTarget,
+        dataTransferModal: nextDataTransferModal,
         adminTarget: nextAdminTarget,
       };
     });
@@ -816,7 +821,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeDesignerTabId: null,
         erdTabs: [],
         activeErdTabId: null,
-        transferTarget: null,
+        dataTransferModal: CLOSED_DATA_TRANSFER_MODAL,
         adminTarget: null,
         databasesRefreshToken: 0,
         databasesRefreshConnId: null,
@@ -1322,15 +1327,32 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
   },
 
-  openTransfer: (target) => {
-    set({
-      transferTarget: {
-        ...target,
-        refreshToken: Date.now(),
+  openDataTransferModal: (params) => {
+    set((state) => ({
+      dataTransferModal: {
+        isOpen: true,
+        initialTab: params?.initialTab ?? 'export',
+        connectionId:
+          params?.connectionId ?? state.activeConnectionId ?? state.connections[0]?.id,
+        database: params?.database,
+        schema: params?.schema,
+        table: params?.table,
+        exportSourceKind: params?.exportSourceKind,
+        sqlQuery: params?.sqlQuery,
+        queryName: params?.queryName,
+        importTargetMode: params?.importTargetMode,
+        refreshToken: Date.now() + Math.random(),
       },
-      activeConnectionId: target.connectionId,
-      activeTab: 'transfer',
-    });
+    }));
+  },
+
+  closeDataTransferModal: () => {
+    set((state) => ({
+      dataTransferModal: {
+        ...state.dataTransferModal,
+        isOpen: false,
+      },
+    }));
   },
 
   openAdmin: (target) => {

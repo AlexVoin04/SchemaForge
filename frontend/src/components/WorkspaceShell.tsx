@@ -1,6 +1,5 @@
 import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  ArrowLeftRight,
   Code2,
   Globe,
   KeyRound,
@@ -36,8 +35,8 @@ const TableDesigner = lazy(() =>
 const ErdEditor = lazy(() =>
   import('./erd/ErdEditor').then((m) => ({ default: m.ErdEditor })),
 );
-const DataTransferWizard = lazy(() =>
-  import('./DataTransferWizard').then((m) => ({ default: m.DataTransferWizard })),
+const DataTransferModal = lazy(() =>
+  import('./DataTransferModal').then((m) => ({ default: m.DataTransferModal })),
 );
 const AdminPanel = lazy(() =>
   import('./AdminPanel').then((m) => ({ default: m.AdminPanel })),
@@ -54,6 +53,7 @@ export const WorkspaceShell: React.FC = () => {
     activeConnectionId,
     activeTab,
     capabilitiesByConn,
+    dataTransferModal,
     showNewConnectionModal,
     loggingOut,
     toggleTheme,
@@ -94,7 +94,6 @@ export const WorkspaceShell: React.FC = () => {
     { id: 'data', label: t('tab.data'), icon: <Table2 className="h-3.5 w-3.5" /> },
     { id: 'designer', label: t('tab.designer'), icon: <Wrench className="h-3.5 w-3.5" /> },
     { id: 'erd', label: t('tab.erd'), icon: <Network className="h-3.5 w-3.5" /> },
-    { id: 'transfer', label: t('tab.transfer'), icon: <ArrowLeftRight className="h-3.5 w-3.5" /> },
     ...(canSeeAdminTab
       ? [{ id: 'admin' as WorkspaceTab, label: t('tab.admin'), icon: <Shield className="h-3.5 w-3.5" /> }]
       : []),
@@ -253,7 +252,6 @@ export const WorkspaceShell: React.FC = () => {
                 {activeTab === 'data' && <EditableDataGrid />}
                 {activeTab === 'designer' && <TableDesigner />}
                 {activeTab === 'erd' && <ErdEditor />}
-                {activeTab === 'transfer' && <DataTransferWizard />}
                 {activeTab === 'admin' && canSeeAdminTab && <AdminPanel />}
               </Suspense>
             </ErrorBoundary>
@@ -289,6 +287,11 @@ export const WorkspaceShell: React.FC = () => {
           locale={locale}
           onClose={() => setShowChangePassword(false)}
         />
+      )}
+      {dataTransferModal.isOpen && (
+        <Suspense fallback={null}>
+          <DataTransferModal />
+        </Suspense>
       )}
     </div>
   );

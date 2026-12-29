@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../api/client';
 import { translate, type TranslationKey } from '../i18n';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type DataTransferModalState, type DataTransferModalTab } from '../store/useAppStore';
 import type {
   ExportFormat,
   ExportSource,
@@ -76,15 +76,41 @@ function defaultNewTableName(fileName: string): string {
   return clean || 'imported_table';
 }
 
-export const DataTransferWizard: React.FC = () => {
+function mapInitialTabToSubTab(tab?: DataTransferModalTab): SubTab {
+  if (tab === 'import') return 'import';
+  if (tab === 'sql') return 'script';
+  return 'export';
+}
+
+export interface DataTransferWizardProps {
+  initialContext?: DataTransferModalState;
+  onBusyChange?: (busy: boolean) => void;
+  onContextChange?: (ctx: {
+    connectionId?: string;
+    database?: string;
+    schema?: string;
+    table?: string;
+    subTab: SubTab;
+    exportSourceKind: 'table' | 'schema' | 'query';
+    importMode: ImportMode;
+  }) => void;
+  onOpenSqlInEditor?: () => void;
+}
+
+export const DataTransferWizard: React.FC<DataTransferWizardProps> = ({
+  initialContext,
+  onBusyChange,
+  onContextChange,
+  onOpenSqlInEditor,
+}) => {
   const {
     locale,
     connections,
     activeConnectionId,
     metadata,
+    databasesByConnection,
     sqlTabs,
     activeSqlTabId,
-    transferTarget,
     openSqlTab,
     notifySchemaChanged,
   } = useAppStore();
@@ -95,20 +121,39 @@ export const DataTransferWizard: React.FC = () => {
     [locale],
   );
 
-  const activeConn =
-    connections.find((c) => c.id === activeConnectionId) ?? connections[0] ?? null;
+  const [connectionId, setConnectionId] = useState<string>(
+    initialContext?.connectionId ?? activeConnectionId ?? connections[0]?.id ?? '',
+  );
 
-  const [subTab, setSubTab] = useState<SubTab>('export');
-  const [database, setDatabase] = useState<string>(activeConn?.database ?? '');
+  const activeConn =
+    connections.find((c) => c.id === connectionId) ??
+    connections.find((c) => c.id === activeConnectionId) ??
+    connections[0] ??
+    null;
+
+  const [subTab, setSubTab] = useState<SubTab>(() =>
+    mapInitialTabToSubTab(initialContext?.initialTab),
+  );
+  const [database, setDatabase] = useState<string>(
+    initialContext?.database ?? activeConn?.database ?? '',
+  );
   const [schemas, setSchemas] = useState<SchemaInfo[]>([]);
-  const [schema, setSchema] = useState<string>('');
+  const [schema, setSchema] = useState<string>(initialContext?.schema ?? '');
   const [tables, setTables] = useState<TableInfo[]>([]);
-  const [table, setTable] = useState<string>('');
+  const [table, setTable] = useState<string>(initialContext?.table ?? '');
 
   // --- Export state ---
-  const [exportSourceKind, setExportSourceKind] = useState<'table' | 'schema' | 'query'>('table');
-  const [exportSql, setExportSql] = useState<string>('');
-  const [exportQueryName, setExportQueryName] = useState<string>('query_result');
+  const [exportSourceKind, setExportSourceKind] = useState<'table' | 'schema' | 'query'>(() => {
+    if (initialContext?.exportSourceKind) return initialContext.exportSourceKind;
+    if (initialContext?.sqlQuery !== undefined) return 'query';
+    if (initialContext?.table) return 'table';
+    if (initialContext?.schema) return 'schema';
+    return 'table';
+  });
+  const [exportSql, setExportSql] = useState<string>(initialContext?.sqlQuery ?? '');
+  const [exportQueryName, setExportQueryName] = useState<string>(
+    initialContext?.queryName ?? 'query_result',
+  );
   const [exportFormat, setExportFormat] = useState<ExportFormat>('csv');
   const [sqlMode, setSqlMode] = useState<SqlExportMode>('ddlAndData');
   const [csvDelimiter, setCsvDelimiter] = useState<string>(';');
@@ -128,7 +173,11 @@ export const DataTransferWizard: React.FC = () => {
   const [importParsing, setImportParsing] = useState<boolean>(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [preview, setPreview] = useState<ImportPreviewResult | null>(null);
-  const [importMode, setImportMode] = useState<ImportMode>('existing');
+  const [importMode, setImportMode] = useState<ImportMode>(() => {
+    if (initialContext?.importTargetMode) return initialContext.importTargetMode;
+    if (initialContext?.table) return 'existing';
+    return 'existing';
+  });
   const [targetTableDef, setTargetTableDef] = useState<TableDefinition | null>(null);
   const [loadingTargetDef, setLoadingTargetDef] = useState<boolean>(false);
   const [columnMapping, setColumnMapping] = useState<Record<number, string>>({});
@@ -178,13 +227,19 @@ export const DataTransferWizard: React.FC = () => {
   const scriptFileRef = useRef<HTMLInputElement>(null);
 
   const availableDatabases = useMemo(() => {
-    if (!activeConn) return [];
-    const cached = metadata[activeConn.id]?.databases;
-    if (cached && cached.length > 0) {
-      return cached.filter((d) => !d.isSystem).map((d) => d.name);
+    if (!activeConn) return database ? [database] : [];
+    const cached = databasesByConnection[activeConn.id] ?? metadata[activeConn.id]?.databases;
+    const base =
+      cached && cached.length > 0
+        ? cached.filter((d) => !d.isSystem || d.name === database).map((d) => d.name)
+        : activeConn.database
+          ? [activeConn.database]
+          : [];
+    if (database && !base.includes(database)) {
+      return [database, ...base];
     }
-    return activeConn.database ? [activeConn.database] : [];
-  }, [activeConn, metadata]);
+    return base;
+  }, [activeConn, database, databasesByConnection, metadata]);
 
   // Sync database when connection changes
   useEffect(() => {
@@ -193,19 +248,74 @@ export const DataTransferWizard: React.FC = () => {
   }, [activeConn]);
 
   // Apply external jump target from Explorer / DataGrid / SqlIde
+  const lastAppliedTokenRef = useRef<number | null>(initialContext?.refreshToken ?? null);
   useEffect(() => {
-    if (!transferTarget) return;
-    setSubTab(transferTarget.subTab);
-    if (transferTarget.database) setDatabase(transferTarget.database);
-    if (transferTarget.sourceKind) setExportSourceKind(transferTarget.sourceKind);
-    if (transferTarget.schema) setSchema(transferTarget.schema);
-    if (transferTarget.table) setTable(transferTarget.table);
-    if (transferTarget.sql !== undefined) setExportSql(transferTarget.sql);
-    if (transferTarget.queryName) setExportQueryName(transferTarget.queryName);
-    if (transferTarget.subTab === 'import' && transferTarget.table) {
+    if (!initialContext) return;
+    if (lastAppliedTokenRef.current === initialContext.refreshToken) return;
+    lastAppliedTokenRef.current = initialContext.refreshToken;
+
+    if (initialContext.connectionId) {
+      setConnectionId(initialContext.connectionId);
+    }
+    setSubTab(mapInitialTabToSubTab(initialContext.initialTab));
+    if (initialContext.database !== undefined) {
+      setDatabase(initialContext.database);
+    }
+    if (initialContext.schema !== undefined) {
+      setSchema(initialContext.schema);
+    } else {
+      setSchema('');
+    }
+    if (initialContext.table !== undefined) {
+      setTable(initialContext.table);
+    } else {
+      setTable('');
+    }
+    if (initialContext.exportSourceKind) {
+      setExportSourceKind(initialContext.exportSourceKind);
+    } else if (initialContext.sqlQuery !== undefined) {
+      setExportSourceKind('query');
+    } else if (initialContext.table) {
+      setExportSourceKind('table');
+    } else if (initialContext.schema) {
+      setExportSourceKind('schema');
+    }
+    if (initialContext.sqlQuery !== undefined) {
+      setExportSql(initialContext.sqlQuery);
+    }
+    if (initialContext.queryName !== undefined) {
+      setExportQueryName(initialContext.queryName);
+    }
+    if (initialContext.importTargetMode) {
+      setImportMode(initialContext.importTargetMode);
+    } else if (initialContext.initialTab === 'import' && initialContext.table) {
       setImportMode('existing');
     }
-  }, [transferTarget]);
+  }, [initialContext]);
+
+  // Notify modal host about busy state (blocks accidental close during import / SQL script run)
+  useEffect(() => {
+    onBusyChange?.(importing || scriptRunning);
+  }, [importing, scriptRunning, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      onBusyChange?.(false);
+    };
+  }, [onBusyChange]);
+
+  // Notify modal header about current target context
+  useEffect(() => {
+    onContextChange?.({
+      connectionId: activeConn?.id,
+      database: database || undefined,
+      schema: schema || undefined,
+      table: table || undefined,
+      subTab,
+      exportSourceKind,
+      importMode,
+    });
+  }, [activeConn?.id, database, schema, table, subTab, exportSourceKind, importMode, onContextChange]);
 
   // Load schemas for active connection & database
   useEffect(() => {
@@ -534,6 +644,7 @@ export const DataTransferWizard: React.FC = () => {
                 connectionId: activeConn.id,
                 database,
                 schemas: [schema],
+                includeTables: true,
               });
             }
           } else if (evt.type === 'error') {
@@ -639,11 +750,19 @@ export const DataTransferWizard: React.FC = () => {
               totalRowsAffected: evt.totalRowsAffected,
               executionTimeMs: evt.executionTimeMs,
             });
-            notifySchemaChanged({
-              connectionId: activeConn.id,
-              database,
-              schemas: schema ? [schema] : [],
-            });
+            if (evt.succeededBatches > 0) {
+              notifySchemaChanged({
+                connectionId: activeConn.id,
+                database,
+                schemas: schema ? [schema] : [],
+                refreshDatabase: true,
+                includeSchemas: true,
+                includeTables: true,
+                includeViews: true,
+                includeRoutines: true,
+                broadTableChange: true,
+              });
+            }
           }
         },
       );
@@ -664,6 +783,7 @@ export const DataTransferWizard: React.FC = () => {
         title: scriptFile.name,
         sql: text,
       });
+      onOpenSqlInEditor?.();
     } catch {
       // ignore
     }
@@ -681,9 +801,9 @@ export const DataTransferWizard: React.FC = () => {
     'rounded-[var(--radius-md)] border border-[var(--border)] bg-[var(--bg-surface)] p-4';
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
+    <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)] text-[var(--text)]">
       {/* Sub-navigation bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--bg-app)] px-3">
         <div className="flex h-9 items-stretch gap-0.5">
           {(
             [
@@ -729,7 +849,7 @@ export const DataTransferWizard: React.FC = () => {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto bg-[var(--bg-canvas)] p-4">
         {/* ======================== TAB 1: STREAMING EXPORT ======================== */}
         {subTab === 'export' && (
           <div className="mx-auto max-w-4xl space-y-4">

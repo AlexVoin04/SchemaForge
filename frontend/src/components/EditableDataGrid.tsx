@@ -32,6 +32,7 @@ import {
   Table2,
   Trash2,
   Undo2,
+  Upload,
   X,
   XCircle,
 } from 'lucide-react';
@@ -444,7 +445,7 @@ export const EditableDataGrid: React.FC = () => {
     closeDataTab,
     closeOtherDataTabs,
     closeAllDataTabs,
-    openTransfer,
+    openDataTransferModal,
   } = useAppStore();
 
   const activeTab: DataGridTab | null =
@@ -1250,11 +1251,11 @@ export const EditableDataGrid: React.FC = () => {
             size="sm"
             disabled={isDisconnected}
             onClick={() =>
-              openTransfer({
+              openDataTransferModal({
+                initialTab: 'export',
                 connectionId: activeTab.connectionId,
                 database: activeTab.database,
-                subTab: 'export',
-                sourceKind: 'table',
+                exportSourceKind: 'table',
                 schema: activeTab.schema,
                 table: activeTab.table,
               })
@@ -1262,6 +1263,25 @@ export const EditableDataGrid: React.FC = () => {
           >
             <Download className="h-3.5 w-3.5" />
             {t('grid.exportTable')}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={isDisconnected}
+            onClick={() =>
+              openDataTransferModal({
+                initialTab: 'import',
+                connectionId: activeTab.connectionId,
+                database: activeTab.database,
+                schema: activeTab.schema,
+                table: activeTab.table,
+                importTargetMode: 'existing',
+              })
+            }
+          >
+            <Upload className="h-3.5 w-3.5" />
+            {t('grid.importTable')}
           </Button>
         </div>
 

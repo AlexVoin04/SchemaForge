@@ -292,7 +292,7 @@ export const SqlIde: React.FC = () => {
     renameSqlTab,
     addQueryHistory,
     clearQueryHistory,
-    openTransfer,
+    openDataTransferModal,
     refreshDatabases,
     refreshCapabilities,
     notifySchemaChanged,
@@ -1180,12 +1180,12 @@ export const SqlIde: React.FC = () => {
             disabled={!activeTab.sql.trim() || !tabConn || isTabDisconnected}
             onClick={() => {
               if (!tabConn) return;
-              openTransfer({
+              openDataTransferModal({
+                initialTab: 'export',
                 connectionId: tabConn.id,
                 database: activeTab.database,
-                subTab: 'export',
-                sourceKind: 'query',
-                sql: getSqlToExecute(),
+                exportSourceKind: 'query',
+                sqlQuery: getSqlToExecute(),
                 queryName: activeTab.title.replace(/\s+/g, '_').toLowerCase(),
               });
             }}
@@ -1202,10 +1202,10 @@ export const SqlIde: React.FC = () => {
             disabled={!tabConn || isTabDisconnected}
             onClick={() => {
               if (!tabConn) return;
-              openTransfer({
+              openDataTransferModal({
+                initialTab: 'sql',
                 connectionId: tabConn.id,
                 database: activeTab.database,
-                subTab: 'script',
               });
             }}
             className="hidden lg:inline-flex"
